@@ -2,12 +2,14 @@ program fortoffice
     !! fortoffice [FILE.docx]                      the document in a window
     !! fortoffice docx read|outline|info FILE [--json]
     !! fortoffice docx find FILE TEXT [--json]
+    !! fortoffice mcp                              MCP server over stdio
     use fortstd, only: status_t
     use fortui, only: ui_run, ui_shutdown
     use fortui_backends, only: ui_init
     use office_app, only: app_setup, app_open, app_frame
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
+    use office_mcp, only: office_mcp_serve
     implicit none
     character(len=:), allocatable :: args(:), out, verb, path, extra
     type(ui_measurer_t) :: m
@@ -31,6 +33,9 @@ program fortoffice
         select case (trim(args(1)))
         case ("-h", "--help")
             call usage(0)
+        case ("mcp")
+            call office_mcp_serve()
+            stop
         case ("--version")
             print '(a)', "fortoffice 0.1.0"
             stop
@@ -63,7 +68,8 @@ contains
         write (merge(6, 0, code == 0), '(a)') &
             "usage: fortoffice [FILE.docx]" // achar(10) // &
             "       fortoffice docx read|outline|info FILE [--json]" // achar(10) // &
-            "       fortoffice docx find FILE TEXT [--json]"
+            "       fortoffice docx find FILE TEXT [--json]" // achar(10) // &
+            "       fortoffice mcp"
         if (code /= 0) error stop 2
         stop
     end subroutine usage

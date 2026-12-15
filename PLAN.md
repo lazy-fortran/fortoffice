@@ -24,7 +24,7 @@ fortfont F1 follow the first readable version.
       the kind's commands and the application shell. Delivered: the window
       with a toolbar of the kind's commands and the page view.
 - [x] `fortoffice docx info|read|outline|find FILE [--json]`.
-- [ ] C interface for open, read and outline, and `fortoffice mcp` with
+- [x] C interface for open, read and outline, and `fortoffice mcp` with
       `docx_info`, `docx_read`, `docx_outline` and `docx_find`.
 
 Acceptance of the first readable version: a generated document with headings,

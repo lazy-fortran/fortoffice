@@ -23,12 +23,16 @@ fortoffice report.docx                        # the document in a window
 fortoffice docx read report.docx [--json]     # body paragraphs, as helpy prints them
 fortoffice docx outline|info report.docx [--json]
 fortoffice docx find report.docx "coil" [--json]
+fortoffice mcp                                # one MCP tool, actions docx_read, docx_outline, ...
 ```
+
+C programs include [include/fortoffice.h](include/fortoffice.h): documents
+behind integer handles, paragraph texts and the command outputs as UTF-8.
 
 Status: the first readable version of the Word reader (O0): headings, styles
 and theme fonts, lists, tables, inline images, headers, fields and tracked
-changes, laid out into pages and shown with FortUI on Linux and macOS. The
-C interface and the MCP server are next. [DESIGN.md](DESIGN.md) describes the
+changes, laid out into pages and shown with FortUI on Linux and macOS, with
+the command line, the C interface and the MCP server. [DESIGN.md](DESIGN.md) describes the
 kinds and [PLAN.md](PLAN.md) the delivery order.
 
 fortoffice is MIT licensed ([LICENSE](LICENSE)).

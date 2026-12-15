@@ -37,7 +37,9 @@ program test_office
     !! - `fortoffice docx read` prints what helpy prints, where helpy is installed;
     !! - in a document of Liberation Serif, the page count equals LibreOffice's,
     !!   where both are installed;
-    !! - the window shows the sample's first page offscreen (glyphs on white).
+    !! - the window shows the sample's first page offscreen (glyphs on white);
+    !! - a C program reads the same text through the C interface, and an MCP
+    !!   client the same outline through `fortoffice mcp`.
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, str_to_bytes, write_file
     use fortzip, only: zip_writer_t, zip_add, zip_finish
@@ -57,6 +59,8 @@ program test_office
     call check_cli()
     call check_pages_against_libreoffice()
     call check_window()
+    call check_c_interface()
+    call check_mcp()
     if (failures > 0) then
         print '(i0, a)', failures, " office checks failed"
         error stop 1
@@ -289,6 +293,63 @@ contains
         call check(dark > 500, "text is drawn on the page")
         call dump(px, w, h, dir // "/window.ppm")
     end subroutine check_window
+
+    subroutine check_c_interface()
+        use iso_c_binding, only: c_int, c_char, c_size_t, c_null_char
+        interface
+            integer(c_int) function c_client(path, first, cap) bind(C, name="fortoffice_c_client")
+                import :: c_int, c_char, c_size_t
+                character(kind=c_char), intent(in) :: path(*)
+                character(kind=c_char), intent(out) :: first(*)
+                integer(c_size_t), value :: cap
+            end function c_client
+        end interface
+        character(kind=c_char, len=256) :: first
+        integer(c_int) :: rc
+        first = ""
+        rc = c_client(dir // "/sample.docx" // c_null_char, first, 256_c_size_t)
+        if (rc /= 0) print '(a, i0)', "C client failed at step ", rc
+        call check(rc == 0, "the C client's calls behave as documented")
+        call check(first(1:index(first, c_null_char) - 1) == "Coil design review", &
+            "the C client reads the first paragraph")
+    end subroutine check_c_interface
+
+    subroutine check_mcp()
+        use office_mcp, only: office_mcp_action
+        character(len=:), allocatable :: response, bin, requests
+        logical :: is_error
+        type(status_t) :: st
+        call office_mcp_action("docx_outline", '{"name":"fortoffice","arguments":{"action":' // &
+            '"docx_outline","path":"' // dir // '/sample.docx"}}', response, is_error)
+        call check(.not. is_error .and. index(response, '"text": "Coil design review"') > 0, &
+            "the MCP action gives the outline")
+        call office_mcp_action("docx_read", '{"arguments":{"action":"docx_read"}}', response, is_error)
+        call check(is_error .and. index(response, "path") > 0, "a missing path is an MCP error")
+        bin = binary()
+        if (len(bin) == 0) return
+        requests = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":' // &
+            '"2025-03-26"}}' // achar(10) // '{"jsonrpc":"2.0","id":2,"method":"tools/call",' // &
+            '"params":{"name":"fortoffice","arguments":{"action":"docx_find","path":"' // dir // &
+            '/sample.docx","query":"pears"}}}' // achar(10)
+        call write_file(dir // "/mcp.in", str_to_bytes(requests), st)
+        call check(run(bin // " mcp < " // dir // "/mcp.in > " // dir // "/mcp.out && grep -q Pears " // &
+            dir // "/mcp.out"), "fortoffice mcp answers a tools/call over stdio")
+    end subroutine check_mcp
+
+    function binary() result(path)
+        !! The fortoffice executable built next to this test.
+        character(len=:), allocatable :: path
+        character(len=512) :: line
+        integer :: u, ios
+        path = ""
+        if (.not. run("find build -type f -name fortoffice -perm -u+x 2>/dev/null | grep -v dependencies " // &
+            "| head -1 > " // dir // "/bin.txt")) return
+        open (newunit=u, file=dir // "/bin.txt", status="old", iostat=ios)
+        if (ios /= 0) return
+        read (u, '(a)', iostat=ios) line
+        close (u)
+        if (ios == 0 .and. len_trim(line) > 0) path = trim(line)
+    end function binary
 
     subroutine dump(px, w, h, path)
         integer(int8), intent(in) :: px(:, :, :)

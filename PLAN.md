@@ -1,7 +1,28 @@
 # fortoffice delivery plan
 
 [DESIGN.md](DESIGN.md) describes the kinds. Each milestone lands with headless
-tests and a check inside FortShell.
+tests, offscreen renders in the classic and Fluent themes, and a desktop check
+on Linux and macOS.
+
+## O0: Word reader
+
+Depends on fortooxml X2, fortfont F1 and FortUI U1 and U2.
+
+- [ ] Layout of the docx content tree into pages: greedy line breaking, styles,
+      lists, tables, images, headers, footers, footnotes, page size and
+      margins from the sections.
+- [ ] Page view on a FortUI canvas: scrolling, zoom, fit width, page numbers,
+      find, text selection and copy.
+- [ ] Window: menu bar, toolbar and status bar from FortUI commands, open
+      through the native file dialog, recent files, print over IPP.
+- [ ] `fortoffice docx info|read|outline|find FILE [--json]`.
+- [ ] C interface for open, read and outline, and `fortoffice mcp` with
+      `docx_info`, `docx_read`, `docx_outline` and `docx_find`.
+
+Acceptance: generated documents with every element of fortooxml X2 show all
+their text in order, with headings, lists, tables and images visible. Their
+page count equals LibreOffice's for documents in Carlito and Liberation fonts.
+A C program and an MCP client read the same text as the command line.
 
 ## O1: page kind for Typst
 
@@ -35,13 +56,17 @@ Acceptance: a proposal that changes three cells applies only the accepted
 cells, and the saved workbook differs only in those cells and the cached
 values of their dependents.
 
-## O4: Word documents
+## O4: Word editing
 
-Depends on fortooxml X2.
+Depends on O0 and fortooxml X3.
 
-- [ ] Page view of the docx content tree, paragraph and run editing.
+- [ ] Paragraph and run editing in the page view.
 - [ ] Proposals as Word tracked changes.
 
 Acceptance: a docx file edited in one paragraph differs from the original only
 in that paragraph's XML, and LibreOffice shows undecided proposals as
 tracked changes.
+
+## O5: PowerPoint decks
+
+Depends on O2 and fortooxml X5.

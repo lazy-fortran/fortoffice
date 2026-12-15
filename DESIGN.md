@@ -34,6 +34,20 @@ tracked changes (`w:ins`, `w:del`), which a collaborator can accept in Word.
 Rendering only needs to be good enough to edit in. Headless LibreOffice serves as a test reference and
 never as a dependency.
 
+Word breaks lines greedily, so the docx layout does too, and keeps Word's
+paragraph spacing, line pitch and table widths, so that pages break where
+Word breaks them. Knuth-Plass breaking stays with tx. Fonts a document names
+but the system lacks are replaced by metric-compatible ones (Carlito for
+Calibri, Caladea for Cambria, Liberation for Arial, Times New Roman and Courier
+New), so line breaks stay where they were.
+
+## Window
+
+`fortoffice FILE` opens one window per document with a menu bar, a toolbar of
+FortUI commands with icons, the page view and a status bar. The classic theme
+shows a Windows 95 menu bar and toolbar, the Fluent themes a command bar.
+Both come from the same command list.
+
 ## AI context
 
 Anchors of `context` per kind: a source span with its heading path, a cell

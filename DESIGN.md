@@ -25,6 +25,18 @@ the source stays canonical.
 The page view shows fortedit's code view as its source pane, so source and page
 are two views of one buffer.
 
+## Pages, kinds and hosts
+
+Word layout and the typesetters produce the same thing: pages of FortUI runs,
+rules and images, each anchored to a paragraph and run or to a source span.
+FortUI's `page_view` shows them for every kind, so the docx reader, WYSIWYM
+pages, fortedit's read-only preview and fortphoto's print preview share one
+view. Each kind registers with [forthost](https://github.com/lazy-fortran/forthost)
+and declares its commands in FortUI's registry without binding keys or
+gestures. The `fortoffice` window binds them to menus, toolbars and the usual
+shortcuts. FortShell binds the same commands to its document-centric grammar
+of typing, voice and pen.
+
 ## Word and Excel files
 
 A docx or xlsx file stays canonical, and only the parts a user or a model
@@ -43,8 +55,9 @@ New), so line breaks stay where they were.
 
 ## Window
 
-`fortoffice FILE` opens one window per document with a menu bar, a toolbar of
-FortUI commands with icons, the page view and a status bar. The classic theme
+`fortoffice FILE` opens one window per document on FortUI's application shell,
+with a menu bar, a toolbar of FortUI commands with icons, the page view and a
+status bar. The classic theme
 shows a Windows 95 menu bar and toolbar, the Fluent themes a command bar.
 Both come from the same command list.
 

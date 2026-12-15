@@ -6,30 +6,45 @@ on Linux and macOS.
 
 ## O0: Word reader
 
-Depends on fortooxml X2, fortfont F1 and FortUI U1 and U2.
+Critical path: fortplate P1, fortstd D1 and D2, fortzip Z1 (reading),
+fortooxml X1 and X2, then the layout below, drawn through FortUI U3 and U5.
+FortUI U3 and U5 run alongside the engine work. forthost H1 comes before the
+window, so the reader is a kind from the start. FortUI U1, U2 and U4 and
+fortfont F1 follow the first readable version.
 
-- [ ] Layout of the docx content tree into pages: greedy line breaking, styles,
-      lists, tables, images, headers, footers, footnotes, page size and
-      margins from the sections.
-- [ ] Page view on a FortUI canvas: scrolling, zoom, fit width, page numbers,
-      find, text selection and copy.
-- [ ] Window: menu bar, toolbar and status bar from FortUI commands, open
-      through the native file dialog, recent files, print over IPP.
+- [ ] Layout of the docx content tree into pages of FortUI runs, rules and
+      images, each anchored to its paragraph and run: greedy line breaking
+      with widths from `ui_text_advance`, styles, lists, tables, inline
+      images and page size and margins from the sections. Headers, footers,
+      footnotes, comments, floating and EMF/WMF images first show as marked
+      boxes.
+- [ ] The docx kind on forthost's interface, shown in FortUI's `page_view`.
+- [ ] `fortoffice FILE`: a window with the page view, opened through the
+      native file dialog, later with menu bar, toolbar and status bar from
+      the kind's commands and the application shell.
 - [ ] `fortoffice docx info|read|outline|find FILE [--json]`.
 - [ ] C interface for open, read and outline, and `fortoffice mcp` with
       `docx_info`, `docx_read`, `docx_outline` and `docx_find`.
 
-Acceptance: generated documents with every element of fortooxml X2 show all
-their text in order, with headings, lists, tables and images visible. Their
-page count equals LibreOffice's for documents in Carlito and Liberation fonts.
-A C program and an MCP client read the same text as the command line.
+Acceptance of the first readable version: a generated document with headings,
+bold and italic runs, lists, a table and a PNG and a JPEG image shows all its
+text in order in a window on Linux (X11 with Vulkan and without a GPU) and on
+macOS, and `fortoffice docx read --json` gives the same text as helpy's
+`docx_read`. Acceptance of O0: page counts equal LibreOffice's for generated
+documents in Carlito and Liberation fonts, the browser build breaks the same
+lines as the desktop, and a C program and an MCP client read the same text as
+the command line.
 
-## O1: page kind for Typst
+## O1: WYSIWYM pages for LaTeX, Typst and Markdown
 
-Depends on forthost H1 and fortedit M0 (code view).
+Depends on O0's page view, forthost H1, fortedit M0 (buffer and code view) and
+tx or the Typst compiler emitting pages of FortUI runs with source anchors.
+`fortoffice paper.tex` opens source and editable page side by side, as LyX
+does, while the source file stays canonical. FortShell shows the same kind.
 
-- [ ] Page view from the typesetter's pages and source spans, Typst compiler
-      first and tx once it runs FortShell's Typst slide decks.
+- [ ] Pages from the typesetter's glyph runs with source spans in FortUI's
+      `page_view`, Typst compiler first and tx once it runs FortShell's Typst
+      slide decks.
 - [ ] Click in the page moves the source cursor, and typing in the page patches
       the source.
 - [ ] Only the changed paragraph is typeset again.
@@ -58,7 +73,8 @@ values of their dependents.
 
 ## O4: Word editing
 
-Depends on O0 and fortooxml X3.
+Depends on O0, fortooxml X3 and one undo history shared with fortedit and
+FortUI's `fortui_commands`.
 
 - [ ] Paragraph and run editing in the page view.
 - [ ] Proposals as Word tracked changes.

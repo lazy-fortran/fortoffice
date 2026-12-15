@@ -18,7 +18,17 @@ The same views serve as document kinds in
 [FortShell](https://github.com/lazy-fortran/fortshell) through
 [forthost](https://github.com/lazy-fortran/forthost)'s kind interface.
 
-Status: design. [DESIGN.md](DESIGN.md) describes the kinds and
-[PLAN.md](PLAN.md) the delivery order. There is no code yet.
+```sh
+fortoffice report.docx                        # the document in a window
+fortoffice docx read report.docx [--json]     # body paragraphs, as helpy prints them
+fortoffice docx outline|info report.docx [--json]
+fortoffice docx find report.docx "coil" [--json]
+```
+
+Status: the first readable version of the Word reader (O0): headings, styles
+and theme fonts, lists, tables, inline images, headers, fields and tracked
+changes, laid out into pages and shown with FortUI on Linux and macOS. The
+C interface and the MCP server are next. [DESIGN.md](DESIGN.md) describes the
+kinds and [PLAN.md](PLAN.md) the delivery order.
 
 fortoffice is MIT licensed ([LICENSE](LICENSE)).

@@ -1,0 +1,768 @@
+module office_layout
+    !! Pages of a Word document laid out as Word does: lines filled greedily
+    !! word by word, paragraph indents, spacing and line rules, list labels,
+    !! tables with grid columns, shading and borders, inline images, headers
+    !! and footers. Text is measured by a `measurer_t`, so the same layout
+    !! serves the desktop (fortfont), a browser host and tests. Every text item
+    !! is anchored to its paragraph, run and byte offset, the place an edit
+    !! starts from. Units are points, y grows downwards from the page's top.
+    use fortooxml, only: docx_t, section_t, rprops_t, UNSET, RUN_TEXT, RUN_TAB, RUN_BREAK, &
+        RUN_PAGE_BREAK, RUN_IMAGE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, &
+        LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, docx_font
+    implicit none
+    private
+
+    integer, parameter, public :: ITEM_TEXT = 1, ITEM_RECT = 2, ITEM_IMAGE = 3
+    real, parameter :: TAB_STOP = 36.0, CELL_MARGIN = 5.4, BORDER = 0.5
+
+    type, abstract, public :: measurer_t
+    contains
+        procedure(advance_i), deferred :: advance
+        procedure(metrics_i), deferred :: metrics
+    end type measurer_t
+
+    abstract interface
+        real function advance_i(self, family, bold, italic, size, text)
+            import :: measurer_t
+            class(measurer_t), intent(inout) :: self
+            character(*), intent(in) :: family, text
+            logical, intent(in) :: bold, italic
+            real, intent(in) :: size
+        end function advance_i
+        subroutine metrics_i(self, family, bold, italic, size, ascent, descent, height)
+            import :: measurer_t
+            class(measurer_t), intent(inout) :: self
+            character(*), intent(in) :: family
+            logical, intent(in) :: bold, italic
+            real, intent(in) :: size
+            real, intent(out) :: ascent, descent, height
+        end subroutine metrics_i
+    end interface
+
+    type, public :: item_t
+        !! Text: baseline starts at (x, y), `w` its advance, `size` in points.
+        !! Rectangles and images: top left (x, y), size w by h.
+        integer :: kind = ITEM_TEXT, page = 0
+        real :: x = 0.0, y = 0.0, w = 0.0, h = 0.0, size = 0.0
+        character(len=64) :: family = ""
+        logical :: bold = .false., italic = .false., underline = .false., strike = .false.
+        integer :: color = 0          ! 0xRRGGBB
+        character(len=:), allocatable :: text
+        integer :: para = 0, run = 0, offset = 0, image = 0
+    end type item_t
+
+    type, public :: page_t
+        real :: w = 595.3, h = 841.9
+    end type page_t
+
+    type, public :: layout_t
+        type(page_t), allocatable :: pages(:)
+        type(item_t), allocatable :: items(:)
+        integer :: n_items = 0
+        ! Image parts in order of first use; items refer to them by index.
+        character(len=256), allocatable :: images(:)
+        integer :: n_images = 0
+    end type layout_t
+
+    type :: piece_t
+        !! A word with its trailing spaces, a tab, a break or an image.
+        integer :: kind = RUN_TEXT, run = 0, offset = 0
+        character(len=:), allocatable :: text
+        real :: w = 0.0, space = 0.0
+        integer :: spaces = 0
+        real :: size = 0.0, shift = 0.0, ascent = 0.0, height = 0.0, img_h = 0.0
+        logical :: label = .false.
+    end type piece_t
+
+    type :: flow_t
+        !! Where a list of blocks is being laid out.
+        real :: x0 = 0.0, width = 0.0, y = 0.0, top = 0.0, bottom = 1.0e9
+        integer :: page = 1
+        logical :: paging = .true., at_top = .true.
+        real :: page_w = 595.3, page_h = 841.9
+        character(len=64) :: last_style = ""
+        real :: last_after = 0.0
+        logical :: last_contextual = .false.
+    end type flow_t
+
+    public :: layout_document, text_family
+
+contains
+
+    subroutine layout_document(d, m, L)
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(out) :: L
+        type(flow_t) :: f
+        integer :: s, first, last, p, n
+        allocate (L%pages(1), L%items(1024), L%images(8))
+        first = 1
+        do s = 1, size(d%sections)
+            if (s > 1) call new_page(L, f)
+            call section_flow(d%sections(s), f)
+            L%pages(f%page) = page_t(w=f%page_w, h=f%page_h)
+            last = min(d%sections(s)%last_block, size(d%body))
+            if (s == size(d%sections)) last = size(d%body)
+            if (last >= first) call layout_blocks(d, m, L, f, d%body(first:last))
+            first = last + 1
+        end do
+        n = size(L%pages)
+        do p = 1, n
+            call page_furniture(d, m, L, d%sections(1), p)
+        end do
+    end subroutine layout_document
+
+    subroutine section_flow(sec, f)
+        type(section_t), intent(in) :: sec
+        type(flow_t), intent(inout) :: f
+        f%page_w = sec%page_w / 20.0
+        f%page_h = sec%page_h / 20.0
+        f%x0 = sec%left / 20.0
+        f%width = (sec%page_w - sec%left - sec%right) / 20.0
+        f%top = sec%top / 20.0
+        f%bottom = (sec%page_h - sec%bottom) / 20.0
+        f%y = f%top
+        f%paging = .true.
+        f%at_top = .true.
+    end subroutine section_flow
+
+    subroutine page_furniture(d, m, L, sec, p)
+        !! The section's header at its distance from the top of page p, and
+        !! its footer ending at its distance from the bottom.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(section_t), intent(in) :: sec
+        integer, intent(in) :: p
+        type(flow_t) :: f
+        integer :: first
+        if (size(sec%header_blocks) > 0) then
+            call section_flow(sec, f)
+            f%paging = .false.
+            f%y = sec%header / 20.0
+            first = L%n_items + 1
+            call layout_blocks(d, m, L, f, sec%header_blocks)
+            call move_items(L, first, 0.0, 0.0, p)
+        end if
+        if (size(sec%footer_blocks) > 0) then
+            call section_flow(sec, f)
+            f%paging = .false.
+            f%y = 0.0
+            first = L%n_items + 1
+            call layout_blocks(d, m, L, f, sec%footer_blocks)
+            call move_items(L, first, 0.0, (sec%page_h - sec%footer) / 20.0 - f%y, p)
+        end if
+    end subroutine page_furniture
+
+    recursive subroutine layout_blocks(d, m, L, f, blocks)
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        integer, intent(in) :: blocks(:)
+        integer :: k
+        do k = 1, size(blocks)
+            select case (d%blocks(blocks(k))%kind)
+            case (BLOCK_PARA)
+                call layout_paragraph(d, m, L, f, d%blocks(blocks(k))%index)
+            case (BLOCK_TABLE)
+                call layout_table(d, m, L, f, d%blocks(blocks(k))%index)
+            end select
+        end do
+    end subroutine layout_blocks
+
+    ! --- paragraphs ---------------------------------------------------------
+
+    function text_family(d, rp) result(family)
+        !! The family a run is drawn in (theme fonts resolved; Calibri when none).
+        type(docx_t), intent(in) :: d
+        type(rprops_t), intent(in) :: rp
+        character(len=:), allocatable :: family
+        family = docx_font(d, rp)
+        if (len(family) == 0) family = "Calibri"
+    end function text_family
+
+    real function font_size(rp)
+        type(rprops_t), intent(in) :: rp
+        font_size = 11.0
+        if (rp%size /= UNSET .and. rp%size > 0) font_size = rp%size / 2.0
+    end function font_size
+
+    subroutine pieces_of(d, m, k, pieces, n)
+        !! Words, tabs, breaks and images of paragraph k, measured.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        integer, intent(in) :: k
+        type(piece_t), allocatable, intent(out) :: pieces(:)
+        integer, intent(out) :: n
+        integer :: j, pos, start, e
+        real :: size, asc, desc, h
+        character(len=:), allocatable :: family, s
+        allocate (pieces(64))
+        n = 0
+        do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+            associate (r => d%runs(j))
+                size = font_size(r%rp)
+                family = text_family(d, r%rp)
+                call m%metrics(family, r%rp%bold == 1, r%rp%italic == 1, size, asc, desc, h)
+                select case (r%kind)
+                case (RUN_TEXT)
+                    s = r%text
+                    if (r%rp%caps == 1) s = upper(s)
+                    pos = 1
+                    do while (pos <= len(s))
+                        start = pos
+                        do while (pos <= len(s))
+                            if (s(pos:pos) == ' ') exit
+                            pos = pos + 1
+                        end do
+                        e = pos - 1
+                        do while (pos <= len(s))
+                            if (s(pos:pos) /= ' ') exit
+                            pos = pos + 1
+                        end do
+                        call grow(pieces, n)
+                        n = n + 1
+                        pieces(n)%kind = RUN_TEXT
+                        pieces(n)%run = j
+                        pieces(n)%offset = start - 1
+                        pieces(n)%text = s(start:e)
+                        pieces(n)%spaces = pos - 1 - e
+                        call set_size(pieces(n), r%rp, size, asc, h)
+                        pieces(n)%w = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
+                            pieces(n)%size, s(start:e))
+                        pieces(n)%space = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
+                            pieces(n)%size, s(e + 1:pos - 1))
+                    end do
+                case (RUN_IMAGE)
+                    call grow(pieces, n)
+                    n = n + 1
+                    pieces(n)%kind = RUN_IMAGE
+                    pieces(n)%run = j
+                    pieces(n)%text = ""
+                    pieces(n)%w = real(r%cx) / 12700.0
+                    pieces(n)%img_h = real(r%cy) / 12700.0
+                    pieces(n)%ascent = pieces(n)%img_h
+                    pieces(n)%height = pieces(n)%img_h + (h - asc)
+                    pieces(n)%size = size
+                case default
+                    call grow(pieces, n)
+                    n = n + 1
+                    pieces(n)%kind = r%kind
+                    pieces(n)%run = j
+                    pieces(n)%text = ""
+                    call set_size(pieces(n), r%rp, size, asc, h)
+                end select
+            end associate
+        end do
+    end subroutine pieces_of
+
+    subroutine set_size(p, rp, size, asc, h)
+        !! Super- and subscripts shrink and move off the baseline.
+        type(piece_t), intent(inout) :: p
+        type(rprops_t), intent(in) :: rp
+        real, intent(in) :: size, asc, h
+        p%size = size
+        p%ascent = asc
+        p%height = h
+        if (rp%valign == 1) then
+            p%size = 0.65 * size
+            p%shift = -0.33 * size
+        else if (rp%valign == 2) then
+            p%size = 0.65 * size
+            p%shift = 0.14 * size
+        end if
+    end subroutine set_size
+
+    subroutine grow(pieces, n)
+        type(piece_t), allocatable, intent(inout) :: pieces(:)
+        integer, intent(in) :: n
+        type(piece_t), allocatable :: bigger(:)
+        if (n < size(pieces)) return
+        allocate (bigger(2 * size(pieces)))
+        bigger(1:n) = pieces(1:n)
+        call move_alloc(bigger, pieces)
+    end subroutine grow
+
+    recursive subroutine layout_paragraph(d, m, L, f, k)
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        integer, intent(in) :: k
+        type(piece_t), allocatable :: pieces(:)
+        integer :: n, i, first, last, align, ends
+        real :: left, right, firstln, before, after, avail, x, lw, label_w, text_x
+        real :: asc, desc, h, mark_asc, mark_h, size
+        logical :: break_page, hard_end
+        character(len=:), allocatable :: family
+        associate (pp => d%paras(k)%pp)
+            left = tw(pp%ind_left)
+            right = tw(pp%ind_right)
+            firstln = tw(pp%ind_first)
+            before = tw(pp%space_before)
+            after = tw(pp%space_after)
+            align = pp%align
+            if (pp%page_break_before == 1 .and. f%paging .and. .not. f%at_top) call new_page(L, f)
+            if (pp%contextual == 1 .and. f%last_contextual .and. &
+                trim(f%last_style) == trim(pp%style)) then
+                f%y = f%y - f%last_after
+                before = 0.0
+            end if
+        end associate
+        if (.not. f%at_top) f%y = f%y + before
+        call pieces_of(d, m, k, pieces, n)
+        size = font_size(d%paras(k)%mark)
+        family = text_family(d, d%paras(k)%mark)
+        call m%metrics(family, d%paras(k)%mark%bold == 1, d%paras(k)%mark%italic == 1, size, &
+            mark_asc, desc, mark_h)
+        ! the list label hangs at the first line's indent, the text starts at
+        ! the left indent if the label fits before it, else at the next tab stop
+        label_w = 0.0
+        text_x = left + firstln
+        if (len(d%paras(k)%label) > 0) then
+            associate (lr => d%paras(k)%label_rp)
+                label_w = m%advance(text_family(d, lr), lr%bold == 1, lr%italic == 1, &
+                    font_size(lr), d%paras(k)%label)
+            end associate
+            if (left + firstln + label_w < left - 0.01) then
+                text_x = left
+            else
+                text_x = next_tab(left + firstln + label_w)
+            end if
+        end if
+        first = 1
+        do
+            ! one line: from piece `first` to `last`
+            if (first == 1) then
+                x = text_x
+            else
+                x = left
+            end if
+            avail = f%width - right
+            last = first - 1
+            lw = x
+            hard_end = .false.
+            break_page = .false.
+            i = first
+            do while (i <= n)
+                select case (pieces(i)%kind)
+                case (RUN_BREAK)
+                    last = i
+                    hard_end = .true.
+                    exit
+                case (RUN_PAGE_BREAK)
+                    last = i
+                    hard_end = .true.
+                    break_page = .true.
+                    exit
+                case (RUN_TAB)
+                    if (next_tab(lw) > avail .and. last >= first) exit
+                    lw = next_tab(lw)
+                    last = i
+                case default
+                    if (lw + pieces(i)%w > avail .and. last >= first) exit
+                    lw = lw + pieces(i)%w + pieces(i)%space
+                    last = i
+                end select
+                i = i + 1
+            end do
+            if (last < first .and. first <= n) last = first
+            ends = last
+            call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h)
+            h = line_height(d%paras(k)%pp, h)
+            if (f%paging .and. f%y + h > f%bottom .and. .not. f%at_top) call new_page(L, f)
+            call emit_line(d, L, f, k, pieces, first, last, x, avail, align, &
+                hard_end .or. last >= n, f%y + asc, first == 1, label_w)
+            f%y = f%y + h
+            f%at_top = .false.
+            if (break_page .and. f%paging) call new_page(L, f)
+            first = ends + 1
+            if (first > n) exit
+        end do
+        f%y = f%y + after
+        f%last_after = after
+        f%last_style = d%paras(k)%pp%style
+        f%last_contextual = d%paras(k)%pp%contextual == 1
+    end subroutine layout_paragraph
+
+    subroutine line_metrics(pieces, first, last, mark_asc, mark_h, asc, h)
+        type(piece_t), intent(in) :: pieces(:)
+        integer, intent(in) :: first, last
+        real, intent(in) :: mark_asc, mark_h
+        real, intent(out) :: asc, h
+        integer :: i
+        asc = 0.0
+        h = 0.0
+        do i = first, last
+            asc = max(asc, pieces(i)%ascent)
+            h = max(h, pieces(i)%height)
+        end do
+        if (h <= 0.0) then
+            asc = mark_asc
+            h = mark_h
+        end if
+    end subroutine line_metrics
+
+    real function line_height(pp, natural) result(h)
+        !! Word's line rules: auto multiples of the font's line, exact, at least.
+        use fortooxml, only: pprops_t
+        type(pprops_t), intent(in) :: pp
+        real, intent(in) :: natural
+        h = natural
+        if (pp%line == UNSET) return
+        if (pp%line_rule == LINE_EXACT) then
+            h = pp%line / 20.0
+        else if (pp%line_rule == LINE_AT_LEAST) then
+            h = max(natural, pp%line / 20.0)
+        else
+            h = natural * pp%line / 240.0
+        end if
+    end function line_height
+
+    subroutine emit_line(d, L, f, k, pieces, first, last, x_start, avail, align, final, base, &
+            first_line, label_w)
+        !! Items of one line, aligned; justified lines spread the free space
+        !! over the spaces between words.
+        type(docx_t), intent(in) :: d
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(in) :: f
+        integer, intent(in) :: k, first, last, align
+        type(piece_t), intent(in) :: pieces(:)
+        real, intent(in) :: x_start, avail, base, label_w
+        logical, intent(in) :: final, first_line
+        real :: used, free, extra, x
+        integer :: i, gaps
+        used = x_start
+        gaps = 0
+        do i = first, last
+            select case (pieces(i)%kind)
+            case (RUN_TAB)
+                used = next_tab(used)
+            case (RUN_TEXT, RUN_IMAGE)
+                used = used + pieces(i)%w
+                if (i < last) then
+                    used = used + pieces(i)%space
+                    if (pieces(i)%spaces > 0) gaps = gaps + 1
+                end if
+            end select
+        end do
+        free = max(0.0, avail - used)
+        x = f%x0 + x_start
+        extra = 0.0
+        select case (align)
+        case (ALIGN_CENTER)
+            x = x + 0.5 * free
+        case (ALIGN_RIGHT)
+            x = x + free
+        case (ALIGN_BOTH)
+            if (.not. final .and. gaps > 0) extra = free / real(gaps)
+        end select
+        if (first_line .and. len(d%paras(k)%label) > 0) then
+            associate (lr => d%paras(k)%label_rp)
+                call add_text(L, f%page, f%x0 + tw(d%paras(k)%pp%ind_left) + &
+                    tw(d%paras(k)%pp%ind_first), base, label_w, font_size(lr), &
+                    text_family(d, lr), lr, d%paras(k)%label, k, 0, 0)
+            end associate
+        end if
+        do i = first, last
+            associate (p => pieces(i))
+                select case (p%kind)
+                case (RUN_TAB)
+                    x = f%x0 + next_tab(x - f%x0)
+                case (RUN_TEXT)
+                    if (len(p%text) > 0) then
+                        associate (r => d%runs(p%run))
+                            if (r%rp%highlight /= UNSET .and. r%rp%highlight >= 0) &
+                                call add_rect(L, f%page, x, base - p%ascent, p%w + p%space, &
+                                p%height, r%rp%highlight)
+                            call add_text(L, f%page, x, base + p%shift, p%w, p%size, &
+                                text_family(d, r%rp), r%rp, p%text, k, p%run, p%offset)
+                        end associate
+                    end if
+                    x = x + p%w + p%space
+                    if (p%spaces > 0 .and. i < last) x = x + extra
+                case (RUN_IMAGE)
+                    call add_image(L, f%page, x, base - p%img_h, p%w, p%img_h, &
+                        d%runs(p%run)%image, k, p%run)
+                    x = x + p%w
+                end select
+            end associate
+        end do
+    end subroutine emit_line
+
+    ! --- tables -------------------------------------------------------------
+
+    recursive subroutine layout_table(d, m, L, f, t)
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        integer, intent(in) :: t
+        real, allocatable :: colx(:)
+        real :: total, row_h, x, w, scale
+        integer :: r, c, col, ncol, nc, span, cell_first(64), cell_last(64)
+        type(flow_t) :: cf
+        associate (tb => d%tables(t))
+            ncol = size(tb%grid)
+            if (ncol == 0) then
+                ncol = 0
+                do c = 1, size(tb%rows)
+                    ncol = max(ncol, sum(tb%rows(c)%cells(:)%span))
+                end do
+            end if
+            allocate (colx(ncol + 1))
+            colx(1) = 0.0
+            do c = 1, ncol
+                if (size(tb%grid) >= c .and. sum(tb%grid) > 0) then
+                    colx(c + 1) = colx(c) + tb%grid(c) / 20.0
+                else
+                    colx(c + 1) = colx(c) + f%width / real(max(1, ncol))
+                end if
+            end do
+            total = colx(ncol + 1)
+            scale = 1.0
+            if (total > f%width .and. total > 0.0) scale = f%width / total
+            colx = colx * scale
+            x = f%x0 + tb%indent / 20.0
+            if (tb%align == 1) x = f%x0 + 0.5 * (f%width - colx(ncol + 1))
+            if (tb%align == 2) x = f%x0 + f%width - colx(ncol + 1)
+            do r = 1, size(tb%rows)
+                associate (row => tb%rows(r))
+                    ! cells laid out off the page at y = 0, measured, then moved
+                    row_h = row%height / 20.0
+                    nc = min(size(row%cells), 64)
+                    cell_first = 0
+                    cell_last = -1
+                    col = 1
+                    do c = 1, nc
+                        span = max(1, row%cells(c)%span)
+                        if (col > ncol) exit
+                        w = colx(min(ncol + 1, col + span)) - colx(col)
+                        cf = f
+                        cf%paging = .false.
+                        cf%x0 = x + colx(col) + CELL_MARGIN
+                        cf%width = max(1.0, w - 2.0 * CELL_MARGIN)
+                        cf%y = 0.0
+                        cf%at_top = .true.
+                        cf%last_style = ""
+                        cf%last_contextual = .false.
+                        cell_first(c) = L%n_items + 1
+                        if (row%cells(c)%vmerge /= VMERGE_CONTINUE) &
+                            call layout_blocks(d, m, L, cf, row%cells(c)%blocks)
+                        cell_last(c) = L%n_items
+                        row_h = max(row_h, cf%y)
+                        col = col + span
+                    end do
+                    if (row%exact) row_h = row%height / 20.0
+                    if (f%paging .and. f%y + row_h > f%bottom .and. .not. f%at_top) then
+                        call new_page(L, f)
+                    end if
+                    do c = 1, nc
+                        if (cell_first(c) > 0) call move_items(L, cell_first(c), 0.0, f%y, f%page, &
+                            last=cell_last(c))
+                    end do
+                    col = 1
+                    do c = 1, nc
+                        span = max(1, row%cells(c)%span)
+                        if (col > ncol) exit
+                        w = colx(min(ncol + 1, col + span)) - colx(col)
+                        if (row%cells(c)%fill >= 0) call add_rect(L, f%page, x + colx(col), &
+                            f%y, w, row_h, row%cells(c)%fill, behind=.true.)
+                        if (tb%borders) call cell_borders(L, f%page, x + colx(col), f%y, w, row_h, &
+                            row%cells(c)%vmerge /= VMERGE_CONTINUE)
+                        col = col + span
+                    end do
+                    f%y = f%y + row_h
+                    f%at_top = .false.
+                end associate
+            end do
+        end associate
+        f%last_after = 0.0
+        f%last_style = ""
+        f%last_contextual = .false.
+    end subroutine layout_table
+
+    subroutine cell_borders(L, page, x, y, w, h, top)
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page
+        real, intent(in) :: x, y, w, h
+        logical, intent(in) :: top
+        if (top) call add_rect(L, page, x, y, w, BORDER, 0)
+        call add_rect(L, page, x, y + h - BORDER, w, BORDER, 0)
+        call add_rect(L, page, x, y, BORDER, h, 0)
+        call add_rect(L, page, x + w - BORDER, y, BORDER, h, 0)
+    end subroutine cell_borders
+
+    ! --- items and pages ----------------------------------------------------
+
+    subroutine new_page(L, f)
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        type(page_t), allocatable :: more(:)
+        if (.not. f%paging) return
+        allocate (more(size(L%pages) + 1))
+        more(1:size(L%pages)) = L%pages
+        more(size(L%pages) + 1) = page_t(w=f%page_w, h=f%page_h)
+        call move_alloc(more, L%pages)
+        f%page = size(L%pages)
+        f%y = f%top
+        f%at_top = .true.
+    end subroutine new_page
+
+    subroutine move_items(L, first, dx, dy, page, last)
+        !! Items first..last (default: all after first) shifted and put on `page`.
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: first, page
+        real, intent(in) :: dx, dy
+        integer, intent(in), optional :: last
+        integer :: i, upto
+        upto = L%n_items
+        if (present(last)) upto = min(last, L%n_items)
+        do i = first, upto
+            L%items(i)%x = L%items(i)%x + dx
+            L%items(i)%y = L%items(i)%y + dy
+            L%items(i)%page = page
+        end do
+    end subroutine move_items
+
+    integer function new_item(L) result(i)
+        type(layout_t), intent(inout) :: L
+        type(item_t), allocatable :: more(:)
+        if (L%n_items == size(L%items)) then
+            allocate (more(2 * L%n_items))
+            more(1:L%n_items) = L%items(1:L%n_items)
+            call move_alloc(more, L%items)
+        end if
+        L%n_items = L%n_items + 1
+        i = L%n_items
+        L%items(i) = item_t()
+    end function new_item
+
+    subroutine add_text(L, page, x, y, w, size, family, rp, text, para, run, offset)
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page, para, run, offset
+        real, intent(in) :: x, y, w, size
+        character(*), intent(in) :: family, text
+        type(rprops_t), intent(in) :: rp
+        integer :: i
+        i = new_item(L)
+        associate (it => L%items(i))
+            it%kind = ITEM_TEXT
+            it%page = page
+            it%x = x
+            it%y = y
+            it%w = w
+            it%size = size
+            it%family = family
+            it%bold = rp%bold == 1
+            it%italic = rp%italic == 1
+            it%underline = rp%underline == 1
+            it%strike = rp%strike == 1
+            it%color = 0
+            if (rp%color /= UNSET .and. rp%color >= 0) it%color = rp%color
+            it%text = text
+            it%para = para
+            it%run = run
+            it%offset = offset
+        end associate
+    end subroutine add_text
+
+    subroutine add_rect(L, page, x, y, w, h, color, behind)
+        !! A filled rectangle; `behind` puts it before the items already on the
+        !! page, so a cell's shading lies under its text.
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page, color
+        real, intent(in) :: x, y, w, h
+        logical, intent(in), optional :: behind
+        integer :: i
+        i = new_item(L)
+        L%items(i)%kind = ITEM_RECT
+        L%items(i)%page = page
+        L%items(i)%x = x
+        L%items(i)%y = y
+        L%items(i)%w = w
+        L%items(i)%h = h
+        L%items(i)%color = color
+        L%items(i)%text = ""
+        if (present(behind)) then
+            if (behind) call to_front_of_page(L, i)
+        end if
+    end subroutine add_rect
+
+    subroutine to_front_of_page(L, i)
+        !! Moves item i before every other item of its page.
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: i
+        type(item_t) :: it
+        integer :: j, at
+        at = i
+        do j = i - 1, 1, -1
+            if (L%items(j)%page /= L%items(i)%page) exit
+            at = j
+        end do
+        if (at == i) return
+        it = L%items(i)
+        L%items(at + 1:i) = L%items(at:i - 1)
+        L%items(at) = it
+    end subroutine to_front_of_page
+
+    subroutine add_image(L, page, x, y, w, h, part, para, run)
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page, para, run
+        real, intent(in) :: x, y, w, h
+        character(*), intent(in) :: part
+        character(len=256), allocatable :: more(:)
+        integer :: i, j, img
+        img = 0
+        do j = 1, L%n_images
+            if (L%images(j) == part) img = j
+        end do
+        if (img == 0) then
+            if (L%n_images == size(L%images)) then
+                allocate (more(2 * L%n_images))
+                more(1:L%n_images) = L%images(1:L%n_images)
+                call move_alloc(more, L%images)
+            end if
+            L%n_images = L%n_images + 1
+            L%images(L%n_images) = part
+            img = L%n_images
+        end if
+        i = new_item(L)
+        L%items(i)%kind = ITEM_IMAGE
+        L%items(i)%page = page
+        L%items(i)%x = x
+        L%items(i)%y = y
+        L%items(i)%w = w
+        L%items(i)%h = h
+        L%items(i)%image = img
+        L%items(i)%para = para
+        L%items(i)%run = run
+        L%items(i)%text = ""
+    end subroutine add_image
+
+    pure real function tw(v)
+        !! Twips to points, 0 for unset.
+        integer, intent(in) :: v
+        tw = 0.0
+        if (v /= UNSET) tw = v / 20.0
+    end function tw
+
+    pure real function next_tab(x)
+        !! The next default tab stop after x (every half inch).
+        real, intent(in) :: x
+        next_tab = (floor(x / TAB_STOP + 1.0e-4) + 1) * TAB_STOP
+    end function next_tab
+
+    pure function upper(s) result(t)
+        character(*), intent(in) :: s
+        character(len=len(s)) :: t
+        integer :: k, c
+        t = s
+        do k = 1, len(s)
+            c = iachar(s(k:k))
+            if (c >= 97 .and. c <= 122) t(k:k) = achar(c - 32)
+        end do
+    end function upper
+
+end module office_layout

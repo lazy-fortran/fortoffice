@@ -1,0 +1,198 @@
+module office_cli
+    !! `fortoffice docx VERB FILE [ARG] [--json]`: the reader's operations
+    !! without a window, with helpy's verbs and, for `read`, its output.
+    use fortstd, only: builder_t, status_t, utf8_find_fold
+    use fortooxml, only: docx_t, docx_open_file, docx_para_text, docx_body_paras, &
+        BLOCK_TABLE, RUN_IMAGE
+    use office_layout, only: layout_t, layout_document, measurer_t
+    implicit none
+    private
+
+    public :: docx_command, json_string
+
+contains
+
+    subroutine docx_command(verb, path, arg, json, m, out, st)
+        !! The output of one verb: read, outline, find, info.
+        character(*), intent(in) :: verb, path, arg
+        logical, intent(in) :: json
+        class(measurer_t), intent(inout) :: m
+        character(len=:), allocatable, intent(out) :: out
+        type(status_t), intent(out) :: st
+        type(docx_t) :: d
+        call docx_open_file(path, d, st)
+        if (.not. st%ok()) then
+            out = ""
+            return
+        end if
+        select case (verb)
+        case ("read")
+            out = read_text(d, path, json)
+        case ("outline")
+            out = outline(d, json)
+        case ("find")
+            out = find(d, arg, json)
+        case ("info")
+            out = info(d, path, json, m)
+        case default
+            out = ""
+            st%code = 5
+            st%message = "unknown verb " // verb // " (read, outline, find, info)"
+        end select
+    end subroutine docx_command
+
+    function read_text(d, path, json) result(out)
+        !! Body paragraphs: one per line, or helpy's JSON with id, index, style, text.
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: path
+        logical, intent(in) :: json
+        character(len=:), allocatable :: out
+        type(builder_t) :: b
+        integer, allocatable :: paras(:)
+        integer :: k
+        paras = docx_body_paras(d)
+        if (json) then
+            call b%add('{' // nl(2) // '"file": ' // json_string(path) // ',' // nl(2) // &
+                '"paragraphs": [')
+            do k = 1, size(paras)
+                if (k > 1) call b%add(',')
+                call b%add(nl(4) // '{' // nl(6) // '"id": "p' // itoa(k - 1) // '",' // nl(6) // &
+                    '"index": ' // itoa(k - 1) // ',')
+                if (len_trim(d%paras(paras(k))%pp%style) > 0) call b%add(nl(6) // '"style": ' // &
+                    json_string(trim(d%paras(paras(k))%pp%style)) // ',')
+                call b%add(nl(6) // '"text": ' // json_string(docx_para_text(d, paras(k))) // nl(4) // '}')
+            end do
+            call b%add(nl(2) // ']' // achar(10) // '}' // achar(10))
+        else
+            do k = 1, size(paras)
+                call b%add(docx_para_text(d, paras(k)) // achar(10))
+            end do
+        end if
+        out = b%str()
+    end function read_text
+
+    function outline(d, json) result(out)
+        !! Headings with their outline level.
+        type(docx_t), intent(in) :: d
+        logical, intent(in) :: json
+        character(len=:), allocatable :: out
+        type(builder_t) :: b
+        integer :: k, n
+        n = 0
+        if (json) call b%add('[')
+        do k = 1, d%n_paras
+            if (d%paras(k)%level < 0 .or. d%paras(k)%part /= 1) cycle
+            n = n + 1
+            if (json) then
+                if (n > 1) call b%add(',')
+                call b%add(nl(2) // '{"level": ' // itoa(d%paras(k)%level + 1) // ', "text": ' // &
+                    json_string(docx_para_text(d, k)) // '}')
+            else
+                call b%add(repeat("  ", d%paras(k)%level) // docx_para_text(d, k) // achar(10))
+            end if
+        end do
+        if (json) call b%add(achar(10) // ']' // achar(10))
+        out = b%str()
+    end function outline
+
+    function find(d, query, json) result(out)
+        !! Paragraphs that contain `query`, ignoring case.
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: query
+        logical, intent(in) :: json
+        character(len=:), allocatable :: out, t
+        type(builder_t) :: b
+        integer :: k, n
+        n = 0
+        if (json) call b%add('[')
+        do k = 1, d%n_paras
+            if (d%paras(k)%part /= 1) cycle
+            t = docx_para_text(d, k)
+            if (utf8_find_fold(t, query) == 0) cycle
+            n = n + 1
+            if (json) then
+                if (n > 1) call b%add(',')
+                call b%add(nl(2) // '{"paragraph": ' // itoa(k) // ', "text": ' // json_string(t) // '}')
+            else
+                call b%add(itoa(k) // ": " // t // achar(10))
+            end if
+        end do
+        if (json) call b%add(achar(10) // ']' // achar(10))
+        out = b%str()
+    end function find
+
+    function info(d, path, json, m) result(out)
+        !! Counts, page size and the number of laid-out pages.
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: path
+        logical, intent(in) :: json
+        class(measurer_t), intent(inout) :: m
+        character(len=:), allocatable :: out
+        type(layout_t) :: lay
+        integer :: k, tables, images
+        tables = 0
+        do k = 1, d%n_blocks
+            if (d%blocks(k)%kind == BLOCK_TABLE) tables = tables + 1
+        end do
+        images = count(d%runs(1:d%n_runs)%kind == RUN_IMAGE)
+        call layout_document(d, m, lay)
+        if (json) then
+            out = '{"file": ' // json_string(path) // ', "pages": ' // itoa(size(lay%pages)) // &
+                ', "paragraphs": ' // itoa(size(docx_body_paras(d))) // ', "tables": ' // itoa(tables) // &
+                ', "images": ' // itoa(images) // ', "sections": ' // itoa(size(d%sections)) // '}' // &
+                achar(10)
+        else
+            out = "Path: " // path // achar(10) // "Pages: " // itoa(size(lay%pages)) // achar(10) // &
+                "Paragraphs: " // itoa(size(docx_body_paras(d))) // achar(10) // "Tables: " // &
+                itoa(tables) // achar(10) // "Images: " // itoa(images) // achar(10) // &
+                "Sections: " // itoa(size(d%sections)) // achar(10)
+        end if
+    end function info
+
+    function json_string(s) result(t)
+        !! A JSON string literal; control characters escaped, UTF-8 kept.
+        character(*), intent(in) :: s
+        character(len=:), allocatable :: t
+        type(builder_t) :: b
+        character(len=6) :: u
+        integer :: k, c
+        call b%add('"')
+        do k = 1, len(s)
+            c = iachar(s(k:k))
+            select case (c)
+            case (34)
+                call b%add('\"')
+            case (92)
+                call b%add('\\')
+            case (10)
+                call b%add('\n')
+            case (9)
+                call b%add('\t')
+            case (13)
+                call b%add('\r')
+            case (0:8, 11:12, 14:31)
+                write (u, '(a, z4.4)') '\u', c
+                call b%add(u)
+            case default
+                call b%add(s(k:k))
+            end select
+        end do
+        call b%add('"')
+        t = b%str()
+    end function json_string
+
+    function nl(indent) result(s)
+        integer, intent(in) :: indent
+        character(len=:), allocatable :: s
+        s = achar(10) // repeat(" ", indent)
+    end function nl
+
+    function itoa(i) result(s)
+        integer, intent(in) :: i
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        write (buf, '(i0)') i
+        s = trim(buf)
+    end function itoa
+
+end module office_cli

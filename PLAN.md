@@ -12,17 +12,18 @@ FortUI U3 and U5 run alongside the engine work. forthost H1 comes before the
 window, so the reader is a kind from the start. FortUI U1, U2 and U4 and
 fortfont F1 follow the first readable version.
 
-- [ ] Layout of the docx content tree into pages of FortUI runs, rules and
+- [x] Layout of the docx content tree into pages of FortUI runs, rules and
       images, each anchored to its paragraph and run: greedy line breaking
       with widths from `ui_text_advance`, styles, lists, tables, inline
       images and page size and margins from the sections. Headers, footers,
       footnotes, comments, floating and EMF/WMF images first show as marked
       boxes.
-- [ ] The docx kind on forthost's interface, shown in FortUI's `page_view`.
+- [x] The docx kind on forthost's interface, shown in FortUI's `page_view`.
 - [ ] `fortoffice FILE`: a window with the page view, opened through the
       native file dialog, later with menu bar, toolbar and status bar from
-      the kind's commands and the application shell.
-- [ ] `fortoffice docx info|read|outline|find FILE [--json]`.
+      the kind's commands and the application shell. Delivered: the window
+      with a toolbar of the kind's commands and the page view.
+- [x] `fortoffice docx info|read|outline|find FILE [--json]`.
 - [ ] C interface for open, read and outline, and `fortoffice mcp` with
       `docx_info`, `docx_read`, `docx_outline` and `docx_find`.
 

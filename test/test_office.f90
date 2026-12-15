@@ -1,0 +1,335 @@
+module fixed_measure_m
+    !! Every character 0.5 em wide, ascent 0.8 em, line 1.2 em: layouts that
+    !! can be checked by hand.
+    use office_layout, only: measurer_t
+    implicit none
+    type, extends(measurer_t) :: fixed_t
+    contains
+        procedure :: advance => fixed_advance
+        procedure :: metrics => fixed_metrics
+    end type fixed_t
+contains
+    real function fixed_advance(self, family, bold, italic, size, text) result(w)
+        class(fixed_t), intent(inout) :: self
+        character(*), intent(in) :: family, text
+        logical, intent(in) :: bold, italic
+        real, intent(in) :: size
+        w = 0.5 * size * len(text)
+    end function fixed_advance
+    subroutine fixed_metrics(self, family, bold, italic, size, ascent, descent, height)
+        class(fixed_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        logical, intent(in) :: bold, italic
+        real, intent(in) :: size
+        real, intent(out) :: ascent, descent, height
+        ascent = 0.8 * size
+        descent = 0.2 * size
+        height = 1.2 * size
+    end subroutine fixed_metrics
+end module fixed_measure_m
+
+program test_office
+    !! The Word reader end to end:
+    !! - with fixed-width text, lines break where they fill the text width,
+    !!   justified lines end at the right margin, a hanging list label sits at
+    !!   its indent, table cells start in their grid columns, a page break
+    !!   starts a page, and every text item's anchor points at its text;
+    !! - `fortoffice docx read` prints what helpy prints, where helpy is installed;
+    !! - in a document of Liberation Serif, the page count equals LibreOffice's,
+    !!   where both are installed;
+    !! - the window shows the sample's first page offscreen (glyphs on white).
+    use iso_fortran_env, only: int8
+    use fortstd, only: status_t, str_to_bytes, write_file
+    use fortzip, only: zip_writer_t, zip_add, zip_finish
+    use fortooxml, only: docx_t, docx_open, RUN_TEXT
+    use ooxml_sample, only: docx_sample
+    use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT
+    use office_cli, only: docx_command
+    use office_measure, only: ui_measurer_t
+    use fixed_measure_m, only: fixed_t
+    implicit none
+    integer :: failures = 0
+    character(len=:), allocatable :: dir
+
+    dir = scratch_dir()
+    call check_lines()
+    call check_lists_tables_breaks()
+    call check_cli()
+    call check_pages_against_libreoffice()
+    call check_window()
+    if (failures > 0) then
+        print '(i0, a)', failures, " office checks failed"
+        error stop 1
+    end if
+    print '(a)', "fortoffice: all checks passed"
+
+contains
+
+    subroutine check(ok, what)
+        logical, intent(in) :: ok
+        character(*), intent(in) :: what
+        if (ok) return
+        failures = failures + 1
+        print '(a)', "FAIL: " // what
+    end subroutine check
+
+    function docx(body, font) result(bytes)
+        !! A minimal package around body XML, with default font `font` at 10 pt.
+        character(*), intent(in) :: body, font
+        integer(int8), allocatable :: bytes(:)
+        type(zip_writer_t) :: z
+        character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
+            '<Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ' // &
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' // &
+            '<Override PartName="/word/styles.xml" ' // &
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?><Relationships ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" ' // &
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" ' // &
+            'Target="word/document.xml"/></Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?><Relationships ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" ' // &
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" ' // &
+            'Target="styles.xml"/></Relationships>'))
+        call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // W // '>' // &
+            '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="' // font // '" w:hAnsi="' // font // &
+            '"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
+            'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
+            '><w:body>' // body // '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" ' // &
+            'w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'))
+        call zip_finish(z, bytes)
+    end function docx
+
+    function para(text, ppr) result(s)
+        character(*), intent(in) :: text
+        character(*), intent(in), optional :: ppr
+        character(len=:), allocatable :: s
+        s = '<w:p>'
+        if (present(ppr)) s = s // '<w:pPr>' // ppr // '</w:pPr>'
+        s = s // '<w:r><w:t xml:space="preserve">' // text // '</w:t></w:r></w:p>'
+    end function para
+
+    subroutine layout(bytes, d, lay)
+        integer(int8), intent(in) :: bytes(:)
+        type(docx_t), intent(out) :: d
+        type(layout_t), intent(out) :: lay
+        type(status_t) :: st
+        type(fixed_t) :: m
+        call docx_open(bytes, d, st)
+        call check(st%ok(), "test document opens")
+        call layout_document(d, m, lay)
+    end subroutine layout
+
+    subroutine check_lines()
+        !! Letter page, 1 inch margins: 468 pt of text, 5 pt per character at 10 pt.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        integer :: i, lines, bad
+        real :: last_y, right
+        character(len=:), allocatable :: words
+        words = repeat("abcdefghi ", 30)   ! 30 words of 9 letters, 50 pt with the space
+        call layout(docx(para(words) // para(words, '<w:jc w:val="both"/>'), "Liberation Serif"), d, lay)
+        lines = 0
+        last_y = -1.0
+        bad = 0
+        right = 0.0
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                if (it%kind /= ITEM_TEXT .or. it%para /= 1) cycle
+                if (it%y /= last_y) lines = lines + 1
+                last_y = it%y
+                right = max(right, it%x + it%w)
+                associate (r => d%runs(it%run))
+                    if (r%text(it%offset + 1:it%offset + len(it%text)) /= it%text) bad = bad + 1
+                end associate
+            end associate
+        end do
+        ! 468 pt hold 9 words (9 * 50 - 5 = 445), not 10 (495 - 5 = 490)
+        call check(lines == 4, "30 words of 50 pt wrap into 4 lines of at most 9")
+        call check(right <= 72.0 + 468.0 + 1.0e-3, "no line passes the right margin")
+        call check(bad == 0, "every item's anchor points at its text")
+        right = 0.0
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                if (it%kind == ITEM_TEXT .and. it%para == 2 .and. abs(it%y - first_y(lay, 2)) < 1.0e-3) &
+                    right = max(right, it%x + it%w)
+            end associate
+        end do
+        call check(abs(right - (72.0 + 468.0)) < 0.01, "a justified line ends at the right margin")
+    end subroutine check_lines
+
+    real function first_y(lay, p) result(y)
+        type(layout_t), intent(in) :: lay
+        integer, intent(in) :: p
+        integer :: i
+        y = huge(1.0)
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%para == p) y = min(y, lay%items(i)%y)
+        end do
+    end function first_y
+
+    subroutine check_lists_tables_breaks()
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        integer(int8), allocatable :: bytes(:)
+        integer :: i, label, cell2, after
+        call docx_sample(bytes)
+        call layout(bytes, d, lay)
+        call check(size(lay%pages) == 2, "the sample's page break gives two pages")
+        label = 0
+        cell2 = 0
+        after = 0
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                if (it%kind /= ITEM_TEXT) cycle
+                if (it%text == "1." .and. it%run == 0) label = i
+                if (it%text == "Unit") cell2 = i
+                if (it%text == "After") after = i
+            end associate
+        end do
+        call check(label > 0, "the first list label is laid out")
+        if (label > 0) call check(abs(lay%items(label)%x - (1417.0 + 720.0 - 360.0) / 20.0) < 1.0e-3, &
+            "the label hangs at left indent minus hanging")
+        call check(cell2 > 0, "the second cell's text is laid out")
+        if (cell2 > 0) call check(abs(lay%items(cell2)%x - (1417.0 + 3000.0) / 20.0 - 5.4) < 1.0e-3, &
+            "a cell's text starts at its grid column plus the cell margin")
+        call check(after > 0, "text after the page break is laid out")
+        if (after > 0) call check(lay%items(after)%page == 2, "text after a page break is on page 2")
+        call check(count(lay%items(1:lay%n_items)%kind == ITEM_RECT) >= 8, "table borders are drawn")
+    end subroutine check_lists_tables_breaks
+
+    subroutine check_cli()
+        type(ui_measurer_t) :: m
+        type(status_t) :: st
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: out
+        call docx_sample(bytes)
+        call write_file(dir // "/sample.docx", bytes, st)
+        call docx_command("read", dir // "/sample.docx", "", .false., m, out, st)
+        call check(st%ok() .and. index(out, "Coil design review" // achar(10)) == 1, "read prints paragraphs")
+        call write_file(dir // "/ours.txt", str_to_bytes(out), st)
+        if (run("command -v helpy > /dev/null")) then
+            call check(run("helpy docx read " // dir // "/sample.docx > " // dir // "/helpy.txt && cmp -s " // &
+                dir // "/helpy.txt " // dir // "/ours.txt"), "read prints exactly what helpy prints")
+        end if
+        call docx_command("outline", dir // "/sample.docx", "", .true., m, out, st)
+        call check(index(out, '"level": 2, "text": "Results & outlook"') > 0, "outline in JSON")
+        call docx_command("nonsense", dir // "/sample.docx", "", .false., m, out, st)
+        call check(.not. st%ok(), "an unknown verb is an error")
+    end subroutine check_cli
+
+    subroutine check_pages_against_libreoffice()
+        !! 120 paragraphs of 60 words each in Liberation Serif.
+        type(ui_measurer_t) :: m
+        type(status_t) :: st
+        character(len=:), allocatable :: body, out, ours
+        integer :: k, theirs, ios, u
+        if (.not. run("command -v soffice > /dev/null && fc-list | grep -q 'Liberation Serif'")) then
+            print '(a)', "LibreOffice or Liberation Serif missing: page count comparison skipped"
+            return
+        end if
+        body = ""
+        do k = 1, 120
+            body = body // para(repeat("plasma ", 30) // repeat("stellarator ", 30), &
+                '<w:spacing w:after="120"/>')
+        end do
+        call write_file(dir // "/long.docx", docx(body, "Liberation Serif"), st)
+        call docx_command("info", dir // "/long.docx", "", .true., m, out, st)
+        ours = out(index(out, '"pages": ') + 9:)
+        ours = ours(1:index(ours, ',') - 1)
+        call check(run("cd " // dir // " && soffice --headless --convert-to pdf long.docx > /dev/null 2>&1 " // &
+            "&& grep -a -c '/Type */Page[^s]' long.pdf > pages.txt"), "LibreOffice converts the document")
+        open (newunit=u, file=dir // "/pages.txt", status="old", iostat=ios)
+        theirs = -1
+        if (ios == 0) read (u, *, iostat=ios) theirs
+        close (u)
+        print '(a, a, a, i0)', "pages: fortoffice ", ours, ", LibreOffice ", theirs
+        call check(ours == itoa(theirs), "page count equals LibreOffice's")
+    end subroutine check_pages_against_libreoffice
+
+    subroutine check_window()
+        !! The app's frame offscreen on the CPU, with the sample open.
+        use fortui, only: ui_init, ui_frame_begin, ui_present, ui_shutdown, ui_set_theme
+        use fortui_gui, only: gui_backend_t, gui_read_pixels
+        use fortui_context, only: fortui_context_t, get_default_context
+        use office_app, only: app_setup, app_open, app_frame
+        type(gui_backend_t) :: b
+        type(fortui_context_t), pointer :: ctx
+        integer(int8), allocatable :: px(:, :, :)
+        integer :: stat, w, h, k, dark, white, x, y
+        b%offscreen = .true.
+        b%cpu_only = .true.
+        call ui_init(b, 700, 900, "fortoffice", stat=stat)
+        call check(stat == 0, "offscreen window")
+        if (stat /= 0) return
+        call ui_set_theme("classic")
+        call app_setup()
+        call app_open(dir // "/sample.docx")
+        do k = 1, 3
+            call ui_frame_begin()
+            call app_frame()
+            call ui_present()
+        end do
+        ctx => get_default_context()
+        call gui_read_pixels(ctx%backend, px, w, h)
+        call ui_shutdown()
+        dark = 0
+        white = 0
+        do y = 1, h
+            do x = 1, w
+                if (all(iand(int(px(1:3, x, y)), 255) > 250)) white = white + 1
+                if (all(iand(int(px(1:3, x, y)), 255) < 100)) dark = dark + 1
+            end do
+        end do
+        call check(white > w * h / 4, "a white page fills much of the window")
+        call check(dark > 500, "text is drawn on the page")
+        call dump(px, w, h, dir // "/window.ppm")
+    end subroutine check_window
+
+    subroutine dump(px, w, h, path)
+        integer(int8), intent(in) :: px(:, :, :)
+        integer, intent(in) :: w, h
+        character(*), intent(in) :: path
+        integer :: u, x, y
+        character(len=32) :: head
+        open (newunit=u, file=path, access="stream", form="unformatted", status="replace")
+        write (head, '(a, i0, a, i0, a)') "P6 ", w, " ", h, " 255"
+        write (u) trim(head) // achar(10)
+        write (u) ((px(1:3, x, y), x = 1, w), y = 1, h)
+        close (u)
+    end subroutine dump
+
+    logical function run(command)
+        character(*), intent(in) :: command
+        integer :: stat, cstat
+        call execute_command_line(command, exitstat=stat, cmdstat=cstat)
+        run = stat == 0 .and. cstat == 0
+    end function run
+
+    function itoa(i) result(s)
+        integer, intent(in) :: i
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        write (buf, '(i0)') i
+        s = trim(buf)
+    end function itoa
+
+    function scratch_dir() result(d)
+        character(len=:), allocatable :: d
+        character(len=256) :: base
+        integer :: n
+        call get_environment_variable("FORTOFFICE_TEST_DIR", base, n)
+        if (n == 0) then
+            call get_environment_variable("TMPDIR", base, n)
+            if (n == 0) base = "/tmp"
+            base = trim(base) // "/fortoffice-test"
+        end if
+        d = trim(base)
+        if (.not. run("mkdir -p " // d)) error stop "no scratch folder"
+    end function scratch_dir
+
+end program test_office

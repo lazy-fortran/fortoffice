@@ -87,7 +87,8 @@ module office_docx
         procedure :: save => docx_kind_save
     end type docx_kind_t
 
-    public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell
+    public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
+        docx_kind_rp
 
 contains
 
@@ -492,9 +493,33 @@ contains
         case ("format.style.heading1", "format.style.heading2", "format.style.heading3")
             call format(self, "pStyle", "Heading" // id(len(id):len(id)))
         case default
-            st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
+            ! parametrised: format.font:FAMILY, format.size:HALF_POINTS,
+            ! format.color:RRGGBB (auto), format.highlight:NAME (none)
+            k = index(id, ":")
+            if (k > 0) then
+                select case (id(1:k - 1))
+                case ("format.font")
+                    call format(self, "rFonts", id(k + 1:))
+                case ("format.size")
+                    call format(self, "sz", id(k + 1:))
+                case ("format.color")
+                    call format(self, "color", id(k + 1:))
+                case ("format.highlight")
+                    call format(self, "highlight", id(k + 1:))
+                case default
+                    st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
+                end select
+            else
+                st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
+            end if
         end select
     end subroutine docx_kind_run
+
+    type(rprops_t) function docx_kind_rp(self) result(rp)
+        !! The run properties where the selection starts, for pickers.
+        type(docx_kind_t), intent(in) :: self
+        rp = start_rp(self)
+    end function docx_kind_rp
 
     subroutine relayout(self)
         !! The pages again after a change of view or text; the selection is cleared.

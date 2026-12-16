@@ -4,11 +4,12 @@ module office_docx
     !! commands, and typing at the caret with fortooxml's edits, each of
     !! which the document is laid out again after.
     use iso_fortran_env, only: int8, int32, int64
-    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode
+    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file
     use forthost, only: kind_t, command_t
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
-        docx_format, docx_para_style, docx_review, rprops_t
+        docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
+        docx_delete_row, docx_next_cell
     use fortimg, only: image_t, image_decode, image_convert
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
@@ -16,6 +17,8 @@ module office_docx
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END
     use fortui_input, only: KEY_NONE
+    use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
+        FILE_IDLE, FILE_ACCEPTED
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
@@ -61,6 +64,7 @@ module office_docx
         ! Edits recorded as tracked changes by `author`.
         logical :: tracking = .false.
         character(len=:), allocatable :: author
+        type(file_dialog_t) :: picker     ! a picture to insert
         type(place_t) :: synced_anchor, synced_focus
     contains
         procedure :: open => docx_kind_open
@@ -127,6 +131,12 @@ contains
         real :: x0, y0
         character(len=16) :: key
         type(box_t), allocatable :: boxes(:)
+        call file_dialog_poll(self%picker)
+        if (self%picker%active) call file_dialog_show(self%picker)
+        if (self%picker%status == FILE_ACCEPTED) then
+            self%picker%status = FILE_IDLE
+            call insert_picture(self)
+        end if
         call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, keyboard=.true.)
         call track_pointer(self)
         call take_keys(self)
@@ -258,7 +268,7 @@ contains
         class(docx_kind_t), intent(in) :: self
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
-        allocate (cmds(25))
+        allocate (cmds(29))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -295,6 +305,12 @@ contains
         cmds(23) = command_t(id="review.reject", label="Reject changes in the selection", icon="dialog-cancel")
         cmds(24) = command_t(id="review.accept_all", label="Accept all changes")
         cmds(25) = command_t(id="review.reject_all", label="Reject all changes")
+        cmds(26) = command_t(id="table.insert_row_above", label="Insert row above")
+        cmds(27) = command_t(id="table.insert_row_below", label="Insert row below")
+        cmds(28) = command_t(id="table.delete_row", label="Delete row")
+        cmds(26:28)%enabled = in_table(self)
+        cmds(29) = command_t(id="insert.picture", label="Insert picture", icon="insert-image")
+        cmds(29)%enabled = self%focus_para > 0
         cmds(14:16)%enabled = self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index
         rp = start_rp(self)
         cmds(14)%checked = rp%bold == 1
@@ -347,6 +363,10 @@ contains
             end if
         case ("review.accept", "review.reject", "review.accept_all", "review.reject_all")
             call review(self, index(id, "accept") > 0, index(id, "_all") > 0)
+        case ("table.insert_row_above", "table.insert_row_below", "table.delete_row")
+            call table_edit(self, id)
+        case ("insert.picture")
+            call file_dialog_open(self%picker, "Insert picture", extensions=".png,.jpg,.jpeg,.gif,.bmp")
         case ("format.bold")
             rp = start_rp(self)
             call format(self, "b", merge("0", " ", rp%bold == 1))
@@ -424,7 +444,7 @@ contains
                 case (KEY_SPACE)
                     call edit(self, "type", " ")
                 case (KEY_TAB)
-                    call edit(self, "type", achar(9))
+                    if (.not. to_cell(self, merge(-1, 1, shift))) call edit(self, "type", achar(9))
                 case (KEY_ENTER)
                     if (shift) then
                         call edit(self, "type", achar(10))
@@ -453,11 +473,23 @@ contains
     end subroutine take_keys
 
     subroutine docx_kind_edit(self, what, text)
-        !! An edit at the caret as a key would make it (see `edit`), for hosts
-        !! and tests without a keyboard.
+        !! An edit at the caret as a key would make it (see `edit`; also
+        !! "next_cell", "previous_cell" and "picture" from file `text`), for
+        !! hosts and tests without a keyboard.
         type(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: what, text
-        call edit(self, what, text)
+        logical :: moved
+        select case (what)
+        case ("next_cell", "previous_cell")
+            ! Tab and Shift+Tab
+            moved = to_cell(self, merge(1, -1, what == "next_cell"))
+        case ("picture")
+            ! the picture in file `text`, as Insert picture would
+            self%picker%path = text
+            call insert_picture(self)
+        case default
+            call edit(self, what, text)
+        end select
     end subroutine docx_kind_edit
 
     subroutine docx_kind_caret(self, para, index, extend)
@@ -990,5 +1022,160 @@ contains
         s = trim(v)
         if (n == 0) s = "fortoffice"
     end function author_name
+
+    logical function in_table(self)
+        class(docx_kind_t), intent(in) :: self
+        in_table = .false.
+        if (self%focus_para < 1 .or. self%focus_para > self%doc%n_paras) return
+        in_table = docx_next_cell(self%doc, self%focus_para, 1) > 0 .or. &
+            docx_next_cell(self%doc, self%focus_para, -1) > 0
+    end function in_table
+
+    logical function to_cell(self, dir) result(moved)
+        !! Tab in a table: the caret to the next (dir 1) or previous (-1)
+        !! cell; Tab in the last cell adds a row, as in Word.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: dir
+        integer :: k
+        moved = .false.
+        call sync(self)
+        if (.not. in_table(self)) return
+        moved = .true.
+        k = docx_next_cell(self%doc, self%focus_para, dir)
+        if (k == 0 .and. dir > 0) then
+            call table_edit(self, "table.insert_row_below")
+            k = docx_next_cell(self%doc, self%focus_para, dir)
+        end if
+        if (k > 0) call set_caret(self, k, 0)
+    end function to_cell
+
+    subroutine table_edit(self, id)
+        !! A row inserted above or below the caret's row, or that row deleted,
+        !! as one undo step.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: id
+        type(status_t) :: st
+        integer :: para, index, part, prev
+        character(len=:), allocatable :: before
+        call sync(self)
+        para = self%focus_para
+        index = self%focus_index
+        if (para == 0) return
+        part = self%doc%paras(para)%part
+        before = self%doc%parts(part)%xml%text
+        ! after a deleted row the caret goes to the cell before it
+        prev = docx_next_cell(self%doc, para, -1)
+        select case (id)
+        case ("table.insert_row_above")
+            call docx_insert_row(self%doc, para, .false., st)
+        case ("table.insert_row_below")
+            call docx_insert_row(self%doc, para, .true., st)
+        case ("table.delete_row")
+            call docx_delete_row(self%doc, para, st)
+        end select
+        if (.not. st%ok()) then
+            self%message = st%message
+            return
+        end if
+        call push_undo(self%undo, self%n_undo, self%doc%parts(part)%name, before, para, index)
+        self%n_redo = 0
+        self%modified = .true.
+        ! a row above moves the caret's paragraph down by the new row's
+        if (id == "table.insert_row_above") para = para + count_new(self, before, part)
+        call relayout(self)
+        if (id == "table.delete_row") then
+            if (prev > 0) para = prev
+            index = 0
+        end if
+        call set_caret(self, min(para, self%doc%n_paras), index)
+    end subroutine table_edit
+
+    integer function count_new(self, before, part) result(n)
+        !! Paragraphs a part gained since it was `before`.
+        class(docx_kind_t), intent(in) :: self
+        character(*), intent(in) :: before
+        integer, intent(in) :: part
+        n = count_of(self%doc%parts(part)%xml%text) - count_of(before)
+    contains
+        integer function count_of(s) result(c)
+            character(*), intent(in) :: s
+            integer :: k, at
+            c = 0
+            k = 1
+            do
+                at = index(s(k:), ":p>")
+                if (at == 0) exit
+                if (k + at - 3 >= 1) then
+                    if (s(k + at - 3:k + at - 3) /= "/") c = c + 1
+                end if
+                k = k + at + 2
+            end do
+        end function count_of
+    end function count_new
+
+    subroutine insert_picture(self)
+        !! The picture the picker chose, inline at the caret at 96 pixels per
+        !! inch, scaled down to the text width.
+        class(docx_kind_t), intent(inout) :: self
+        integer(int8), allocatable :: bytes(:)
+        type(image_t) :: img
+        type(status_t) :: st
+        integer :: status, para, offset, part, s, dot
+        integer(int64) :: cx, cy, room
+        character(len=:), allocatable :: before, ext
+        call sync(self)
+        if (self%focus_para == 0) return
+        if (allocated(self%picker%bytes)) then
+            bytes = self%picker%bytes
+        else
+            call read_file(self%picker%path, bytes, st)
+            if (.not. st%ok()) then
+                self%message = st%message
+                return
+            end if
+        end if
+        dot = index(self%picker%path, ".", back=.true.)
+        ext = lower(self%picker%path(dot + 1:))
+        call image_decode(bytes, img, status)
+        if (status /= 0 .or. img%width <= 0) then
+            self%message = "the picture cannot be read"
+            return
+        end if
+        cx = int(img%width, int64) * 9525_int64
+        cy = int(img%height, int64) * 9525_int64
+        s = max(1, size(self%doc%sections))
+        if (size(self%doc%sections) > 0) then
+            room = int(self%doc%sections(s)%page_w - self%doc%sections(s)%left - self%doc%sections(s)%right, &
+                int64) * 635_int64
+            if (cx > room .and. room > 0) then
+                cy = cy * room / cx
+                cx = room
+            end if
+        end if
+        para = self%focus_para
+        offset = self%focus_index
+        part = self%doc%paras(para)%part
+        before = self%doc%parts(part)%xml%text
+        call docx_insert_picture(self%doc, docx_place_at(self%doc, para, offset), bytes, ext, cx, cy, st)
+        if (.not. st%ok()) then
+            self%message = st%message
+            return
+        end if
+        call push_undo(self%undo, self%n_undo, self%doc%parts(part)%name, before, para, offset)
+        self%n_redo = 0
+        self%modified = .true.
+        call relayout(self)
+        call set_caret(self, para, offset + 1)
+    contains
+        pure function lower(t) result(u)
+            character(*), intent(in) :: t
+            character(len=len(t)) :: u
+            integer :: k
+            u = t
+            do k = 1, len(t)
+                if (t(k:k) >= "A" .and. t(k:k) <= "Z") u(k:k) = achar(iachar(t(k:k)) + 32)
+            end do
+        end function lower
+    end subroutine insert_picture
 
 end module office_docx

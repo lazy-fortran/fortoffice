@@ -2,7 +2,7 @@ module office_mcp
     !! `fortoffice mcp`: one MCP tool, `fortoffice`, over stdio, with helpy's
     !! action names. Arguments: `path`, and `query` for docx_find.
     use fortstd, only: status_t
-    use fx_mcp, only: mcp_server_t, mcp_server_init, mcp_server_add_action, mcp_server_run, &
+    use fortmcp, only: mcp_server_t, mcp_server_init, mcp_server_add_action, mcp_server_run, &
         mcp_extract_param
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t

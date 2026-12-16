@@ -45,8 +45,8 @@ layout, the fonts and the command registry. Depends on fortstd D3 and D4,
 fortfont F1, fortpdf D1 and the page part of D3, fortooxml X3 and FortUI U1,
 U2 and U4.
 
-- [ ] fortoffice drops fx: JSON, command line and MCP from fortstd D3, the
-      C interface on fortstd D4's handle tables.
+- [x] fortoffice drops fx: JSON from fortstd D3, MCP from fortmcp.
+- [ ] The C interface on fortstd D4's handle tables.
 - [ ] Office font substitution and macOS discovery move from FortUI's
       measuring into fortfont F1.
 - [x] `fortoffice docx pdf FILE -o OUT.pdf` and an export command in the

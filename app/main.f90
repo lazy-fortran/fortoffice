@@ -1,6 +1,6 @@
 program fortoffice
     !! fortoffice [FILE.docx]                      the document in a window
-    !! fortoffice docx read|outline|info FILE [--json]
+    !! fortoffice docx read|outline|info|layout FILE [--json]
     !! fortoffice docx find FILE TEXT [--json]
     !! fortoffice docx render FILE DIR [DPI]         pages as DIR/page-K.png
     !! fortoffice mcp                              MCP server over stdio
@@ -90,7 +90,7 @@ contains
         integer, intent(in) :: code
         write (merge(6, 0, code == 0), '(a)') &
             "usage: fortoffice [FILE.docx]" // achar(10) // &
-            "       fortoffice docx read|outline|info FILE [--json]" // achar(10) // &
+            "       fortoffice docx read|outline|info|layout FILE [--json]" // achar(10) // &
             "       fortoffice docx find FILE TEXT [--json]" // achar(10) // &
             "       fortoffice docx render FILE DIR [DPI]" // achar(10) // &
             "       fortoffice mcp"

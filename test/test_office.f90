@@ -45,7 +45,7 @@ program test_office
     use fortzip, only: zip_writer_t, zip_add, zip_finish
     use fortooxml, only: docx_t, docx_open, RUN_TEXT
     use ooxml_sample, only: docx_sample
-    use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT
+    use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
     use fixed_measure_m, only: fixed_t
@@ -58,6 +58,7 @@ program test_office
     call check_lists_tables_breaks()
     call check_spacing()
     call check_pagination()
+    call check_columns_and_anchors()
     call check_table_pages()
     call check_cli()
     call check_pages_against_libreoffice()
@@ -80,17 +81,20 @@ contains
         print '(a)', "FAIL: " // what
     end subroutine check
 
-    function docx(body, font, styles) result(bytes)
-        !! A minimal package around body XML, with default font `font` at 10 pt
-        !! and further `styles`.
+    function docx(body, font, styles, sect) result(bytes)
+        !! A minimal package around body XML, with default font `font` at 10 pt,
+        !! further `styles`, and the final `sect` instead of a Letter page.
         character(*), intent(in) :: body, font
-        character(*), intent(in), optional :: styles
+        character(*), intent(in), optional :: styles, sect
         integer(int8), allocatable :: bytes(:)
         type(zip_writer_t) :: z
-        character(len=:), allocatable :: more
+        character(len=:), allocatable :: more, last
         character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
         more = ""
         if (present(styles)) more = styles
+        last = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" ' // &
+            'w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>'
+        if (present(sect)) last = sect
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
@@ -112,8 +116,7 @@ contains
             'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' // &
             more // '</w:styles>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
-            '><w:body>' // body // '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" ' // &
-            'w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'))
+            '><w:body>' // body // last // '</w:body></w:document>'))
         call zip_finish(z, bytes)
     end function docx
 
@@ -259,6 +262,65 @@ contains
         end do
         call check(head_page == 2 .and. body_page == 2, "a heading kept with next moves to the next page")
     end subroutine check_pagination
+
+    subroutine check_columns_and_anchors()
+        !! A title, then a continuous section of two columns of 9 pt gap:
+        !! 60 lines fill the first column below the title and go on in the
+        !! second at the same top. An anchored picture wrapped top and bottom
+        !! sits at the page's right edge and moves its paragraph's text below.
+        use office_cli, only: docx_command
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: body, out
+        type(status_t) :: st
+        type(fixed_t) :: fm
+        integer :: k, i, col2
+        real :: top1, top2, xpic, ytext
+        body = para("Title") // '<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr></w:p>'
+        do k = 1, 60
+            body = body // para("c" // repeat("x", mod(k, 3)))
+        end do
+        call layout(docx(body, "Mono", sect='<w:sectPr><w:type w:val="continuous"/><w:cols ' // &
+            'w:num="2" w:space="180"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" ' // &
+            'w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>'), d, lay)
+        call check(size(lay%pages) == 1, "a continuous section stays on the page")
+        col2 = 0
+        top1 = huge(1.0)
+        top2 = huge(1.0)
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                if (it%kind /= ITEM_TEXT .or. it%para < 3) cycle
+                if (abs(it%x - 72.0) < 1.0e-3) top1 = min(top1, it%y)
+                if (abs(it%x - (72.0 + (468.0 - 9.0) / 2.0 + 9.0)) < 1.0e-3) then
+                    col2 = col2 + 1
+                    top2 = min(top2, it%y)
+                end if
+            end associate
+        end do
+        call check(col2 > 0 .and. abs(top1 - top2) < 1.0e-3, &
+            "the second column starts at the first column's top, below the title")
+        call layout(docx('<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/' // &
+            'drawingml/2006/wordprocessingDrawing"><wp:positionH relativeFrom="page"><wp:align>right' // &
+            '</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0' // &
+            '</wp:posOffset></wp:positionV><wp:extent cx="1270000" cy="635000"/><wp:wrapTopAndBottom/>' // &
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
+            '<a:blip r:embed="rId9" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>' // &
+            '<w:r><w:t>below</w:t></w:r></w:p>', "Mono"), d, lay)
+        xpic = -1.0
+        ytext = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_IMAGE) xpic = lay%items(i)%x
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "below") ytext = lay%items(i)%y
+        end do
+        call check(abs(xpic - (612.0 - 100.0)) < 1.0e-3, "an anchored picture aligned right on the page")
+        call check(abs(ytext - (72.0 + 50.0 + 8.0)) < 1.0e-3, "text below a picture wrapped top and bottom")
+        ! the layout report: index, page, baseline, lines, last page, letters and digits
+        call write_file(dir // "/report.docx", docx(para("ab cd") // para(""), "Mono"), st)
+        call docx_command("layout", dir // "/report.docx", "", .false., fm, out, st)
+        call check(st%ok() .and. index(out, "1" // achar(9) // "1" // achar(9) // "80.00" // achar(9) // &
+            "1" // achar(9) // "1" // achar(9) // "4" // achar(10)) == 1, "layout report of a paragraph")
+    end subroutine check_columns_and_anchors
 
     subroutine check_table_pages()
         !! A table as pandoc writes it: its style draws only the line under the

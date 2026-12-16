@@ -55,6 +55,7 @@ module office_layout
 
     type, public :: page_t
         real :: w = 595.3, h = 841.9
+        integer :: section = 1          ! the section whose header and footer it shows
     end type page_t
 
     type, public :: layout_t
@@ -66,7 +67,7 @@ module office_layout
         integer :: n_images = 0
         ! Lines as laid out: first item, top and bottom in the flow's units;
         ! a table row splits across pages between them.
-        integer, allocatable :: line_first(:)
+        integer, allocatable :: line_first(:), line_para(:)
         real, allocatable :: line_top(:), line_bottom(:)
         integer :: n_lines = 0
     end type layout_t
@@ -100,6 +101,12 @@ module office_layout
         ! the page began at an automatic break: space before is dropped there
         logical :: soft_top = .false.
         real :: page_w = 595.3, page_h = 841.9
+        ! the section's text area across the page, for anchored pictures
+        real :: margin_l = 72.0, margin_r = 72.0
+        ! columns: their number, the current one, width, gap, the first
+        ! column's left edge and the top where columns start on this page
+        integer :: ncol = 1, col = 1, section = 1
+        real :: col_w = 468.0, col_gap = 36.0, col_left = 72.0, col_top = 72.0
         character(len=64) :: last_style = ""
         real :: last_after = 0.0
         logical :: last_contextual = .false.
@@ -116,12 +123,18 @@ contains
         type(flow_t) :: f
         integer :: s, first, last, p, n
         allocate (L%pages(1), L%items(1024), L%images(8))
-        allocate (L%line_first(256), L%line_top(256), L%line_bottom(256))
+        allocate (L%line_first(256), L%line_para(256), L%line_top(256), L%line_bottom(256))
         first = 1
         do s = 1, size(d%sections)
-            if (s > 1) call new_page(L, f, hard=.true.)
-            call section_flow(d%sections(s), f)
-            L%pages(f%page) = page_t(w=f%page_w, h=f%page_h)
+            if (s > 1 .and. trim(d%sections(s)%start) == "continuous") then
+                ! the section goes on on the same page, its columns start here
+                call section_flow(d%sections(s), f, continued=.true.)
+            else
+                if (s > 1) call new_page(L, f, hard=.true.)
+                call section_flow(d%sections(s), f)
+            end if
+            f%section = s
+            L%pages(f%page) = page_t(w=f%page_w, h=f%page_h, section=s)
             last = min(d%sections(s)%last_block, size(d%body))
             if (s == size(d%sections)) last = size(d%body)
             if (last >= first) call layout_blocks(d, m, L, f, d%body(first:last))
@@ -129,22 +142,47 @@ contains
         end do
         n = size(L%pages)
         do p = 1, n
-            call page_furniture(d, m, L, d%sections(1), p)
+            call page_furniture(d, m, L, d%sections(L%pages(p)%section), p)
         end do
     end subroutine layout_document
 
-    subroutine section_flow(sec, f)
+    subroutine section_flow(sec, f, continued)
+        !! The flow of a section's page; `continued` keeps the place on the
+        !! current page for a continuous section break.
         type(section_t), intent(in) :: sec
         type(flow_t), intent(inout) :: f
+        logical, intent(in), optional :: continued
+        real :: y
+        logical :: on
+        integer :: page
+        on = .false.
+        if (present(continued)) on = continued
+        y = f%y
+        page = f%page
         f%page_w = sec%page_w / 20.0
         f%page_h = sec%page_h / 20.0
         f%x0 = sec%left / 20.0
         f%width = (sec%page_w - sec%left - sec%right) / 20.0
+        f%margin_l = sec%left / 20.0
+        f%margin_r = sec%right / 20.0
         f%top = sec%top / 20.0
         f%bottom = (sec%page_h - sec%bottom) / 20.0
         f%y = f%top
         f%paging = .true.
         f%at_top = .true.
+        f%ncol = max(1, sec%columns)
+        f%col = 1
+        f%col_gap = sec%column_space / 20.0
+        f%col_left = f%x0
+        f%col_w = (f%width - f%col_gap * (f%ncol - 1)) / real(f%ncol)
+        f%width = f%col_w
+        f%col_top = f%top
+        if (on) then
+            f%y = y
+            f%page = page
+            f%col_top = y
+            f%at_top = .false.
+        end if
     end subroutine section_flow
 
     subroutine page_furniture(d, m, L, sec, p)
@@ -325,6 +363,8 @@ contains
                             pieces(n)%size, s(e - tail + 1:e))
                     end do
                 case (RUN_IMAGE)
+                    ! anchored pictures lie outside the lines
+                    if (r%floating) cycle
                     call grow(pieces, n)
                     n = n + 1
                     pieces(n)%kind = RUN_IMAGE
@@ -406,6 +446,7 @@ contains
             end if
         end associate
         if (.not. (f%at_top .and. f%soft_top)) f%y = f%y + before
+        call anchored_pictures(d, L, f, k)
         call pieces_of(d, m, k, pieces, n)
         size = font_size(d%paras(k)%mark)
         family = text_family(d, d%paras(k)%mark)
@@ -485,7 +526,7 @@ contains
             integer, intent(in) :: j0, j1
             integer :: j
             do j = j0, j1
-                call add_line(L, f%y, f%y + ln%h(j))
+                call add_line(L, f%y, f%y + ln%h(j), k)
                 call emit_line(d, L, f, k, pieces, ln%first(j), ln%last(j), ln%x(j), &
                     f%width - right, align, ln%hard(j) .or. ln%last(j) >= n, f%y + ln%asc(j), &
                     ln%first(j) == 1, label_w)
@@ -495,6 +536,82 @@ contains
             end do
         end subroutine put
     end subroutine layout_paragraph
+
+    subroutine anchored_pictures(d, L, f, k)
+        !! The anchored pictures of paragraph k at their positions on the
+        !! current page. They take no room in the lines; a picture wrapped top
+        !! and bottom moves the paragraph's text below it.
+        type(docx_t), intent(in) :: d
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        integer, intent(in) :: k
+        integer :: j
+        real :: w, h, x, y, fx, fw, fy, fh
+        do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+            associate (r => d%runs(j))
+                if (r%kind /= RUN_IMAGE .or. .not. r%floating) cycle
+                w = real(r%cx) / 12700.0
+                h = real(r%cy) / 12700.0
+                select case (trim(r%h_rel))
+                case ("page")
+                    fx = 0.0
+                    fw = f%page_w
+                case ("margin")
+                    fx = f%margin_l
+                    fw = f%page_w - f%margin_l - f%margin_r
+                case ("leftMargin", "insideMargin")
+                    fx = 0.0
+                    fw = f%margin_l
+                case ("rightMargin", "outsideMargin")
+                    fx = f%page_w - f%margin_r
+                    fw = f%margin_r
+                case default
+                    fx = f%x0
+                    fw = f%width
+                end select
+                select case (trim(r%h_align))
+                case ("left", "inside")
+                    x = fx
+                case ("center")
+                    x = fx + 0.5 * (fw - w)
+                case ("right", "outside")
+                    x = fx + fw - w
+                case default
+                    x = fx + real(r%h_off) / 12700.0
+                end select
+                select case (trim(r%v_rel))
+                case ("page")
+                    fy = 0.0
+                    fh = f%page_h
+                case ("margin")
+                    fy = f%top
+                    fh = f%bottom - f%top
+                case ("topMargin")
+                    fy = 0.0
+                    fh = f%top
+                case ("bottomMargin")
+                    fy = f%bottom
+                    fh = f%page_h - f%bottom
+                case default
+                    fy = f%y
+                    fh = 0.0
+                end select
+                select case (trim(r%v_align))
+                case ("top")
+                    y = fy
+                case ("center")
+                    y = fy + 0.5 * (fh - h)
+                case ("bottom")
+                    y = fy + fh - h
+                case default
+                    y = fy + real(r%v_off) / 12700.0
+                end select
+                call add_image(L, f%page, x, y, w, h, r%image, k, j)
+                if (r%behind) call to_front_of_page(L, L%n_items)
+                if (trim(r%wrap) == "topAndBottom" .and. y + h > f%y) f%y = y + h
+            end associate
+        end do
+    end subroutine anchored_pictures
 
     subroutine break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln)
         !! The lines of paragraph k, filled greedily word by word.
@@ -1011,16 +1128,19 @@ contains
         dash = merge(1.0, 3.0, b%style == BORDER_DOTTED) * max(0.5, b%size / 8.0)
     end function dash
 
-    subroutine add_line(L, top, bottom)
+    subroutine add_line(L, top, bottom, para)
         type(layout_t), intent(inout) :: L
         real, intent(in) :: top, bottom
-        integer, allocatable :: fi(:)
+        integer, intent(in) :: para
+        integer, allocatable :: fi(:), pa(:)
         real, allocatable :: tp(:), bt(:)
         integer :: n
         n = L%n_lines
         if (n == size(L%line_first)) then
-            allocate (fi(2 * n), tp(2 * n), bt(2 * n))
+            allocate (fi(2 * n), pa(2 * n), tp(2 * n), bt(2 * n))
             fi(1:n) = L%line_first(1:n)
+            pa(1:n) = L%line_para(1:n)
+            call move_alloc(pa, L%line_para)
             tp(1:n) = L%line_top(1:n)
             bt(1:n) = L%line_bottom(1:n)
             call move_alloc(fi, L%line_first)
@@ -1029,6 +1149,7 @@ contains
         end if
         L%n_lines = n + 1
         L%line_first(n + 1) = L%n_items + 1
+        L%line_para(n + 1) = para
         L%line_top(n + 1) = top
         L%line_bottom(n + 1) = bottom
     end subroutine add_line
@@ -1083,13 +1204,29 @@ contains
         type(flow_t), intent(inout) :: f
         logical, intent(in), optional :: hard
         type(page_t), allocatable :: more(:)
+        logical :: page_break
         if (.not. f%paging) return
+        page_break = .false.
+        if (present(hard)) page_break = hard
+        if (.not. page_break .and. f%col < f%ncol) then
+            ! the next column of the same page
+            f%col = f%col + 1
+            f%x0 = f%col_left + (f%col - 1) * (f%col_w + f%col_gap)
+            f%y = f%col_top
+            f%at_top = .true.
+            f%soft_top = .true.
+            f%last_after = 0.0
+            return
+        end if
         allocate (more(size(L%pages) + 1))
         more(1:size(L%pages)) = L%pages
-        more(size(L%pages) + 1) = page_t(w=f%page_w, h=f%page_h)
+        more(size(L%pages) + 1) = page_t(w=f%page_w, h=f%page_h, section=f%section)
         call move_alloc(more, L%pages)
         f%page = size(L%pages)
         f%y = f%top
+        f%col = 1
+        f%x0 = f%col_left
+        f%col_top = f%top
         f%at_top = .true.
         f%soft_top = .true.
         if (present(hard)) f%soft_top = .not. hard

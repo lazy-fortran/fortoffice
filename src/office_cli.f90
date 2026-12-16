@@ -13,7 +13,7 @@ module office_cli
 contains
 
     subroutine docx_command(verb, path, arg, json, m, out, st)
-        !! The output of one verb: read, outline, find, info, layout.
+        !! The output of one verb: read, outline, find, info, layout, items.
         character(*), intent(in) :: verb, path, arg
         logical, intent(in) :: json
         class(measurer_t), intent(inout) :: m
@@ -36,10 +36,12 @@ contains
             out = info(d, path, json, m)
         case ("layout")
             out = layout_report(d, m)
+        case ("items")
+            out = item_report(d, m)
         case default
             out = ""
             st%code = 5
-            st%message = "unknown verb " // verb // " (read, outline, find, info, layout)"
+            st%message = "unknown verb " // verb // " (read, outline, find, info, layout, items)"
         end select
     end subroutine docx_command
 
@@ -47,9 +49,10 @@ contains
         !! Where each paragraph of the main document lies, in document order
         !! with table cells, one line per paragraph: index, first page,
         !! baseline of its first line in points from the page top, number of
-        !! lines, last page, and the number of ASCII letters and digits, which
-        !! matches paragraphs to another renderer's. Paragraphs without text
-        !! give page 0. A last line gives the number of pages.
+        !! lines, last page, the number of ASCII letters and digits, which
+        !! matches paragraphs to another renderer's, and the top of its first
+        !! line. Paragraphs without text give page 0. A last line gives the
+        !! number of pages.
         use office_layout, only: ITEM_TEXT
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
@@ -57,12 +60,13 @@ contains
         type(layout_t) :: lay
         type(builder_t) :: b
         integer, allocatable :: first_page(:), last_page(:), lines(:)
-        real, allocatable :: first_y(:)
+        real, allocatable :: first_y(:), top(:)
         integer :: i, p, n, k
-        character(len=32) :: y
+        character(len=32) :: y, t
         call layout_document(d, m, lay)
         n = d%n_paras
-        allocate (first_page(n), last_page(n), lines(n), first_y(n))
+        allocate (first_page(n), last_page(n), lines(n), first_y(n), top(n))
+        top = -1.0
         first_page = 0
         last_page = 0
         lines = 0
@@ -81,20 +85,51 @@ contains
         end do
         do i = 1, lay%n_lines
             p = lay%line_para(i)
-            if (p >= 1 .and. p <= n) lines(p) = lines(p) + 1
+            if (p < 1 .or. p > n) cycle
+            lines(p) = lines(p) + 1
+            if (top(p) < 0.0) top(p) = lay%line_top(i)
         end do
         k = 0
         do p = 1, n
             if (d%paras(p)%part /= 1 .or. d%paras(p)%in_box) cycle
             k = k + 1
             write (y, '(f0.2)') first_y(p)
+            write (t, '(f0.2)') top(p)
             call b%add(itoa(k) // achar(9) // itoa(first_page(p)) // achar(9) // trim(y) // &
                 achar(9) // itoa(lines(p)) // achar(9) // itoa(last_page(p)) // achar(9) // &
-                itoa(alnum(docx_para_text(d, p))) // achar(10))
+                itoa(alnum(docx_para_text(d, p))) // achar(9) // trim(t) // achar(10))
         end do
         call b%add("pages" // achar(9) // itoa(size(lay%pages)) // achar(10))
         out = b%str()
     end function layout_report
+
+    function item_report(d, m) result(out)
+        !! The layout's items, one per line: kind (text, rect, image), page,
+        !! x, y, w, h and size in points, paragraph, run, family and text.
+        use office_layout, only: ITEM_TEXT, ITEM_RECT
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        character(len=:), allocatable :: out
+        type(layout_t) :: lay
+        type(builder_t) :: b
+        character(len=96) :: nums
+        integer :: i
+        call layout_document(d, m, lay)
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                write (nums, '(i0, 4(1x, f0.2), 1x, f0.1, 2(1x, i0))') it%page, it%x, it%y, it%w, it%h, &
+                    it%size, it%para, it%run
+                if (it%kind == ITEM_TEXT) then
+                    call b%add("text " // trim(nums) // " " // trim(it%family) // " |" // it%text // "|" // achar(10))
+                else if (it%kind == ITEM_RECT) then
+                    call b%add("rect " // trim(nums) // achar(10))
+                else
+                    call b%add("image " // trim(nums) // achar(10))
+                end if
+            end associate
+        end do
+        out = b%str()
+    end function item_report
 
     pure integer function alnum(s) result(c)
         character(*), intent(in) :: s

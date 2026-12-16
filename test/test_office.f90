@@ -66,6 +66,7 @@ program test_office
     call check_pagination()
     call check_columns_and_anchors()
     call check_word_defaults()
+    call check_word_pages()
     call check_table_pages()
     call check_cli()
     call check_pages_against_libreoffice()
@@ -305,6 +306,92 @@ contains
         end do
         call check(fam == "Times New Roman", "a missing font draws as its alternative")
     end subroutine check_word_defaults
+
+    subroutine check_word_pages()
+        !! A word split over two runs stays on one line; a chain of paragraphs
+        !! kept with the next that is taller than a page breaks where the page
+        !! ends; a page break that ends a paragraph adds no line; a header of
+        !! three lines from 36 pt pushes the body below the 72 pt top margin,
+        !! except on a title page without a first-page header; a right tab
+        !! stop ends its text there.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: chain
+        integer :: i, k, pages_before
+        real :: x_end
+        logical :: split
+        ! 90 + 1 + 4 characters fit 475 pt; the word goes on over a run boundary
+        call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("w", 90) // ' ab</w:t></w:r>' // &
+            '<w:r><w:t>cd</w:t></w:r></w:p>', "Mono"), d, lay)
+        split = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%text == "ab") split = abs(lay%items(i)%y - first_y(lay, 1)) < 1.0e-3
+        end do
+        call check(.not. split, "a word split over two runs wraps whole")
+        chain = ""
+        do k = 1, 70
+            chain = chain // para("k", '<w:keepNext/>')
+        end do
+        call layout(docx(chain, "Mono"), d, lay)
+        call check(size(lay%pages) == 2, "a keep chain taller than a page breaks at the page end")
+        call layout(docx('<w:p><w:r><w:t>a</w:t><w:br w:type="page"/></w:r></w:p>' // para("b"), "Mono"), &
+            d, lay)
+        call check(size(lay%pages) == 2 .and. abs(first_y(lay, 2) - (72.0 + 8.0)) < 1.0e-3, &
+            "a trailing page break adds no line")
+        call layout(header_doc(.false.), d, lay)
+        call check(abs(first_y(lay, 1) - (36.0 + 3.0 * 12.0 + 8.0)) < 1.0e-3, &
+            "a header taller than the top margin pushes the body down")
+        call layout(header_doc(.true.), d, lay)
+        call check(abs(first_y(lay, 1) - (72.0 + 8.0)) < 1.0e-3, &
+            "a title page without a first-page header keeps the top margin")
+        call layout(docx(para("x", '<w:tabs><w:tab w:val="right" w:pos="4000"/></w:tabs>') // &
+            '<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="4000"/></w:tabs></w:pPr><w:r><w:t>a</w:t>' // &
+            '<w:tab/><w:t>endsat</w:t></w:r></w:p>', "Mono"), d, lay)
+        x_end = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%text == "endsat") x_end = lay%items(i)%x + lay%items(i)%w
+        end do
+        call check(abs(x_end - (72.0 + 200.0)) < 1.0e-3, "text after a right tab ends at the stop")
+        pages_before = 0
+    end subroutine check_word_pages
+
+    function header_doc(title) result(bytes)
+        !! A header part of three lines at 36 pt from the top.
+        logical, intent(in) :: title
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: sect
+        type(zip_writer_t) :: z
+        character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        character(*), parameter :: R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        sect = '<w:sectPr ' // R // '><w:headerReference w:type="default" r:id="h1"/>' // &
+            '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" ' // &
+            'w:left="1440" w:header="720"/>'
+        if (title) sect = sect // '<w:titlePg/>'
+        sect = sect // '</w:sectPr>'
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default ' // &
+            'Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
+            '<Default Extension="xml" ContentType="application/xml"/><Override ' // &
+            'PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.' // &
+            'wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?><Relationships ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" ' // &
+            'Type="' // RT // 'officeDocument" Target="word/document.xml"/></Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="s1" Type="' // RT // 'styles" Target="styles.xml"/>' // &
+            '<Relationship Id="h1" Type="' // RT // 'header" Target="header1.xml"/></Relationships>'))
+        call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // W // '>' // &
+            '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Mono" w:hAnsi="Mono"/><w:sz ' // &
+            'w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
+            'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>'))
+        call zip_add(z, "word/header1.xml", str_to_bytes('<?xml version="1.0"?><w:hdr ' // W // '>' // &
+            para("h") // para("h") // para("h") // '</w:hdr>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
+            '><w:body>' // para("body") // sect // '</w:body></w:document>'))
+        call zip_finish(z, bytes)
+    end function header_doc
 
     subroutine check_columns_and_anchors()
         !! A title, then a continuous section of two columns of 9 pt gap:

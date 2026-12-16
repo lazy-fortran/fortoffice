@@ -15,7 +15,6 @@ module office_layout
     private
 
     integer, parameter, public :: ITEM_TEXT = 1, ITEM_RECT = 2, ITEM_IMAGE = 3
-    real, parameter :: TAB_STOP = 36.0
 
     type, abstract, public :: measurer_t
     contains
@@ -57,6 +56,7 @@ module office_layout
     type, public :: page_t
         real :: w = 595.3, h = 841.9
         integer :: section = 1          ! the section whose header and footer it shows
+        logical :: first = .false.      ! the section's first page
     end type page_t
 
     type, public :: layout_t
@@ -80,6 +80,10 @@ module office_layout
         real :: w = 0.0, space = 0.0
         ! width of closing punctuation that may stand past the right margin
         real :: hang = 0.0
+        ! no line break before this piece: it goes on a word of the run before
+        logical :: glued = .false.
+        ! a line may break after this piece although no space follows (hyphen)
+        logical :: opens = .false.
         integer :: spaces = 0
         real :: size = 0.0, shift = 0.0, ascent = 0.0, height = 0.0, img_h = 0.0
         logical :: label = .false.
@@ -113,6 +117,8 @@ module office_layout
         ! columns: their number, the current one, width, gap, the first
         ! column's left edge and the top where columns start on this page
         integer :: ncol = 1, col = 1, section = 1
+        ! body top and bottom of the pages after a section's first page
+        real :: rest_top = 72.0, rest_bottom = 770.0
         real :: col_w = 468.0, col_gap = 36.0, col_left = 72.0, col_top = 72.0
         character(len=64) :: last_style = ""
         real :: last_after = 0.0
@@ -136,12 +142,15 @@ contains
             if (s > 1 .and. trim(d%sections(s)%start) == "continuous") then
                 ! the section goes on on the same page, its columns start here
                 call section_flow(d%sections(s), f, continued=.true.)
+                f%section = s
+                call furniture_room(d, m, d%sections(s), f, .false.)
             else
                 if (s > 1) call new_page(L, f, hard=.true.)
                 call section_flow(d%sections(s), f)
+                f%section = s
+                call furniture_room(d, m, d%sections(s), f, .true.)
+                L%pages(f%page) = page_t(w=f%page_w, h=f%page_h, section=s, first=.true.)
             end if
-            f%section = s
-            L%pages(f%page) = page_t(w=f%page_w, h=f%page_h, section=s)
             last = min(d%sections(s)%last_block, size(d%body))
             if (s == size(d%sections)) last = size(d%body)
             if (last >= first) call layout_blocks(d, m, L, f, d%body(first:last))
@@ -149,7 +158,7 @@ contains
         end do
         n = size(L%pages)
         do p = 1, n
-            call page_furniture(d, m, L, d%sections(L%pages(p)%section), p)
+            call page_furniture(d, m, L, d%sections(L%pages(p)%section), p, L%pages(p)%first)
         end do
     end subroutine layout_document
 
@@ -192,32 +201,98 @@ contains
         end if
     end subroutine section_flow
 
-    subroutine page_furniture(d, m, L, sec, p)
+    subroutine furniture_room(d, m, sec, f, starts_page)
+        !! A header reaching below the top margin moves the body's top down to
+        !! its end, as Word does: on the section's first page with its
+        !! first-page header, and on the pages after it. Footers reaching above
+        !! the bottom margin did not move Word's body in the compared documents.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(section_t), intent(in) :: sec
+        type(flow_t), intent(inout) :: f
+        logical, intent(in) :: starts_page
+        real :: top, bottom, first_top, first_bottom
+        top = f%top
+        bottom = f%bottom
+        f%rest_top = max(top, header_end(sec%header_blocks))
+        f%rest_bottom = bottom
+        if (sec%title_page) then
+            first_top = max(top, header_end(sec%first_header_blocks))
+            first_bottom = bottom
+        else
+            first_top = f%rest_top
+            first_bottom = f%rest_bottom
+        end if
+        if (.not. starts_page) then
+            f%top = f%rest_top
+            f%bottom = f%rest_bottom
+            return
+        end if
+        f%top = first_top
+        f%bottom = first_bottom
+        f%y = first_top
+        f%col_top = first_top
+    contains
+        real function header_end(blocks) result(y)
+            integer, intent(in) :: blocks(:)
+            type(layout_t) :: scratch
+            type(flow_t) :: hf
+            y = 0.0
+            if (size(blocks) == 0) return
+            call scratch_layout(scratch)
+            call section_flow(sec, hf)
+            hf%paging = .false.
+            hf%y = sec%header / 20.0
+            call layout_blocks(d, m, scratch, hf, blocks)
+            y = hf%y
+        end function header_end
+
+    end subroutine furniture_room
+
+    subroutine scratch_layout(scratch)
+        type(layout_t), intent(out) :: scratch
+        allocate (scratch%pages(1), scratch%items(256), scratch%images(8))
+        allocate (scratch%line_first(64), scratch%line_para(64), scratch%line_top(64), &
+            scratch%line_bottom(64))
+    end subroutine scratch_layout
+
+    subroutine page_furniture(d, m, L, sec, p, first_page)
         !! The section's header at its distance from the top of page p, and
-        !! its footer ending at its distance from the bottom.
+        !! its footer ending at its distance from the bottom; on the section's
+        !! first page those of the first page when it has a title page.
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(section_t), intent(in) :: sec
         integer, intent(in) :: p
+        logical, intent(in) :: first_page
+        if (first_page .and. sec%title_page) then
+            call furniture(sec%first_header_blocks, sec%first_footer_blocks)
+        else
+            call furniture(sec%header_blocks, sec%footer_blocks)
+        end if
+    contains
+        subroutine furniture(header, footer)
+        integer, intent(in) :: header(:), footer(:)
         type(flow_t) :: f
         integer :: first
-        if (size(sec%header_blocks) > 0) then
+        if (size(header) > 0) then
             call section_flow(sec, f)
             f%paging = .false.
             f%y = sec%header / 20.0
             first = L%n_items + 1
-            call layout_blocks(d, m, L, f, sec%header_blocks)
+            call layout_blocks(d, m, L, f, header)
             call move_items(L, first, 0.0, 0.0, p)
         end if
-        if (size(sec%footer_blocks) > 0) then
+        if (size(footer) > 0) then
             call section_flow(sec, f)
             f%paging = .false.
             f%y = 0.0
             first = L%n_items + 1
-            call layout_blocks(d, m, L, f, sec%footer_blocks)
+            call layout_blocks(d, m, L, f, footer)
             call move_items(L, first, 0.0, (sec%page_h - sec%footer) / 20.0 - f%y, p)
         end if
+        end subroutine furniture
     end subroutine page_furniture
 
     recursive subroutine layout_blocks(d, m, L, f, blocks)
@@ -247,6 +322,8 @@ contains
         !! Height from paragraph blocks(k) through the paragraphs kept with
         !! it to the first lines of the one that ends the chain: two lines,
         !! or all of a paragraph of up to three lines, under widow control.
+        !! A chain taller than a page cannot be kept and gives 0, as Word then
+        !! breaks it where the page ends.
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(flow_t), intent(in) :: f
@@ -267,6 +344,10 @@ contains
                 if (d%paras(p)%pp%widow_control /= 0) upto = merge(ln%n, min(ln%n, 2), ln%n <= 3)
             end if
             total = total + sum(ln%h(1:upto))
+            if (total > f%bottom - f%top) then
+                total = 0.0
+                return
+            end if
             if (j > k .and. d%paras(p)%pp%keep_next /= 1) exit
             prev_after = tw(d%paras(p)%pp%space_after)
             total = total + prev_after
@@ -295,7 +376,8 @@ contains
                 label_w = m%advance(text_family(d, m, lr), lr%bold == 1, lr%italic == 1, &
                     font_size(lr), d%paras(k)%label)
             end associate
-            if (left + firstln + label_w >= left - 0.01) text_x = next_tab(left + firstln + label_w)
+            if (left + firstln + label_w >= left - 0.01) &
+                text_x = tab_stop(d, d%paras(k)%pp, left + firstln + label_w, 0.0)
             if (left + firstln + label_w < left - 0.01) text_x = left
         end if
         call break_lines(d, m, f, k, pieces, n, text_x, left, right, asc, h, ln)
@@ -370,6 +452,12 @@ contains
                         pieces(n)%kind = RUN_TEXT
                         pieces(n)%run = j
                         pieces(n)%offset = start - 1
+                        if (n > 1 .and. start == 1) then
+                            ! the run starts inside a word the run before ended
+                            pieces(n)%glued = pieces(n - 1)%kind == RUN_TEXT .and. &
+                                pieces(n - 1)%spaces == 0 .and. .not. pieces(n - 1)%opens
+                        end if
+                        pieces(n)%opens = pos <= len(s) .and. pos - 1 == e .and. pos > start
                         pieces(n)%text = s(start:e)
                         pieces(n)%spaces = pos - 1 - e
                         call set_size(pieces(n), r%rp, size, asc, h)
@@ -488,7 +576,7 @@ contains
             if (left + firstln + label_w < left - 0.01) then
                 text_x = left
             else
-                text_x = next_tab(left + firstln + label_w)
+                text_x = tab_stop(d, d%paras(k)%pp, left + firstln + label_w, 0.0)
             end if
         end if
         call break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln)
@@ -725,8 +813,8 @@ contains
         type(piece_t), intent(in) :: pieces(:)
         real, intent(in) :: text_x, left, right, mark_asc, mark_h
         type(lines_t), intent(out) :: ln
-        integer :: i, first, last
-        real :: avail, x, lw, asc, h
+        integer :: i, j, first, last
+        real :: avail, x, lw, asc, h, lw_tab
         logical :: hard_end, break_page
         allocate (ln%first(n + 2), ln%last(n + 2), ln%x(n + 2), ln%asc(n + 2), ln%h(n + 2), &
             ln%hard(n + 2), ln%page(n + 2))
@@ -751,12 +839,21 @@ contains
                     break_page = .true.
                     exit
                 case (RUN_TAB)
-                    if (next_tab(lw) > avail .and. last >= first) exit
-                    lw = next_tab(lw)
+                    lw_tab = tab_stop(d, d%paras(k)%pp, lw, segment(pieces, i, n))
+                    if (lw_tab > avail .and. last >= first) exit
+                    lw = lw_tab
                     last = i
                 case default
                     ! East Asian line breaking lets closing punctuation hang
-                    if (lw + pieces(i)%w - pieces(i)%hang > avail .and. last >= first) exit
+                    if (lw + pieces(i)%w - pieces(i)%hang > avail .and. last >= first) then
+                        ! not inside a word: back to the piece that starts it
+                        j = i
+                        do while (j > first .and. pieces(j)%glued)
+                            j = j - 1
+                        end do
+                        if (j > first) last = j - 1
+                        exit
+                    end if
                     lw = lw + pieces(i)%w + pieces(i)%space
                     last = i
                 end select
@@ -774,9 +871,10 @@ contains
             ln%page(ln%n) = break_page
             first = last + 1
             if (first > n) then
-                ! a break that ends the paragraph leaves its mark on a line of its own
+                ! a line break that ends the paragraph leaves its mark on a line of
+                ! its own; after a page break the mark stays beside the break
                 if (hard_end .and. n > 0) then
-                    if (pieces(n)%kind == RUN_BREAK .or. pieces(n)%kind == RUN_PAGE_BREAK) then
+                    if (pieces(n)%kind == RUN_BREAK) then
                         ln%n = ln%n + 1
                         ln%first(ln%n) = n + 1
                         ln%last(ln%n) = n
@@ -845,7 +943,7 @@ contains
         do i = first, last
             select case (pieces(i)%kind)
             case (RUN_TAB)
-                used = next_tab(used)
+                used = tab_stop(d, d%paras(k)%pp, used, segment(pieces, i, last))
             case (RUN_TEXT, RUN_IMAGE)
                 used = used + pieces(i)%w
                 if (i < last) then
@@ -876,7 +974,7 @@ contains
             associate (p => pieces(i))
                 select case (p%kind)
                 case (RUN_TAB)
-                    x = f%x0 + next_tab(x - f%x0)
+                    x = f%x0 + tab_stop(d, d%paras(k)%pp, x - f%x0, segment(pieces, i, last))
                 case (RUN_TEXT)
                     if (len(p%text) > 0) then
                         associate (r => d%runs(p%run))
@@ -1342,6 +1440,8 @@ contains
         more(size(L%pages) + 1) = page_t(w=f%page_w, h=f%page_h, section=f%section)
         call move_alloc(more, L%pages)
         f%page = size(L%pages)
+        f%top = f%rest_top
+        f%bottom = f%rest_bottom
         f%y = f%top
         f%col = 1
         f%x0 = f%col_left
@@ -1490,11 +1590,57 @@ contains
         if (v /= UNSET) tw = v / 20.0
     end function tw
 
-    pure real function next_tab(x)
-        !! The next default tab stop after x (every half inch).
-        real, intent(in) :: x
-        next_tab = (floor(x / TAB_STOP + 1.0e-4) + 1) * TAB_STOP
-    end function next_tab
+    real function tab_stop(d, pp, x, seg) result(nx)
+        !! Where a tab at x goes: the next custom stop after x, with the text
+        !! of width `seg` after the tab ending at a right or decimal stop and
+        !! centred on a center stop; the left indent of a hanging indent; else
+        !! the next default stop. Positions are from the text's left edge.
+        use fortooxml, only: pprops_t, TAB_CENTER, TAB_RIGHT, TAB_DECIMAL, TAB_BAR, TAB_CLEAR
+        type(docx_t), intent(in) :: d
+        type(pprops_t), intent(in) :: pp
+        real, intent(in) :: x, seg
+        real :: pos, step, hang
+        integer :: j
+        hang = huge(1.0)
+        if (tw(pp%ind_first) < 0.0 .and. tw(pp%ind_left) > x + 0.01) hang = tw(pp%ind_left)
+        do j = 1, pp%n_tabs
+            if (pp%tab_kind(j) == TAB_BAR .or. pp%tab_kind(j) == TAB_CLEAR) cycle
+            pos = pp%tab_pos(j) / 20.0
+            if (pos <= x + 0.01) cycle
+            if (hang < pos) exit
+            select case (pp%tab_kind(j))
+            case (TAB_RIGHT, TAB_DECIMAL)
+                nx = max(x, pos - seg)
+            case (TAB_CENTER)
+                nx = max(x, pos - 0.5 * seg)
+            case default
+                nx = pos
+            end select
+            return
+        end do
+        step = max(1.0, d%default_tab / 20.0)
+        nx = (floor(x / step + 1.0e-4) + 1) * step
+        if (hang < nx) nx = hang
+    end function tab_stop
+
+    real function segment(pieces, i, last) result(w)
+        !! Width of the text after tab piece i up to the next tab or break.
+        type(piece_t), intent(in) :: pieces(:)
+        integer, intent(in) :: i, last
+        integer :: j
+        w = 0.0
+        do j = i + 1, last
+            select case (pieces(j)%kind)
+            case (RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK)
+                exit
+            case default
+                w = w + pieces(j)%w
+                if (j < last) then
+                    if (pieces(j + 1)%kind /= RUN_TAB) w = w + pieces(j)%space
+                end if
+            end select
+        end do
+    end function segment
 
     pure function upper(s) result(t)
         character(*), intent(in) :: s

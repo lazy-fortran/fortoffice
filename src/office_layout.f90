@@ -7,7 +7,7 @@ module office_layout
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortooxml, only: docx_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
-        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
+        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
         CHANGE_DELETE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
@@ -62,6 +62,8 @@ module office_layout
     type :: piece_t
         !! A word with its trailing spaces, a tab, a break or an image.
         integer :: kind = RUN_TEXT, run = 0, offset = 0
+        ! the paragraph the run belongs to: a later one where paragraphs join
+        integer :: para = 0
         character(len=:), allocatable :: text
         real :: w = 0.0, space = 0.0
         ! width of closing punctuation that may stand past the right margin
@@ -82,12 +84,17 @@ module office_layout
         integer :: n = 0
         integer, allocatable :: first(:), last(:)
         real, allocatable :: x(:), asc(:), h(:)
-        logical, allocatable :: hard(:), page(:)
+        ! the line's right edge in the flow, and the space skipped above it
+        ! to pass a picture that text wraps around
+        real, allocatable :: right(:), dy(:)
+        logical, allocatable :: hard(:), page(:), col(:)
     end type lines_t
 
     type :: flow_t
         !! Where a list of blocks is being laid out.
         real :: x0 = 0.0, width = 0.0, y = 0.0, top = 0.0, bottom = 1.0e9
+        ! a table cell's left edge: Word does not draw a list label left of it
+        real :: clip_left = -1.0e9
         integer :: page = 1
         logical :: paging = .true., at_top = .true.
         ! the page began at an automatic break: space before is dropped there
@@ -122,6 +129,13 @@ module office_layout
     real, save :: merge_need(64) = 0.0, merge_top(64) = 0.0
     integer, save :: merge_page(64) = 0
     real, parameter :: NOTE_SEPARATOR = 12.0
+    ! Floating pictures that text wraps around, in page coordinates with the
+    ! space kept free: page, left, right, top, bottom and the side text takes
+    ! ("bothSides", "left", "right", "largest", "none" for top and bottom).
+    integer, parameter :: MAX_WRAPS = 512
+    integer, save :: n_wraps = 0, wrap_page(MAX_WRAPS) = 0
+    real, save :: wrap_box(4, MAX_WRAPS) = 0.0
+    character(len=16), save :: wrap_side(MAX_WRAPS) = ""
     ! markup view: deletions shown struck, insertions underlined, comments marked
     logical, save :: markup = .false.     ! the footnote separator's paragraph
 
@@ -140,6 +154,7 @@ contains
         integer :: s, first, last, p, n
         markup = .false.
         if (present(show_markup)) markup = show_markup
+        n_wraps = 0
         allocate (L%pages(1), L%items(1024), L%images(8))
         allocate (L%line_first(256), L%line_para(256), L%line_top(256), L%line_bottom(256))
         allocate (L%note_page(max(1, d%n_notes)))
@@ -186,7 +201,46 @@ contains
                 d%even_odd .and. mod(L%pages(p)%number, 2) == 0)
         end do
         field_format = "decimal"
+        call clip_to_pages(L)
     end subroutine layout_document
+
+    subroutine clip_to_pages(L)
+        !! Rectangles and pictures cut at their page's edges, as Word prints
+        !! shapes that reach past the paper.
+        type(layout_t), intent(inout) :: L
+        integer :: i, p
+        real :: x0, y0, x1, y1, fw, fh
+        do i = 1, L%n_items
+            associate (it => L%items(i))
+                if (it%kind == ITEM_TEXT) cycle
+                p = it%page
+                if (p < 1 .or. p > size(L%pages)) cycle
+                x0 = max(it%x, 0.0)
+                y0 = max(it%y, 0.0)
+                x1 = min(it%x + it%w, L%pages(p)%w)
+                y1 = min(it%y + it%h, L%pages(p)%h)
+                if (x0 <= it%x .and. y0 <= it%y .and. x1 >= it%x + it%w .and. y1 >= it%y + it%h) cycle
+                if (x1 <= x0 .or. y1 <= y0) then
+                    it%w = 0.0
+                    it%h = 0.0
+                    cycle
+                end if
+                if (it%kind == ITEM_IMAGE .and. it%w > 0.0 .and. it%h > 0.0) then
+                    ! the shown share of the picture, cut on each side
+                    fw = (1.0 - it%crop(1) - it%crop(3)) / it%w
+                    fh = (1.0 - it%crop(2) - it%crop(4)) / it%h
+                    it%crop(1) = it%crop(1) + (x0 - it%x) * fw
+                    it%crop(3) = it%crop(3) + (it%x + it%w - x1) * fw
+                    it%crop(2) = it%crop(2) + (y0 - it%y) * fh
+                    it%crop(4) = it%crop(4) + (it%y + it%h - y1) * fh
+                end if
+                it%x = x0
+                it%y = y0
+                it%w = x1 - x0
+                it%h = y1 - y0
+            end associate
+        end do
+    end subroutine clip_to_pages
 
     real function note_height(d, m, f, k) result(h)
         !! Height of note k's blocks in the column of flow f.
@@ -608,6 +662,8 @@ contains
             case (BLOCK_PARA)
                 ! a paragraph with a hidden mark and nothing shown takes no room
                 if (hidden_paragraph(d, d%blocks(blocks(k))%index)) cycle
+                ! shown as part of the paragraph before, whose mark is deleted
+                if (joins_next(d, d%blocks(blocks(k))%index - 1)) cycle
                 ! keep with next: the paragraph moves to the next page unless it
                 ! fits there together with the start of the paragraph after it
                 if (d%paras(d%blocks(blocks(k))%index)%pp%keep_next == 1 .and. f%paging .and. &
@@ -718,9 +774,13 @@ contains
         integer :: j, pos, start, e, tail
         real :: size, asc, desc, h
         character(len=:), allocatable :: family, s
+        integer :: kk, n0
         allocate (pieces(64))
         n = 0
-        do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+        kk = k
+        do
+        n0 = n
+        do j = d%paras(kk)%first_run, d%paras(kk)%first_run + d%paras(kk)%n_runs - 1
             if (d%runs(j)%change == CHANGE_DELETE .and. .not. markup) cycle
             associate (r => d%runs(j))
                 size = font_size(r%rp)
@@ -810,7 +870,35 @@ contains
                 end select
             end associate
         end do
+        pieces(n0 + 1:n)%para = kk
+        ! a deleted paragraph mark joins the next paragraph's text to this one
+        if (.not. joins_next(d, kk)) exit
+        kk = kk + 1
+        end do
     end subroutine pieces_of
+
+    logical function joins_next(d, k)
+        !! Paragraph k's mark is deleted, so that the final text continues
+        !! with the next paragraph of the same story and container.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: k
+        joins_next = .false.
+        if (markup .or. k < 1 .or. k >= d%n_paras) return
+        if (d%paras(k)%mark_change /= CHANGE_DELETE) return
+        if (d%paras(k + 1)%part /= d%paras(k)%part .or. d%paras(k)%node <= 0 .or. &
+            d%paras(k + 1)%node <= 0) return
+        associate (x => d%parts(d%paras(k)%part)%xml)
+            joins_next = x%nodes(d%paras(k)%node)%parent == x%nodes(d%paras(k + 1)%node)%parent
+        end associate
+    end function joins_next
+
+    integer function owner(p, k)
+        !! The paragraph whose run a piece of paragraph k's lines shows.
+        type(piece_t), intent(in) :: p
+        integer, intent(in) :: k
+        owner = k
+        if (p%para > 0) owner = p%para
+    end function owner
 
     subroutine small_caps(pieces, n, m, family, rp)
         !! Piece n in small capitals: its lowercase stretches as capitals at
@@ -995,7 +1083,7 @@ contains
         ! the list label hangs at the first line's indent, the text starts at
         ! the left indent if the label fits before it, else at the next tab stop
         call label_place(d, m, k, label_w, label_x, text_x)
-        call break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln)
+        call break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln, wrap=.true.)
         call place_lines()
         call border_bottom(d%paras(k)%pp%border, f, L, box_top, box_page, joined, &
             f%x0 + left - 0.0, f%x0 + f%width - right)
@@ -1013,7 +1101,7 @@ contains
             widow = d%paras(k)%pp%widow_control /= 0
             j = 1
             do while (j <= ln%n)
-                if (f%paging .and. .not. ln%page(j)) then
+                if (f%paging .and. .not. (ln%page(j) .or. ln%col(j))) then
                     c = fitting(j)
                     rest = ln%n - j + 1
                     if (c < rest .and. .not. f%at_top) then
@@ -1034,7 +1122,8 @@ contains
                 end if
                 call put(j, j + c - 1)
                 j = j + c
-                if (j <= ln%n .and. f%paging .and. .not. ln%page(j - 1)) call new_page(L, f)
+                if (j <= ln%n .and. f%paging .and. .not. (ln%page(j - 1) .or. ln%col(j - 1))) &
+                    call new_page(L, f)
             end do
         end subroutine place_lines
 
@@ -1045,10 +1134,10 @@ contains
             y = f%y
             c = 0
             do while (j + c <= ln%n)
-                if (y + ln%h(j + c) > f%bottom + 0.01) exit
-                y = y + ln%h(j + c)
+                if (y + ln%dy(j + c) + ln%h(j + c) > f%bottom + 0.01) exit
+                y = y + ln%dy(j + c) + ln%h(j + c)
                 c = c + 1
-                if (ln%page(j + c - 1)) exit
+                if (ln%page(j + c - 1) .or. ln%col(j + c - 1)) exit
             end do
         end function fitting
 
@@ -1056,14 +1145,16 @@ contains
             integer, intent(in) :: j0, j1
             integer :: j
             do j = j0, j1
+                f%y = f%y + ln%dy(j)
                 call reserve_notes(d, m, L, f, pieces, ln%first(j), ln%last(j), ln%h(j))
                 call add_line(L, f%y, f%y + ln%h(j), k)
                 call emit_line(d, m, L, f, k, pieces, ln%first(j), ln%last(j), ln%x(j), &
-                    f%width - right, align, ln%hard(j) .or. ln%last(j) >= n, f%y + ln%asc(j), &
+                    ln%right(j), align, ln%hard(j) .or. ln%last(j) >= n, f%y + ln%asc(j), &
                     ln%first(j) == 1, label_w)
                 f%y = f%y + ln%h(j)
                 f%at_top = .false.
                 if (ln%page(j) .and. f%paging) call new_page(L, f, hard=.true.)
+                if (ln%col(j) .and. f%paging) call new_page(L, f)
             end do
         end subroutine put
     end subroutine layout_paragraph
@@ -1285,12 +1376,25 @@ contains
                     call picture_outline(L, f%page, r, x, y, w, h)
                 end if
                 if (trim(r%wrap) == "topAndBottom" .and. y + h > f%y) f%y = y + h
+                if (f%paging .and. n_wraps < MAX_WRAPS .and. .not. r%behind .and. &
+                    (trim(r%wrap) == "square" .or. trim(r%wrap) == "tight" .or. &
+                    trim(r%wrap) == "through" .or. trim(r%wrap) == "topAndBottom")) then
+                    n_wraps = n_wraps + 1
+                    wrap_page(n_wraps) = f%page
+                    wrap_box(:, n_wraps) = [x + real(r%dx - r%dist(1)) / 12700.0, &
+                        x + w + real(r%dx + r%dist(3)) / 12700.0, y + real(r%dy - r%dist(2)) / 12700.0, &
+                        y + h + real(r%dy + r%dist(4)) / 12700.0]
+                    wrap_side(n_wraps) = r%wrap_side
+                    if (trim(r%wrap) == "topAndBottom") wrap_side(n_wraps) = "none"
+                end if
             end associate
         end do
     end subroutine anchored_pictures
 
-    subroutine break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln)
-        !! The lines of paragraph k, filled greedily word by word.
+    subroutine break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln, wrap)
+        !! The lines of paragraph k, filled greedily word by word. With
+        !! `wrap`, lines from the flow's place on pass the floating pictures
+        !! of the page that text wraps around.
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(flow_t), intent(in) :: f
@@ -1298,19 +1402,30 @@ contains
         type(piece_t), intent(in) :: pieces(:)
         real, intent(in) :: text_x, left, right, mark_asc, mark_h
         type(lines_t), intent(out) :: ln
+        logical, intent(in), optional :: wrap
         integer :: i, j, first, last
-        real :: avail, x, lw, asc, h, lw_tab
-        logical :: hard_end, break_page
+        real :: avail, x, lw, asc, h, lw_tab, text_h, y_line, skip, full
+        logical :: hard_end, break_page, break_column, wrapping
+        real, parameter :: MIN_SIDE = 36.0
         allocate (ln%first(n + 2), ln%last(n + 2), ln%x(n + 2), ln%asc(n + 2), ln%h(n + 2), &
-            ln%hard(n + 2), ln%page(n + 2))
-        avail = f%width - right
+            ln%hard(n + 2), ln%page(n + 2), ln%col(n + 2), ln%right(n + 2), ln%dy(n + 2))
+        full = f%width - right
+        wrapping = .false.
+        if (present(wrap)) wrapping = wrap .and. f%paging .and. any(wrap_page(1:n_wraps) == f%page)
+        y_line = f%y
+        h = mark_h
         first = 1
         do
             x = merge(text_x, left, first == 1)
+            avail = full
+            skip = 0.0
+            if (wrapping) call around_pictures(x, avail, skip)
+            y_line = y_line + skip
             last = first - 1
             lw = x
             hard_end = .false.
             break_page = .false.
+            break_column = .false.
             i = first
             do while (i <= n)
                 select case (pieces(i)%kind)
@@ -1322,6 +1437,11 @@ contains
                     last = i
                     hard_end = .true.
                     break_page = .true.
+                    exit
+                case (RUN_COLUMN_BREAK)
+                    last = i
+                    hard_end = .true.
+                    break_column = .true.
                     exit
                 case (RUN_TAB)
                     lw_tab = tab_stop(d, d%paras(k)%pp, lw, segment(pieces, i, n))
@@ -1355,15 +1475,20 @@ contains
                 i = i + 1
             end do
             if (last < first .and. first <= n) last = first
-            call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h)
+            call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h)
             ln%n = ln%n + 1
             ln%first(ln%n) = first
             ln%last(ln%n) = last
             ln%x(ln%n) = x
             ln%asc(ln%n) = asc
-            ln%h(ln%n) = line_height(d%paras(k)%pp, h)
+            ln%h(ln%n) = line_height(d%paras(k)%pp, h, text_h)
             ln%hard(ln%n) = hard_end
             ln%page(ln%n) = break_page
+            ln%col(ln%n) = break_column
+            ln%right(ln%n) = avail
+            ln%dy(ln%n) = skip
+            y_line = y_line + ln%h(ln%n)
+            h = ln%h(ln%n)
             first = last + 1
             if (first > n) then
                 ! a line break that ends the paragraph leaves its mark on a line of
@@ -1375,39 +1500,126 @@ contains
                         ln%last(ln%n) = n
                         ln%x(ln%n) = left
                         ln%asc(ln%n) = mark_asc
-                        ln%h(ln%n) = line_height(d%paras(k)%pp, mark_h)
+                        ln%h(ln%n) = line_height(d%paras(k)%pp, mark_h, mark_h)
                         ln%hard(ln%n) = .false.
                         ln%page(ln%n) = .false.
+                        ln%col(ln%n) = .false.
+                        ln%right(ln%n) = full
+                        ln%dy(ln%n) = 0.0
                     end if
                 end if
                 exit
             end if
         end do
+    contains
+        subroutine around_pictures(xl, xr, dy)
+            !! The line's left start and right edge in the widest stretch
+            !! between the pictures it meets, on the sides they let text take,
+            !! that holds the line's first word (any stretch for a line without
+            !! text); where none does, the line moves below the pictures.
+            real, intent(inout) :: xl, xr
+            real, intent(out) :: dy
+            integer, parameter :: MAXS = 32
+            real :: seg(2, MAXS), out(2, MAXS), y, need, cut0, cut1, best, lowest
+            integer :: q, ns, i, guard, pick, j2, m2
+            need = 0.0
+            if (first <= n) then
+                if (pieces(first)%kind == RUN_TEXT .or. pieces(first)%kind == RUN_IMAGE .or. &
+                    pieces(first)%kind == RUN_MATH) need = pieces(first)%w
+            end if
+            dy = 0.0
+            do guard = 1, 64
+                y = y_line + dy
+                ns = 1
+                seg(:, 1) = [f%x0 + xl, f%x0 + xr]
+                lowest = huge(1.0)
+                do q = 1, n_wraps
+                    if (wrap_page(q) /= f%page) cycle
+                    if (wrap_box(3, q) >= y + h - 0.01 .or. wrap_box(4, q) <= y + 0.01) cycle
+                    if (wrap_box(1, q) >= f%x0 + xr .or. wrap_box(2, q) <= f%x0 + xl) cycle
+                    lowest = min(lowest, wrap_box(4, q))
+                    cut0 = wrap_box(1, q)
+                    cut1 = wrap_box(2, q)
+                    select case (trim(wrap_side(q)))
+                    case ("left")
+                        cut1 = huge(1.0)
+                    case ("right")
+                        cut0 = -huge(1.0)
+                    case ("largest")
+                        if (wrap_box(1, q) - (f%x0 + xl) >= (f%x0 + xr) - wrap_box(2, q)) then
+                            cut1 = huge(1.0)
+                        else
+                            cut0 = -huge(1.0)
+                        end if
+                    case ("none")
+                        cut0 = -huge(1.0)
+                        cut1 = huge(1.0)
+                    end select
+                    ! the stretches left of cut0 and right of cut1
+                    m2 = 0
+                    do j2 = 1, ns
+                        if (cut0 > seg(1, j2) .and. m2 < MAXS) then
+                            m2 = m2 + 1
+                            out(:, m2) = [seg(1, j2), min(seg(2, j2), cut0)]
+                        end if
+                        if (cut1 < seg(2, j2) .and. m2 < MAXS) then
+                            m2 = m2 + 1
+                            out(:, m2) = [max(seg(1, j2), cut1), seg(2, j2)]
+                        end if
+                    end do
+                    ns = m2
+                    seg(:, 1:ns) = out(:, 1:ns)
+                end do
+                pick = 0
+                best = -1.0
+                do i = 1, ns
+                    if (seg(2, i) - seg(1, i) + 0.01 < need) cycle
+                    if (need > 0.0 .and. seg(2, i) - seg(1, i) < MIN_SIDE) cycle
+                    if (seg(2, i) - seg(1, i) > best) then
+                        best = seg(2, i) - seg(1, i)
+                        pick = i
+                    end if
+                end do
+                if (pick > 0) then
+                    xl = seg(1, pick) - f%x0
+                    xr = seg(2, pick) - f%x0
+                    return
+                end if
+                if (lowest >= huge(1.0)) return
+                dy = lowest - y_line
+            end do
+        end subroutine around_pictures
     end subroutine break_lines
 
-    subroutine line_metrics(pieces, first, last, mark_asc, mark_h, asc, h)
+    subroutine line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h)
+        !! A line's ascent and height, and the height of its text alone (the
+        !! paragraph mark's for a line of pictures), which line spacing scales.
         type(piece_t), intent(in) :: pieces(:)
         integer, intent(in) :: first, last
         real, intent(in) :: mark_asc, mark_h
-        real, intent(out) :: asc, h
+        real, intent(out) :: asc, h, text_h
         integer :: i
         asc = 0.0
         h = 0.0
+        text_h = 0.0
         do i = first, last
             asc = max(asc, pieces(i)%ascent)
             h = max(h, pieces(i)%height)
+            if (pieces(i)%kind /= RUN_IMAGE) text_h = max(text_h, pieces(i)%height)
         end do
         if (h <= 0.0) then
             asc = mark_asc
             h = mark_h
         end if
+        if (text_h <= 0.0) text_h = mark_h
     end subroutine line_metrics
 
-    real function line_height(pp, natural) result(h)
-        !! Word's line rules: auto multiples of the font's line, exact, at least.
+    real function line_height(pp, natural, text_h) result(h)
+        !! Word's line rules: exact, at least, or auto, where a multiple adds
+        !! its share of the text's line and not of a picture's height.
         use fortooxml, only: pprops_t
         type(pprops_t), intent(in) :: pp
-        real, intent(in) :: natural
+        real, intent(in) :: natural, text_h
         h = natural
         if (pp%line == UNSET) return
         if (pp%line_rule == LINE_EXACT) then
@@ -1415,7 +1627,7 @@ contains
         else if (pp%line_rule == LINE_AT_LEAST) then
             h = max(natural, pp%line / 20.0)
         else
-            h = natural * pp%line / 240.0
+            h = natural + text_h * (pp%line / 240.0 - 1.0)
         end if
     end function line_height
 
@@ -1543,7 +1755,8 @@ contains
         case (ALIGN_BOTH)
             if (.not. final .and. gaps > 0) extra = free / real(gaps)
         end select
-        if (first_line .and. len(d%paras(k)%label) > 0) then
+        if (first_line .and. len(d%paras(k)%label) > 0 .and. &
+            f%x0 + label_left(d, k, label_w) >= f%clip_left - 0.5) then
             associate (lr => d%paras(k)%label_rp)
                 call add_text(L, f%page, f%x0 + label_left(d, k, label_w), base, label_w, font_size(lr), &
                     text_family(d, m, lr), lr, d%paras(k)%label, k, 0, 0)
@@ -1573,10 +1786,10 @@ contains
                             if (markup .and. r%comment > 0) call add_rect(L, f%page, x, base - p%ascent, &
                                 p%w + p%space, p%height, int(z'FFF2AB'), behind=.true.)
                             if (r%rp%spacing /= UNSET .and. r%rp%spacing /= 0) then
-                                call spaced_text(d, m, L, f%page, x, base + p%shift, p, shown, k)
+                                call spaced_text(d, m, L, f%page, x, base + p%shift, p, shown, owner(p, k))
                             else
                                 call add_text(L, f%page, x, base + p%shift, p%w, p%size, &
-                                    text_family(d, m, r%rp), shown, p%text, k, p%run, p%offset)
+                                    text_family(d, m, r%rp), shown, p%text, owner(p, k), p%run, p%offset)
                             end if
                         end associate
                     end if
@@ -1635,8 +1848,11 @@ contains
             target = total
             if (tb%width_type == WIDTH_PCT) target = f%width * tb%width / 5000.0
             if (tb%width_type == WIDTH_TWIPS) target = tb%width / 20.0
-            if (tb%width_type /= WIDTH_PCT .and. tb%width_type /= WIDTH_TWIPS .and. total > f%width) &
-                target = f%width
+            ! an autofit table shrinks to the text width where cells leave their
+            ! width to the content, else it keeps the cells' widths and
+            ! reaches past the margin
+            if (tb%width_type /= WIDTH_PCT .and. tb%width_type /= WIDTH_TWIPS .and. total > f%width &
+                .and. .not. tb%fixed .and. auto_cells(tb)) target = f%width
             if (total > 0.0) colx = colx * (target / total)
             x = f%x0 + tb%indent / 20.0
             ! before Word 2013 the first cell's text, not its edge, sits at the indent
@@ -1657,6 +1873,15 @@ contains
         f%last_after = 0.0
         f%last_style = ""
         f%last_contextual = .false.
+    contains
+        logical function auto_cells(tb)
+            type(table_t), intent(in) :: tb
+            integer :: r
+            auto_cells = .false.
+            do r = 1, size(tb%rows)
+                if (any(tb%rows(r)%cells(:)%width <= 0)) auto_cells = .true.
+            end do
+        end function auto_cells
     end subroutine layout_table
 
     recursive subroutine layout_row(d, m, L, f, tb, r, x, colx, nhead, repeat)
@@ -1672,7 +1897,8 @@ contains
         logical, intent(in), optional :: repeat
         integer, parameter :: MAXC = 64
         integer :: nc, c, k, first(MAXC), last(MAXC), lines0(MAXC), lines1(MAXC), split(MAXC)
-        real :: content(MAXC), shift(MAXC), part_h, avail, row_h, min_h, top, cut
+        integer :: placed_from(MAXC)
+        real :: content(MAXC), shift(MAXC), part_h, avail, row_h, min_h, top, cut, notes_h
         logical :: more, last_part, repeating
         type(flow_t) :: cf
         repeating = .false.
@@ -1685,6 +1911,7 @@ contains
                     cf = f
                     cf%paging = .false.
                     cf%x0 = x + colx(cell%col) + cell%tc%margin(EDGE_LEFT) / 20.0
+                    cf%clip_left = x + colx(cell%col)
                     cf%width = max(1.0, colx(min(size(colx), cell%col + cell%span)) - colx(cell%col) - &
                         (cell%tc%margin(EDGE_LEFT) + cell%tc%margin(EDGE_RIGHT)) / 20.0)
                     cf%y = 0.0
@@ -1721,7 +1948,12 @@ contains
                         merge_need(row%cells(c)%col) - (f%y - merge_top(row%cells(c)%col)))
                 end do
                 if (row%exact) row_h = min_h
+                ! footnotes referenced in the row take room at the page's bottom
                 avail = f%bottom - f%y
+                if (f%paging) then
+                    call row_notes(.false., notes_h)
+                    avail = avail - notes_h
+                end if
                 more = .false.
                 if (f%paging .and. row_h > avail + 0.01 .and. .not. row%exact) then
                     if (row%cant_split .or. .not. f%at_top .and. .not. fits_a_line()) then
@@ -1756,6 +1988,7 @@ contains
                     merge_top(row%cells(c)%col) = top
                     merge_page(row%cells(c)%col) = f%page
                 end do
+                placed_from(1:nc) = first(1:nc)
                 do c = 1, nc
                     associate (cell => row%cells(c))
                         k = merge(split(c) - 1, last(c), more)
@@ -1763,6 +1996,7 @@ contains
                         first(c) = k + 1
                     end associate
                 end do
+                if (f%paging) call row_notes(.true., notes_h)
                 last_part = .not. more
                 call row_frame(L, f%page, tb, r, x, colx, top, row_h, repeating .or. &
                     (.not. last_part) .or. r == size(tb%rows))
@@ -1777,6 +2011,39 @@ contains
             end do
         end associate
     contains
+        subroutine row_notes(reserve, h)
+            !! Height of the footnotes that the row's items not yet placed
+            !! reference and no page holds yet; with `reserve` the notes of
+            !! the items just placed go on this page.
+            logical, intent(in) :: reserve
+            real, intent(out) :: h
+            integer :: cc, i, i0, i1, nt
+            h = 0.0
+            if (.not. allocated(L%note_page)) return
+            do cc = 1, nc
+                if (reserve) then
+                    i0 = placed_from(cc)
+                    i1 = first(cc) - 1
+                else
+                    i0 = first(cc)
+                    i1 = last(cc)
+                end if
+                do i = i0, i1
+                    if (L%items(i)%run < 1) cycle
+                    nt = d%runs(L%items(i)%run)%note
+                    if (nt < 1 .or. nt > size(L%note_page)) cycle
+                    if (d%notes(nt)%endnote .or. L%note_page(nt) > 0) cycle
+                    h = h + note_height(d, m, f, nt)
+                    if (reserve) L%note_page(nt) = f%page
+                end do
+            end do
+            if (h > 0.0 .and. f%notes_h <= 0.0) h = h + NOTE_SEPARATOR
+            if (reserve .and. h > 0.0) then
+                f%notes_h = f%notes_h + h
+                f%bottom = f%bottom - h
+            end if
+        end subroutine row_notes
+
         real function pad(cell)
             use fortooxml, only: cell_t
             type(cell_t), intent(in) :: cell
@@ -2264,7 +2531,7 @@ contains
         w = 0.0
         do j = i + 1, last
             select case (pieces(j)%kind)
-            case (RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK)
+            case (RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK)
                 exit
             case default
                 w = w + pieces(j)%w

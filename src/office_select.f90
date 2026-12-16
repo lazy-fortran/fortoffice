@@ -5,7 +5,7 @@ module office_select
     !! place, and a selection gives its text from the document's runs and the
     !! rectangles that show it on a page.
     use fortstd, only: builder_t, utf8_find_fold
-    use fortooxml, only: docx_t, RUN_TEXT, RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK
+    use fortooxml, only: docx_t, RUN_TEXT, RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK
     use office_layout, only: layout_t, measurer_t, ITEM_TEXT
     implicit none
     private
@@ -227,7 +227,7 @@ contains
                     if (hi >= lo) call out%add(d%runs(j)%text(lo:hi))
                 case (RUN_TAB)
                     call out%add(achar(9))
-                case (RUN_BREAK, RUN_PAGE_BREAK)
+                case (RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK)
                     call out%add(achar(10))
                 end select
             end do

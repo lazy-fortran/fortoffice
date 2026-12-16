@@ -92,6 +92,9 @@ contains
                 end if
             end do
         end do outer
+        ! a picture over the page's edge: the first row with a run of the
+        ! page's width in colours other than the background's
+        if (x0 == 0) call page_by_background()
         if (x0 == 0 .or. x0 + pw - 1 > w .or. y0 + ph - 1 > h) then
             st = status_fail(STD_ERR_FORMAT, "the page is not fully inside the offscreen frame")
             return
@@ -111,6 +114,28 @@ contains
         write (u) bytes
         close (u)
     contains
+        subroutine page_by_background()
+            integer :: i, j, run, start
+            do j = 1, h - ph + 1
+                run = 0
+                start = 0
+                do i = 1, w
+                    if (any(px(1:3, i, j) /= px(1:3, 12, h - 12))) then
+                        if (run == 0) start = i
+                        run = run + 1
+                    else
+                        if (abs(run - pw) <= 1) exit
+                        run = 0
+                    end if
+                end do
+                if (abs(run - pw) <= 1) then
+                    x0 = start
+                    y0 = j
+                    return
+                end if
+            end do
+        end subroutine page_by_background
+
         logical function column_white(i, j)
             !! The page's left edge: white for the page's full height.
             integer, intent(in) :: i, j

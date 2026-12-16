@@ -71,6 +71,7 @@ program test_office
     call check_word_defaults()
     call check_word_pages()
     call check_footnotes()
+    call check_word_quirks()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -751,6 +752,139 @@ contains
         call check(rule, "a separator line above the footnotes")
     end subroutine check_footnotes
 
+    function parts_docx(body, footnotes, numbering) result(bytes)
+        !! A package of 10 pt Mono text on a Letter page with `body`, the
+        !! footnotes and numbering parts given, and a picture under id "p1".
+        character(*), intent(in) :: body
+        character(*), intent(in), optional :: footnotes, numbering
+        integer(int8), allocatable :: bytes(:), png(:)
+        type(zip_writer_t) :: z
+        type(image_t) :: img
+        character(len=:), allocatable :: rels
+        character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        character(*), parameter :: RT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: NS = 'xmlns:v="urn:schemas-microsoft-com:vml" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' // &
+            'xmlns:w10="urn:schemas-microsoft-com:office:word"'
+        img%width = 2
+        img%height = 2
+        img%channels = 3
+        allocate (img%pixels(3, 2, 2))
+        img%pixels = 0_int8
+        call png_encode(img, png)
+        rels = '<Relationship Id="s1" Type="' // RT // 'styles" Target="styles.xml"/>' // &
+            '<Relationship Id="p1" Type="' // RT // 'image" Target="media/p1.png"/>'
+        if (present(footnotes)) rels = rels // '<Relationship Id="f1" Type="' // RT // &
+            'footnotes" Target="footnotes.xml"/>'
+        if (present(numbering)) rels = rels // '<Relationship Id="n1" Type="' // RT // &
+            'numbering" Target="numbering.xml"/>'
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default ' // &
+            'Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
+            '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ' // &
+            'ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/' // &
+            'vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?><Relationships ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" ' // &
+            'Type="' // RT // 'officeDocument" Target="word/document.xml"/></Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            rels // '</Relationships>'))
+        call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // W // '>' // &
+            '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Mono" w:hAnsi="Mono"/><w:sz ' // &
+            'w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
+            'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>'))
+        if (present(footnotes)) call zip_add(z, "word/footnotes.xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<w:footnotes ' // W // '>' // footnotes // '</w:footnotes>'))
+        if (present(numbering)) call zip_add(z, "word/numbering.xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<w:numbering ' // W // '>' // numbering // '</w:numbering>'))
+        call zip_add(z, "word/media/p1.png", png)
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
+            ' ' // NS // '><w:body>' // body // '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar ' // &
+            'w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'))
+        call zip_finish(z, bytes)
+    end function parts_docx
+
+    subroutine check_word_quirks()
+        !! Word's rules, with 10 pt Mono text of 5 pt characters and 12 pt lines:
+        !! a deleted paragraph mark joins two paragraphs into one line; a column
+        !! break moves the text to the next column; a table whose cells have
+        !! widths keeps them past the margin; a multiple of line spacing adds
+        !! its share of the text's line, not of a picture's; a footnote
+        !! referenced in a table cell goes to the cell's page; a list label left
+        !! of its cell is not drawn; a VML picture takes its style's size, and
+        !! one past the page's edge is cut there.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        integer :: i, labels
+        real :: x_pic, w_pic, crop_l, y1, y2
+        character(len=:), allocatable :: cell, tbl
+        call layout(docx('<w:p><w:pPr><w:rPr><w:del w:id="1" w:author="a"/></w:rPr></w:pPr><w:r>' // &
+            '<w:t>ab</w:t></w:r></w:p>' // para("cd"), "Mono"), d, lay)
+        call check(abs(item_y(lay, "cd") - item_y(lay, "ab")) < 1.0e-3 .and. &
+            abs(item_x(lay, "cd") - (72.0 + 10.0)) < 1.0e-3, "a deleted paragraph mark joins the paragraphs")
+        call layout(docx(para("left") // '<w:p><w:r><w:br w:type="column"/><w:t>right</w:t></w:r></w:p>', &
+            "Mono", sect='<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" ' // &
+            'w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:num="2" w:space="720"/></w:sectPr>'), d, lay)
+        call check(abs(item_x(lay, "right") - (72.0 + 216.0 + 36.0)) < 1.0e-3 .and. &
+            abs(item_y(lay, "right") - item_y(lay, "left")) < 1.0e-3, "a column break starts the next column")
+        cell = '<w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>' // para("x") // '</w:tc>'
+        tbl = '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol ' // &
+            'w:w="6000"/><w:gridCol w:w="6000"/></w:tblGrid><w:tr>' // cell // &
+            '<w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>' // para("y") // '</w:tc></w:tr></w:tbl>'
+        call layout(docx(tbl, "Mono"), d, lay)
+        call check(item_x(lay, "y") > 72.0 + 280.0, "a table of cell widths reaches past the margin")
+        call layout(parts_docx('<w:p><w:pPr><w:spacing w:line="360" w:lineRule="auto"/></w:pPr><w:r>' // &
+            '<w:pict><v:shape style="width:100pt;height:50pt"><v:imagedata r:id="p1"/></v:shape>' // &
+            '</w:pict></w:r></w:p>' // para("after")), d, lay)
+        x_pic = -1.0
+        w_pic = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_IMAGE) then
+                w_pic = lay%items(i)%w
+                y1 = lay%items(i)%y + lay%items(i)%h
+            end if
+        end do
+        call check(abs(w_pic - 100.0) < 1.0e-3, "a VML picture in its style's width")
+        ! the picture's line: 50 pt picture, 4 pt descent, 6 pt of 1.5 lines
+        y2 = item_y(lay, "after")
+        call check(abs(y2 - (72.0 + 50.0 + 4.0 + 6.0 + 8.0)) < 1.0e-3, &
+            "line spacing scales the text's line, not the picture")
+        call layout(parts_docx('<w:p><w:r><w:pict><v:shape style="position:absolute;margin-left:-20pt;' // &
+            'margin-top:0;width:100pt;height:50pt;mso-position-horizontal-relative:page"><v:imagedata ' // &
+            'r:id="p1"/></v:shape></w:pict></w:r></w:p>'), d, lay)
+        crop_l = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_IMAGE) then
+                x_pic = lay%items(i)%x
+                w_pic = lay%items(i)%w
+                crop_l = lay%items(i)%crop(1)
+            end if
+        end do
+        call check(abs(x_pic) < 1.0e-3 .and. abs(w_pic - 80.0) < 1.0e-3 .and. abs(crop_l - 0.2) < 1.0e-4, &
+            "a picture past the page's edge is cut there")
+        call layout(parts_docx('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' // &
+            '<w:p><w:r><w:t>cell</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:tc>' // &
+            '</w:tr></w:tbl>', footnotes='<w:footnote w:id="2"><w:p><w:r><w:t>noted</w:t></w:r></w:p>' // &
+            '</w:footnote>'), d, lay)
+        call check(abs(item_y(lay, "noted") - (720.0 - 12.0 + 8.0)) < 1.0e-3, &
+            "a footnote referenced in a table cell")
+        call layout(parts_docx('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' // &
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="0"/>' // &
+            '</w:pPr><w:r><w:t>item</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' // &
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r>' // &
+            '<w:t>body</w:t></w:r></w:p>', numbering='<w:abstractNum w:abstractNumId="0"><w:lvl ' // &
+            'w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr>' // &
+            '<w:ind w:left="720" w:hanging="720"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1">' // &
+            '<w:abstractNumId w:val="0"/></w:num>'), d, lay)
+        labels = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. (lay%items(i)%text == "1." .or. lay%items(i)%text == "2.")) &
+                labels = labels + 1
+        end do
+        call check(labels == 1, "a list label left of its cell is not drawn")
+    end subroutine check_word_quirks
+
     real function item_x(lay, text) result(x)
         type(layout_t), intent(in) :: lay
         character(*), intent(in) :: text
@@ -901,11 +1035,12 @@ contains
         call check(fill_ok, "a text box's fill at its anchored place")
         call check(abs(xpic - 82.0) < 1.0e-3 .and. abs(ytext - (100.0 + 3.6 + 8.0)) < 1.0e-3, &
             "a text box's text inside its insets")
-        ! the layout report: index, page, baseline, lines, last page, letters and digits
+        ! the layout report: index, page, baseline, lines, last page, letters
+        ! and digits, line top
         call write_file(dir // "/report.docx", docx(para("ab cd") // para(""), "Mono"), st)
         call docx_command("layout", dir // "/report.docx", "", .false., fm, out, st)
         call check(st%ok() .and. index(out, "1" // achar(9) // "1" // achar(9) // "80.00" // achar(9) // &
-            "1" // achar(9) // "1" // achar(9) // "4" // achar(10)) == 1 .and. &
+            "1" // achar(9) // "1" // achar(9) // "4" // achar(9) // "72.00" // achar(10)) == 1 .and. &
             index(out, "pages" // achar(9) // "1" // achar(10)) > 0, "layout report of a paragraph")
     end subroutine check_columns_and_anchors
 

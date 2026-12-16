@@ -8,7 +8,7 @@ module office_layout
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortooxml, only: docx_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
-        ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, &
+        ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
         BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font
     implicit none
@@ -21,6 +21,7 @@ module office_layout
     contains
         procedure(advance_i), deferred :: advance
         procedure(metrics_i), deferred :: metrics
+        procedure :: has_family => any_family
     end type measurer_t
 
     abstract interface
@@ -103,6 +104,12 @@ module office_layout
         real :: page_w = 595.3, page_h = 841.9
         ! the section's text area across the page, for anchored pictures
         real :: margin_l = 72.0, margin_r = 72.0
+        ! paragraph borders of the last paragraph, its bottom line item and
+        ! where its box ended, so that equal borders join into one box
+        type(border_t) :: last_border(5)
+        logical :: last_bordered = .false.
+        integer :: last_bottom_item = 0, last_box_page = 0
+        real :: last_box_end = 0.0
         ! columns: their number, the current one, width, gap, the first
         ! column's left edge and the top where columns start on this page
         integer :: ncol = 1, col = 1, section = 1
@@ -280,12 +287,12 @@ contains
         right = tw(d%paras(k)%pp%ind_right)
         firstln = tw(d%paras(k)%pp%ind_first)
         call pieces_of(d, m, k, pieces, n)
-        call m%metrics(text_family(d, d%paras(k)%mark), d%paras(k)%mark%bold == 1, &
+        call m%metrics(text_family(d, m, d%paras(k)%mark), d%paras(k)%mark%bold == 1, &
             d%paras(k)%mark%italic == 1, font_size(d%paras(k)%mark), asc, desc, h)
         text_x = left + firstln
         if (len(d%paras(k)%label) > 0) then
             associate (lr => d%paras(k)%label_rp)
-                label_w = m%advance(text_family(d, lr), lr%bold == 1, lr%italic == 1, &
+                label_w = m%advance(text_family(d, m, lr), lr%bold == 1, lr%italic == 1, &
                     font_size(lr), d%paras(k)%label)
             end associate
             if (left + firstln + label_w >= left - 0.01) text_x = next_tab(left + firstln + label_w)
@@ -296,18 +303,31 @@ contains
 
     ! --- paragraphs ---------------------------------------------------------
 
-    function text_family(d, rp) result(family)
-        !! The family a run is drawn in (theme fonts resolved; Calibri when none).
+    logical function any_family(self, family)
+        !! Whether `family` or a metric-compatible substitute is installed;
+        !! measurers without fonts accept every family.
+        class(measurer_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        any_family = .true.
+    end function any_family
+
+    function text_family(d, m, rp) result(family)
+        !! The family a run is drawn in: theme fonts resolved, Calibri when
+        !! none, and the document's alternative for a family not installed.
         type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
         type(rprops_t), intent(in) :: rp
-        character(len=:), allocatable :: family
+        character(len=:), allocatable :: family, alt
         family = docx_font(d, rp)
         if (len(family) == 0) family = "Calibri"
+        if (m%has_family(family)) return
+        alt = docx_font_alternative(d, family)
+        if (len(alt) > 0) family = alt
     end function text_family
 
     real function font_size(rp)
         type(rprops_t), intent(in) :: rp
-        font_size = 11.0
+        font_size = 10.0      ! Word without any w:sz
         if (rp%size /= UNSET .and. rp%size > 0) font_size = rp%size / 2.0
     end function font_size
 
@@ -326,7 +346,7 @@ contains
         do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
             associate (r => d%runs(j))
                 size = font_size(r%rp)
-                family = text_family(d, r%rp)
+                family = text_family(d, m, r%rp)
                 call m%metrics(family, r%rp%bold == 1, r%rp%italic == 1, size, asc, desc, h)
                 select case (r%kind)
                 case (RUN_TEXT)
@@ -426,6 +446,9 @@ contains
         real :: desc, mark_asc, mark_h, size
         type(lines_t) :: ln
         character(len=:), allocatable :: family
+        real :: box_top
+        integer :: box_page
+        logical :: joined
         associate (pp => d%paras(k)%pp)
             left = tw(pp%ind_left)
             right = tw(pp%ind_right)
@@ -446,10 +469,11 @@ contains
             end if
         end associate
         if (.not. (f%at_top .and. f%soft_top)) f%y = f%y + before
+        call border_top(d%paras(k)%pp%border, f, L, box_top, box_page, joined)
         call anchored_pictures(d, L, f, k)
         call pieces_of(d, m, k, pieces, n)
         size = font_size(d%paras(k)%mark)
-        family = text_family(d, d%paras(k)%mark)
+        family = text_family(d, m, d%paras(k)%mark)
         call m%metrics(family, d%paras(k)%mark%bold == 1, d%paras(k)%mark%italic == 1, size, &
             mark_asc, desc, mark_h)
         ! the list label hangs at the first line's indent, the text starts at
@@ -458,7 +482,7 @@ contains
         text_x = left + firstln
         if (len(d%paras(k)%label) > 0) then
             associate (lr => d%paras(k)%label_rp)
-                label_w = m%advance(text_family(d, lr), lr%bold == 1, lr%italic == 1, &
+                label_w = m%advance(text_family(d, m, lr), lr%bold == 1, lr%italic == 1, &
                     font_size(lr), d%paras(k)%label)
             end associate
             if (left + firstln + label_w < left - 0.01) then
@@ -469,6 +493,8 @@ contains
         end if
         call break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln)
         call place_lines()
+        call border_bottom(d%paras(k)%pp%border, f, L, box_top, box_page, joined, &
+            f%x0 + left - 0.0, f%x0 + f%width - right)
         f%y = f%y + after
         f%last_after = after
         f%last_style = d%paras(k)%pp%style
@@ -527,7 +553,7 @@ contains
             integer :: j
             do j = j0, j1
                 call add_line(L, f%y, f%y + ln%h(j), k)
-                call emit_line(d, L, f, k, pieces, ln%first(j), ln%last(j), ln%x(j), &
+                call emit_line(d, m, L, f, k, pieces, ln%first(j), ln%last(j), ln%x(j), &
                     f%width - right, align, ln%hard(j) .or. ln%last(j) >= n, f%y + ln%asc(j), &
                     ln%first(j) == 1, label_w)
                 f%y = f%y + ln%h(j)
@@ -536,6 +562,83 @@ contains
             end do
         end subroutine put
     end subroutine layout_paragraph
+
+    logical function boxed(bd)
+        type(border_t), intent(in) :: bd(5)
+        integer :: j
+        boxed = .false.
+        do j = 1, 4
+            if (border_weight(bd(j)) > 0) boxed = .true.
+        end do
+    end function boxed
+
+    logical function same_borders(a, b)
+        type(border_t), intent(in) :: a(5), b(5)
+        integer :: j
+        same_borders = .true.
+        do j = 1, 5
+            if (a(j)%style /= b(j)%style .or. a(j)%size /= b(j)%size .or. a(j)%color /= b(j)%color &
+                .or. a(j)%space /= b(j)%space) same_borders = .false.
+        end do
+    end function same_borders
+
+    subroutine border_top(bd, f, L, box_top, box_page, joined)
+        !! A bordered paragraph's box starts here; one with the borders of the
+        !! paragraph before joins its box, which then loses its bottom line.
+        type(border_t), intent(in) :: bd(5)
+        type(flow_t), intent(inout) :: f
+        type(layout_t), intent(inout) :: L
+        real, intent(out) :: box_top
+        integer, intent(out) :: box_page
+        logical, intent(out) :: joined
+        box_top = f%y
+        box_page = f%page
+        joined = .false.
+        if (.not. boxed(bd)) return
+        joined = f%last_bordered .and. same_borders(bd, f%last_border) .and. f%last_box_page == f%page
+        if (joined) then
+            if (f%last_bottom_item > 0) then
+                L%items(f%last_bottom_item)%w = 0.0
+                L%items(f%last_bottom_item)%h = 0.0
+            end if
+            box_top = f%last_box_end
+            return
+        end if
+        if (border_weight(bd(1)) > 0) f%y = f%y + bd(1)%size / 8.0 + bd(1)%space
+    end subroutine border_top
+
+    subroutine border_bottom(bd, f, L, box_top, box_page, joined, x0, x1)
+        !! The box's sides from its top to below this paragraph, and its
+        !! bottom line, which the next paragraph removes when it joins.
+        type(border_t), intent(in) :: bd(5)
+        type(flow_t), intent(inout) :: f
+        type(layout_t), intent(inout) :: L
+        real, intent(in) :: box_top, x0, x1
+        integer, intent(in) :: box_page
+        logical, intent(in) :: joined
+        real :: bottom, left, right
+        f%last_bordered = .false.
+        f%last_bottom_item = 0
+        if (.not. boxed(bd)) return
+        if (border_weight(bd(3)) > 0) f%y = f%y + bd(3)%space + bd(3)%size / 8.0
+        bottom = f%y
+        left = x0 - bd(2)%space - 0.5 * bd(2)%size / 8.0
+        right = x1 + bd(4)%space + 0.5 * bd(4)%size / 8.0
+        if (box_page == f%page) then
+            if (.not. joined) call hline(L, f%page, left, right, box_top + 0.5 * bd(1)%size / 8.0, bd(1))
+            call vline(L, f%page, left, box_top, bottom, bd(2))
+            call vline(L, f%page, right, box_top, bottom, bd(4))
+        end if
+        f%last_bottom_item = 0
+        if (border_weight(bd(3)) > 0) then
+            call hline(L, f%page, left, right, bottom - 0.5 * bd(3)%size / 8.0, bd(3))
+            f%last_bottom_item = L%n_items
+        end if
+        f%last_bordered = .true.
+        f%last_border = bd
+        f%last_box_end = bottom
+        f%last_box_page = f%page
+    end subroutine border_bottom
 
     subroutine anchored_pictures(d, L, f, k)
         !! The anchored pictures of paragraph k at their positions on the
@@ -625,8 +728,8 @@ contains
         integer :: i, first, last
         real :: avail, x, lw, asc, h
         logical :: hard_end, break_page
-        allocate (ln%first(max(1, n)), ln%last(max(1, n)), ln%x(max(1, n)), ln%asc(max(1, n)), &
-            ln%h(max(1, n)), ln%hard(max(1, n)), ln%page(max(1, n)))
+        allocate (ln%first(n + 2), ln%last(n + 2), ln%x(n + 2), ln%asc(n + 2), ln%h(n + 2), &
+            ln%hard(n + 2), ln%page(n + 2))
         avail = f%width - right
         first = 1
         do
@@ -670,7 +773,22 @@ contains
             ln%hard(ln%n) = hard_end
             ln%page(ln%n) = break_page
             first = last + 1
-            if (first > n) exit
+            if (first > n) then
+                ! a break that ends the paragraph leaves its mark on a line of its own
+                if (hard_end .and. n > 0) then
+                    if (pieces(n)%kind == RUN_BREAK .or. pieces(n)%kind == RUN_PAGE_BREAK) then
+                        ln%n = ln%n + 1
+                        ln%first(ln%n) = n + 1
+                        ln%last(ln%n) = n
+                        ln%x(ln%n) = left
+                        ln%asc(ln%n) = mark_asc
+                        ln%h(ln%n) = line_height(d%paras(k)%pp, mark_h)
+                        ln%hard(ln%n) = .false.
+                        ln%page(ln%n) = .false.
+                    end if
+                end if
+                exit
+            end if
         end do
     end subroutine break_lines
 
@@ -708,11 +826,12 @@ contains
         end if
     end function line_height
 
-    subroutine emit_line(d, L, f, k, pieces, first, last, x_start, avail, align, final, base, &
+    subroutine emit_line(d, m, L, f, k, pieces, first, last, x_start, avail, align, final, base, &
             first_line, label_w)
         !! Items of one line, aligned; justified lines spread the free space
         !! over the spaces between words.
         type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(in) :: f
         integer, intent(in) :: k, first, last, align
@@ -750,7 +869,7 @@ contains
             associate (lr => d%paras(k)%label_rp)
                 call add_text(L, f%page, f%x0 + tw(d%paras(k)%pp%ind_left) + &
                     tw(d%paras(k)%pp%ind_first), base, label_w, font_size(lr), &
-                    text_family(d, lr), lr, d%paras(k)%label, k, 0, 0)
+                    text_family(d, m, lr), lr, d%paras(k)%label, k, 0, 0)
             end associate
         end if
         do i = first, last
@@ -765,7 +884,7 @@ contains
                                 call add_rect(L, f%page, x, base - p%ascent, p%w + p%space, &
                                 p%height, r%rp%highlight)
                             call add_text(L, f%page, x, base + p%shift, p%w, p%size, &
-                                text_family(d, r%rp), r%rp, p%text, k, p%run, p%offset)
+                                text_family(d, m, r%rp), r%rp, p%text, k, p%run, p%offset)
                         end associate
                     end if
                     x = x + p%w + p%space

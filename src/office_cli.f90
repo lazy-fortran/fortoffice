@@ -49,7 +49,7 @@ contains
         !! baseline of its first line in points from the page top, number of
         !! lines, last page, and the number of ASCII letters and digits, which
         !! matches paragraphs to another renderer's. Paragraphs without text
-        !! give page 0.
+        !! give page 0. A last line gives the number of pages.
         use office_layout, only: ITEM_TEXT
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
@@ -92,6 +92,7 @@ contains
                 achar(9) // itoa(lines(p)) // achar(9) // itoa(last_page(p)) // achar(9) // &
                 itoa(alnum(docx_para_text(d, p))) // achar(10))
         end do
+        call b%add("pages" // achar(9) // itoa(size(lay%pages)) // achar(10))
         out = b%str()
     end function layout_report
 

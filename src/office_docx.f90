@@ -245,6 +245,7 @@ contains
                 self%focus = at
                 if (ev%released) self%dragging = .false.
             end if
+            call sync(self)
         end associate
     end subroutine track_pointer
 
@@ -455,6 +456,7 @@ contains
             call relayout(self)
         case ("edit.select_all")
             call document_range(self%lay, self%anchor, self%focus)
+            call sync(self)
         case ("edit.undo")
             call undo_step(self, self%undo, self%n_undo, self%redo, self%n_redo)
         case ("edit.redo")
@@ -607,6 +609,7 @@ contains
         end if
         self%anchor = place_t()
         self%focus = place_t()
+        call sync(self)
         self%words = word_count(self%doc)
         if (allocated(self%wrong)) deallocate (self%wrong, self%spelled)
         self%suggested_item = 0
@@ -624,6 +627,7 @@ contains
         if (.not. found) return
         self%anchor = a
         self%focus = b
+        call sync(self)
         call page_view_go(self%pv, self%lay%items(a%item)%page)
     end function docx_kind_find
 

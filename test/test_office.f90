@@ -530,13 +530,19 @@ contains
         !! Typing, Backspace, Enter and joining paragraphs at the caret, typing
         !! into an empty paragraph and over a selection, undo and redo, and
         !! the saved file read back.
+        use forthost, only: command_t
         type(docx_kind_t) :: k
         type(docx_t) :: e
         type(status_t) :: st
+        type(command_t), allocatable :: cmds(:)
         call write_file(dir // "/edit.docx", docx(para("ab cd") // para(""), "Liberation Serif"), st)
         call k%open(dir // "/edit.docx", st)
         call check(st%ok(), "a document opens for editing")
         if (.not. st%ok()) return
+        call k%run("edit.select_all", st)
+        cmds = k%commands()
+        call check(cmds(14)%enabled .and. cmds(15)%enabled .and. cmds(16)%enabled .and. &
+            cmds(29)%enabled, "select_all enables formatting and insert commands")
         call docx_kind_caret(k, 1, 2)
         call docx_kind_edit(k, "type", "X")
         call check(docx_para_text(k%doc, 1) == "abX cd", "typing at the caret")

@@ -1109,6 +1109,19 @@ contains
             para("two", '<w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/>'), "Mono"), d, lay)
         call check(abs(item_y(lay, "one") - 80.0) < 1.0e-3 .and. abs(item_y(lay, "two") - (80.0 + 12.0 + 14.0)) &
             < 1.0e-3, "HTML's automatic spacing, none at the page's top")
+        ! with the setting that switches it off, the spaces given count
+        call layout(parts_docx(para("one", '<w:spacing w:before="100" w:after="100" w:beforeAutospacing="1" ' // &
+            'w:afterAutospacing="1"/>') // para("two", '<w:spacing w:before="100" w:after="100" ' // &
+            'w:beforeAutospacing="1" w:afterAutospacing="1"/>'), settings='<w:compat>' // &
+            '<w:doNotUseHTMLParagraphAutoSpacing/></w:compat>'), d, lay)
+        call check(abs(item_y(lay, "two") - item_y(lay, "one") - (12.0 + 5.0)) < 1.0e-3, &
+            "automatic spacing switched off by the settings")
+        ! a table in the flow below a floating one it meets
+        call layout(docx('<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1440" ' // &
+            'w:tblpY="1440"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' // &
+            para("float") // para("more") // '</w:tc></w:tr></w:tbl><w:tbl><w:tblGrid><w:gridCol w:w="9000"/>' // &
+            '</w:tblGrid><w:tr><w:tc>' // para("inline") // '</w:tc></w:tr></w:tbl>' // para("end"), "Mono"), d, lay)
+        call check(item_y(lay, "inline") > item_y(lay, "more") + 10.0, "a table in the flow below a floating table")
         ! spaces after a full line stand past its end and open no line
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("a", 93) // ' </w:t></w:r><w:r>' // &
             '<w:t xml:space="preserve">  </w:t></w:r></w:p>' // para("after"), "Mono"), d, lay)

@@ -353,13 +353,23 @@ contains
             if (lay%items(i)%text == "endsat") x_end = lay%items(i)%x + lay%items(i)%w
         end do
         call check(abs(x_end - (72.0 + 200.0)) < 1.0e-3, "text after a right tab ends at the stop")
+        call layout(header_doc(.false., header='<w:p><w:fldSimple w:instr="PAGE"><w:r><w:t>9</w:t>' // &
+            '</w:r></w:fldSimple><w:r><w:t xml:space="preserve"> of </w:t></w:r><w:r><w:fldChar ' // &
+            'w:fldCharType="begin"/></w:r><w:r><w:instrText>NUMPAGES</w:instrText></w:r><w:r>' // &
+            '<w:fldChar w:fldCharType="end"/></w:r></w:p>', more_sect='<w:pgNumType w:start="3" ' // &
+            'w:fmt="lowerRoman"/>', body=para("one") // '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' // &
+            para("two")), d, lay)
+        call check(header_text(lay, 1) == "iii of 2" .and. header_text(lay, 2) == "iv of 2", &
+            "page fields show each page's number and the page count")
         pages_before = 0
     end subroutine check_word_pages
 
-    function header_doc(title) result(bytes)
+    function header_doc(title, header, more_sect, body) result(bytes)
         !! A header part of three lines at 36 pt from the top.
         logical, intent(in) :: title
+        character(*), intent(in), optional :: header, more_sect, body
         integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: hdr, main
         character(len=:), allocatable :: sect
         type(zip_writer_t) :: z
         character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -369,7 +379,12 @@ contains
             '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" ' // &
             'w:left="1440" w:header="720"/>'
         if (title) sect = sect // '<w:titlePg/>'
+        if (present(more_sect)) sect = sect // more_sect
         sect = sect // '</w:sectPr>'
+        hdr = para("h") // para("h") // para("h")
+        if (present(header)) hdr = header
+        main = para("body")
+        if (present(body)) main = body
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
             'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default ' // &
             'Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
@@ -388,9 +403,9 @@ contains
             'w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
             'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>'))
         call zip_add(z, "word/header1.xml", str_to_bytes('<?xml version="1.0"?><w:hdr ' // W // '>' // &
-            para("h") // para("h") // para("h") // '</w:hdr>'))
+            hdr // '</w:hdr>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
-            '><w:body>' // para("body") // sect // '</w:body></w:document>'))
+            '><w:body>' // main // sect // '</w:body></w:document>'))
         call zip_finish(z, bytes)
     end function header_doc
 
@@ -435,6 +450,20 @@ contains
         call check(found, "search wraps around to the start")
         call check(selection_text(d, lay, a, b) == "alpha", "the wrapped match is selected")
     end subroutine check_selection
+    function header_text(lay, page) result(t)
+        !! The header's words on `page` (items above the top margin), joined by spaces.
+        type(layout_t), intent(in) :: lay
+        integer, intent(in) :: page
+        character(len=:), allocatable :: t
+        integer :: i
+        t = ""
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT .or. lay%items(i)%page /= page) cycle
+            if (lay%items(i)%y > 70.0) cycle
+            if (len(t) > 0) t = t // " "
+            t = t // lay%items(i)%text
+        end do
+    end function header_text
 
     subroutine check_columns_and_anchors()
         !! A title, then a continuous section of two columns of 9 pt gap:

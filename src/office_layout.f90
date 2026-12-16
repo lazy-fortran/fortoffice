@@ -57,6 +57,7 @@ module office_layout
         real :: w = 595.3, h = 841.9
         integer :: section = 1          ! the section whose header and footer it shows
         logical :: first = .false.      ! the section's first page
+        integer :: number = 0           ! its page number, as fields show it
     end type page_t
 
     type, public :: layout_t
@@ -125,6 +126,10 @@ module office_layout
         logical :: last_contextual = .false.
     end type flow_t
 
+    ! What page fields show while a page's header and footer are laid out.
+    integer, save :: field_page = 1, field_pages = 1, field_section_pages = 1
+    character(len=16), save :: field_format = "decimal"
+
     public :: layout_document, text_family
 
 contains
@@ -157,10 +162,93 @@ contains
             first = last + 1
         end do
         n = size(L%pages)
+        call number_pages(d, L)
         do p = 1, n
+            field_page = L%pages(p)%number
+            field_pages = n
+            field_section_pages = count(L%pages(:)%section == L%pages(p)%section)
+            field_format = d%sections(L%pages(p)%section)%page_format
             call page_furniture(d, m, L, d%sections(L%pages(p)%section), p, L%pages(p)%first)
         end do
+        field_format = "decimal"
     end subroutine layout_document
+
+    subroutine number_pages(d, L)
+        !! Page numbers go on from page to page; a section's first page starts
+        !! again where the section asks for it.
+        type(docx_t), intent(in) :: d
+        type(layout_t), intent(inout) :: L
+        integer :: p
+        do p = 1, size(L%pages)
+            if (p == 1) then
+                L%pages(p)%number = 1
+            else
+                L%pages(p)%number = L%pages(p - 1)%number + 1
+            end if
+            if (L%pages(p)%first .and. d%sections(L%pages(p)%section)%page_start /= UNSET) &
+                L%pages(p)%number = d%sections(L%pages(p)%section)%page_start
+        end do
+    end subroutine number_pages
+
+    function field_value(kind) result(s)
+        !! The text of a page field: the page number in the section's format,
+        !! the number of pages, or of the section's pages.
+        character(*), intent(in) :: kind
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        integer :: v
+        select case (trim(kind))
+        case ("numpages")
+            v = field_pages
+        case ("sectionpages")
+            v = field_section_pages
+        case default
+            v = field_page
+        end select
+        select case (trim(field_format))
+        case ("lowerRoman", "upperRoman")
+            s = roman(v)
+            if (trim(field_format) == "lowerRoman") s = lower(s)
+        case ("lowerLetter", "upperLetter")
+            s = repeat(achar(iachar("A") + mod(v - 1, 26)), (v - 1) / 26 + 1)
+            if (trim(field_format) == "lowerLetter") s = lower(s)
+        case default
+            write (buf, '(i0)') v
+            s = trim(buf)
+        end select
+        if (trim(kind) /= "page") then
+            write (buf, '(i0)') v
+            s = trim(buf)
+        end if
+    contains
+        function roman(n) result(r)
+            integer, intent(in) :: n
+            character(len=:), allocatable :: r
+            integer, parameter :: VALS(13) = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+            character(len=2), parameter :: SYMS(13) = ["M ", "CM", "D ", "CD", "C ", "XC", "L ", &
+                "XL", "X ", "IX", "V ", "IV", "I "]
+            integer :: k, rest
+            r = ""
+            rest = max(1, n)
+            do k = 1, 13
+                do while (rest >= VALS(k))
+                    r = r // trim(SYMS(k))
+                    rest = rest - VALS(k)
+                end do
+            end do
+        end function roman
+        function lower(t) result(u)
+            character(*), intent(in) :: t
+            character(len=len(t)) :: u
+            integer :: k
+            u = t
+            do k = 1, len(t)
+                if (t(k:k) >= "A" .and. t(k:k) <= "Z") u(k:k) = achar(iachar(t(k:k)) + 32)
+            end do
+        end function lower
+    end function field_value
+
+
 
     subroutine section_flow(sec, f, continued)
         !! The flow of a section's page; `continued` keeps the place on the
@@ -433,6 +521,7 @@ contains
                 select case (r%kind)
                 case (RUN_TEXT)
                     s = r%text
+                    if (len_trim(r%field) > 0) s = field_value(r%field)
                     if (r%rp%caps == 1) s = upper(s)
                     pos = 1
                     do while (pos <= len(s))

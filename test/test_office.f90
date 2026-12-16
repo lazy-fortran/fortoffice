@@ -999,7 +999,9 @@ contains
         !! its place beside the text; a line of spaces is as high as the mark;
         !! a word that does not fit breaks at a hyphenation point; a justified
         !! line shrinks its spaces by up to a fifth to take another word; a
-        !! chain of paragraphs kept together that is taller than a page breaks.
+        !! chain of paragraphs kept together that is taller than a page breaks;
+        !! spaces after a full line open no line; HTML's automatic spacing is
+        !! 14 pt, none at a page's top.
         type(docx_t) :: d
         type(layout_t) :: lay
         integer :: i, labels
@@ -1080,6 +1082,15 @@ contains
         call check(abs(item_x(lay, "cell") - 360.0) < 1.0e-3 .and. abs(item_y(lay, "cell") - 80.0) < 1.0e-3, &
             "a floating table at its place")
         call check(abs(item_y(lay, "body") - 80.0) < 1.0e-3, "text beside a floating table")
+        ! HTML's automatic spacing: none at the page's top, 14 pt between
+        call layout(docx(para("one", '<w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/>') // &
+            para("two", '<w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/>'), "Mono"), d, lay)
+        call check(abs(item_y(lay, "one") - 80.0) < 1.0e-3 .and. abs(item_y(lay, "two") - (80.0 + 12.0 + 14.0)) &
+            < 1.0e-3, "HTML's automatic spacing, none at the page's top")
+        ! spaces after a full line stand past its end and open no line
+        call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("a", 93) // ' </w:t></w:r><w:r>' // &
+            '<w:t xml:space="preserve">  </w:t></w:r></w:p>' // para("after"), "Mono"), d, lay)
+        call check(abs(item_y(lay, "after") - (72.0 + 12.0 + 8.0)) < 1.0e-3, "spaces past a line's end")
         ! a line of nothing but a space is as high as its 3 pt paragraph mark
         call layout(docx('<w:p><w:pPr><w:rPr><w:sz w:val="6"/></w:rPr></w:pPr><w:r><w:t xml:space=' // &
             '"preserve"> </w:t></w:r></w:p>' // para("next"), "Mono"), d, lay)

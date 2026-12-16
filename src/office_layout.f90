@@ -1156,6 +1156,8 @@ contains
                 before = max(0.0, before - f%last_after)
             end if
         end associate
+        ! HTML's automatic space before is not there at a page's or cell's top
+        if (f%at_top .and. d%paras(k)%pp%auto_before == 1) before = 0.0
         if (.not. (f%at_top .and. f%soft_top)) f%y = f%y + before
         call border_top(d%paras(k)%pp%border, f, L, box_top, box_page, joined)
         call anchored_pictures(d, m, L, f, k)
@@ -1550,7 +1552,9 @@ contains
                     ! East Asian line breaking lets closing punctuation hang;
                     ! Word 2013 on fits a word into a justified line by
                     ! shrinking its spaces by up to a fifth
-                    if (lw + pieces(i)%w - pieces(i)%hang - shrink * spaces_w > avail .and. last >= first) then
+                    ! spaces alone stand past the line's end rather than open a line
+                    if (lw + pieces(i)%w - pieces(i)%hang - shrink * spaces_w > avail .and. last >= first .and. &
+                        .not. (pieces(i)%kind == RUN_TEXT .and. len(pieces(i)%text) == 0)) then
                         ! a word that leaves more than the hyphenation zone free
                         ! breaks with a hyphen where its language allows
                         if (hyphenate .and. avail - lw > d%hyphen_zone / 20.0) then

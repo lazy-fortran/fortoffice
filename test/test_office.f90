@@ -49,7 +49,8 @@ program test_office
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, str_to_bytes, write_file
     use fortzip, only: zip_writer_t, zip_add, zip_finish
-    use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, CHANGE_INSERT, &
+    use fortimg, only: image_t, png_encode
+    use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret
     use ooxml_sample, only: docx_sample
@@ -72,6 +73,7 @@ program test_office
     call check_footnotes()
     call check_selection()
     call check_editing()
+    call check_table_editing()
     call check_markup()
     call check_table_pages()
     call check_cli()
@@ -574,6 +576,56 @@ contains
         call check(st%ok() .and. docx_para_text(e, 1) == "Qcd" .and. docx_para_text(e, 2) == "Z", &
             "the saved document holds the edits")
     end subroutine check_editing
+
+    subroutine check_table_editing()
+        !! Tab between cells and past the last one, rows inserted and deleted,
+        !! and a picture inserted at the caret, scaled to the text width.
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        type(image_t) :: img
+        integer(int8), allocatable :: png(:)
+        integer :: n, j
+        logical :: found
+        character(*), parameter :: CELL1 = '<w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc>', &
+            CELL2 = '<w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc>'
+        call write_file(dir // "/table.docx", docx('<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol ' // &
+            'w:w="2000"/></w:tblGrid><w:tr>' // CELL1 // CELL2 // '</w:tr></w:tbl>' // para("after"), &
+            "Liberation Serif"), st)
+        call k%open(dir // "/table.docx", st)
+        if (.not. st%ok()) return
+        n = k%doc%n_paras
+        call docx_kind_caret(k, 1, 0)
+        call docx_kind_edit(k, "next_cell", "")
+        call docx_kind_edit(k, "type", "X")
+        call check(docx_para_text(k%doc, 2) == "Xb", "Tab moves to the next cell")
+        call docx_kind_edit(k, "previous_cell", "")
+        call docx_kind_edit(k, "type", "Y")
+        call check(docx_para_text(k%doc, 1) == "Ya", "Shift+Tab moves to the cell before")
+        call docx_kind_edit(k, "next_cell", "")
+        call docx_kind_edit(k, "next_cell", "")
+        call check(k%doc%n_paras == n + 2, "Tab in the last cell adds a row")
+        call docx_kind_edit(k, "type", "Z")
+        call check(docx_para_text(k%doc, 3) == "Z", "and goes to its first cell")
+        call k%run("table.delete_row", st)
+        call check(k%doc%n_paras == n, "the row deleted")
+        call k%run("table.insert_row_above", st)
+        call check(k%doc%n_paras == n + 2 .and. docx_para_text(k%doc, 1) == "", "a row inserted above")
+        allocate (img%pixels(4, 2000, 10))
+        img%width = 2000
+        img%height = 10
+        img%channels = 4
+        img%pixels = -1_int8
+        call png_encode(img, png)
+        call write_file(dir // "/wide.png", png, st)
+        call docx_kind_caret(k, n + 2, 0)
+        call docx_kind_edit(k, "picture", dir // "/wide.png")
+        found = .false.
+        do j = 1, k%doc%n_runs
+            if (k%doc%runs(j)%kind == RUN_IMAGE) found = k%doc%runs(j)%cx == (12240 - 2880) * 635
+        end do
+        if (.not. found .and. allocated(k%message)) print '(a)', "insert picture: " // k%message
+        call check(found, "a picture wider than the text is scaled to the text width")
+    end subroutine check_table_editing
 
     subroutine check_selection()
         !! 10 pt characters of 5 pt: a point on a line selects the nearest

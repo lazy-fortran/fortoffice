@@ -2252,7 +2252,7 @@ contains
         integer, parameter :: MAXC = 64
         integer :: nc, c, k, first(MAXC), last(MAXC), lines0(MAXC), lines1(MAXC), split(MAXC)
         integer :: placed_from(MAXC)
-        real :: content(MAXC), shift(MAXC), part_h, avail, row_h, min_h, top, cut, notes_h
+        real :: content(MAXC), shift(MAXC), part_h, avail, row_h, min_h, top, cut, notes_h, rule
         logical :: more, last_part, repeating
         type(flow_t) :: cf
         repeating = .false.
@@ -2285,13 +2285,22 @@ contains
                 end associate
             end do
             min_h = row%height / 20.0
+            ! before Word 2010 the line above a row takes its width from the row
+            rule = 0.0
+            if (d%compat <= 12) then
+                do c = 1, nc
+                    associate (b => row%cells(c)%tc%edge(EDGE_TOP))
+                        if (b%style /= UNSET .and. b%style /= BORDER_NONE .and. b%size > 0) rule = max(rule, b%size / 8.0)
+                    end associate
+                end do
+            end if
             do
                 ! this part: the cells' lines from split(c) on that fit
                 row_h = min_h
                 do c = 1, nc
                     ! a cell merged with the rows below spreads its text over them
                     if (spans_down(tb, r, row%cells(c)%col)) cycle
-                    row_h = max(row_h, content(c) - shift(c) + pad(row%cells(c)))
+                    row_h = max(row_h, content(c) - shift(c) + pad(row%cells(c)) + rule)
                 end do
                 ! the last row of a vertical merge grows to hold the merged text
                 do c = 1, nc
@@ -2346,7 +2355,8 @@ contains
                 do c = 1, nc
                     associate (cell => row%cells(c))
                         k = merge(split(c) - 1, last(c), more)
-                        call place_cell(L, first(c), k, top, row_h, cell, content(c), shift(c), more, f%page)
+                        call place_cell(L, first(c), k, top + rule, row_h - rule, cell, content(c), shift(c), more, &
+                            f%page)
                         first(c) = k + 1
                     end associate
                 end do

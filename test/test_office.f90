@@ -1122,6 +1122,16 @@ contains
             para("float") // para("more") // '</w:tc></w:tr></w:tbl><w:tbl><w:tblGrid><w:gridCol w:w="9000"/>' // &
             '</w:tblGrid><w:tr><w:tc>' // para("inline") // '</w:tc></w:tr></w:tbl>' // para("end"), "Mono"), d, lay)
         call check(item_y(lay, "inline") > item_y(lay, "more") + 10.0, "a table in the flow below a floating table")
+        ! a row's border line of 1 pt adds to its height before Word 2010, not after
+        tbl = '<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="8"/><w:insideH w:val="single" ' // &
+            'w:sz="8"/></w:tblBorders><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:bottom w:w="0" ' // &
+            'w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' // &
+            para("r1") // '</w:tc></w:tr><w:tr><w:tc>' // para("r2") // '</w:tc></w:tr></w:tbl>' // para("end")
+        call layout(docx(tbl, "Mono"), d, lay)
+        call check(abs(item_y(lay, "r2") - item_y(lay, "r1") - 13.0) < 1.0e-3, "a border's width in the row, Word 2007")
+        call layout(parts_docx(tbl, settings='<w:compat><w:compatSetting w:name="compatibilityMode" ' // &
+            'w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>'), d, lay)
+        call check(abs(item_y(lay, "r2") - item_y(lay, "r1") - 12.0) < 1.0e-3, "no border's width in the row, Word 2013")
         ! spaces after a full line stand past its end and open no line
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("a", 93) // ' </w:t></w:r><w:r>' // &
             '<w:t xml:space="preserve">  </w:t></w:r></w:p>' // para("after"), "Mono"), d, lay)

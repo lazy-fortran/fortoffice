@@ -9,19 +9,21 @@ module office_docx
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
         docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
-        docx_delete_row, docx_next_cell
+        docx_delete_row, docx_next_cell, docx_para_prop, docx_para_text, docx_body_paras, ALIGN_CENTER, &
+        ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortimg, only: image_t, image_decode, image_convert
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
         ui_clipboard_text, ui_time, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END
-    use fortui_input, only: KEY_NONE
+    use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
+    use office_spell, only: spell_ok
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
         document_range, selection_text, selection_boxes, find_next, holds_caret, place_before
     implicit none
@@ -67,16 +69,24 @@ module office_docx
         character(len=:), allocatable :: author
         type(file_dialog_t) :: picker     ! a picture to insert
         type(place_t) :: synced_anchor, synced_focus
+        ! the words of the document's main text, counted at each layout
+        integer :: words = 0
+        ! the height the shell leaves for the pages (negative: all there is)
+        real :: view_height = -1.0
+        ! words not in the dictionary of their language, marked by page
+        logical :: spelling = .true.
+        logical, allocatable :: wrong(:), spelled(:)
     contains
         procedure :: open => docx_kind_open
         procedure :: view => docx_kind_view
         procedure :: commands => docx_kind_commands
         procedure :: run => docx_kind_run
         procedure :: find => docx_kind_find
+        procedure :: replace => docx_kind_replace
         procedure :: save => docx_kind_save
     end type docx_kind_t
 
-    public :: make_docx_kind, docx_kind_edit, docx_kind_caret
+    public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell
 
 contains
 
@@ -94,6 +104,19 @@ contains
         call docx_open_file(path, self%doc, st)
         if (.not. st%ok()) return
         call layout_document(self%doc, m, self%lay)
+        self%words = word_count(self%doc)
+        ! a kind opened again starts afresh
+        if (allocated(self%order)) deallocate (self%order, self%start)
+        if (allocated(self%wrong)) deallocate (self%wrong, self%spelled)
+        self%n_undo = 0
+        self%n_redo = 0
+        self%modified = .false.
+        self%anchor = place_t()
+        self%focus = place_t()
+        self%anchor_para = 0
+        self%anchor_index = 0
+        self%focus_para = 0
+        self%focus_index = 0
         call sort_items(self)
         if (allocated(self%pictures)) deallocate (self%pictures)
         allocate (self%pictures(self%lay%n_images))
@@ -138,7 +161,12 @@ contains
             self%picker%status = FILE_IDLE
             call insert_picture(self)
         end if
-        call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, keyboard=.true.)
+        if (self%view_height > 0.0) then
+            call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, &
+                height=self%view_height, keyboard=.true.)
+        else
+            call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, keyboard=.true.)
+        end if
         call track_pointer(self)
         call take_keys(self)
         do p = self%pv%first, self%pv%last
@@ -171,6 +199,7 @@ contains
                     end select
                 end associate
             end do
+            if (self%spelling) call mark_spelling(self, p, x0, y0)
             call selection_boxes(self%lay, self%m, self%anchor, self%focus, p, boxes, nb)
             do j = 1, nb
                 call canvas_rect(x0 + boxes(j)%x, y0 + boxes(j)%y, boxes(j)%w, boxes(j)%h, &
@@ -269,7 +298,8 @@ contains
         class(docx_kind_t), intent(in) :: self
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
-        allocate (cmds(30))
+        integer :: align
+        allocate (cmds(44))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -277,7 +307,7 @@ contains
         cmds(4) = command_t(id="go.previous_page", label="Previous page", icon="go-up", &
             shortcut="PageUp")
         cmds(5) = command_t(id="go.next_page", label="Next page", icon="go-down", shortcut="PageDown")
-        cmds(6) = command_t(id="go.first_page", label="First page", icon="go-top", shortcut="mod+Home")
+        cmds(6) = command_t(id="go.first_page", label="First page", icon="go-top")
         cmds(7) = command_t(id="edit.copy", label="Copy", icon="edit-copy", shortcut="mod+c")
         cmds(8) = command_t(id="edit.select_all", label="Select all", icon="edit-select-all", &
             shortcut="mod+a")
@@ -313,6 +343,32 @@ contains
         cmds(29) = command_t(id="insert.picture", label="Insert picture", icon="insert-image")
         cmds(29)%enabled = self%focus_para > 0
         cmds(30) = command_t(id="file.export_pdf", label="Export PDF", icon="document-export")
+        cmds(31) = command_t(id="edit.cut", label="Cut", icon="cut", shortcut="mod+x")
+        cmds(31)%enabled = cmds(7)%enabled
+        cmds(32) = command_t(id="format.align_left", label="Align left", icon="align-left", shortcut="mod+l")
+        cmds(33) = command_t(id="format.align_center", label="Centre", icon="align-center", shortcut="mod+e")
+        cmds(34) = command_t(id="format.align_right", label="Align right", icon="align-right", shortcut="mod+r")
+        cmds(35) = command_t(id="format.justify", label="Justify", icon="align-justify", shortcut="mod+j")
+        align = para_align(self)
+        cmds(32)%checked = align == 0
+        cmds(33)%checked = align == ALIGN_CENTER
+        cmds(34)%checked = align == ALIGN_RIGHT
+        cmds(35)%checked = align == ALIGN_BOTH
+        cmds(36) = command_t(id="format.indent", label="Increase indent", icon="indent", shortcut="mod+m")
+        cmds(37) = command_t(id="format.outdent", label="Decrease indent", icon="outdent", &
+            shortcut="mod+shift+m")
+        cmds(38) = command_t(id="format.grow", label="Larger text", icon="add")
+        cmds(39) = command_t(id="format.shrink", label="Smaller text", icon="remove")
+        cmds(38:39)%enabled = cmds(14)%enabled
+        cmds(40) = command_t(id="insert.page_break", label="Page break")
+        cmds(41) = command_t(id="go.last_page", label="Last page", icon="go-bottom")
+        cmds(42) = command_t(id="view.actual_size", label="Actual size", shortcut="mod+1")
+        cmds(43) = command_t(id="format.strike", label="Strikethrough")
+        cmds(43)%enabled = cmds(14)%enabled
+        cmds(44) = command_t(id="review.spelling", label="Check spelling", shortcut="F7")
+        cmds(44)%checked = self%spelling
+        cmds(32:37)%enabled = self%focus_para > 0
+        cmds(40)%enabled = self%focus_para > 0
         cmds(14:16)%enabled = self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index
         rp = start_rp(self)
         cmds(14)%checked = rp%bold == 1
@@ -343,6 +399,36 @@ contains
             call page_view_go(self%pv, min(self%pv%count, self%pv%page + 1))
         case ("go.first_page")
             call page_view_go(self%pv, 1)
+        case ("go.last_page")
+            call page_view_go(self%pv, self%pv%count)
+        case ("view.actual_size")
+            ! Word's 100 %: a point as 96/72 pixels
+            call page_view_zoom(self%pv, 96.0 / 72.0)
+        case ("edit.cut")
+            call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus))
+            call edit(self, "back", "")
+        case ("format.align_left")
+            call format(self, "para:jc", "")
+        case ("format.align_center")
+            call format(self, "para:jc", "val=center")
+        case ("format.align_right")
+            call format(self, "para:jc", "val=right")
+        case ("format.justify")
+            call format(self, "para:jc", "val=both")
+        case ("format.indent")
+            call format(self, "para:indent", "720")
+        case ("format.outdent")
+            call format(self, "para:indent", "-720")
+        case ("format.grow", "format.shrink")
+            rp = start_rp(self)
+            call format(self, "sz", itoa(next_size(rp%size, merge(1, -1, id == "format.grow"))))
+        case ("format.strike")
+            rp = start_rp(self)
+            call format(self, "strike", merge("0", " ", rp%strike == 1))
+        case ("insert.page_break")
+            call edit(self, "type", achar(12))
+        case ("review.spelling")
+            self%spelling = .not. self%spelling
         case ("edit.copy")
             call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus))
         case ("view.markup")
@@ -409,6 +495,8 @@ contains
         end if
         self%anchor = place_t()
         self%focus = place_t()
+        self%words = word_count(self%doc)
+        if (allocated(self%wrong)) deallocate (self%wrong, self%spelled)
     end subroutine relayout
 
     logical function docx_kind_find(self, needle) result(found)
@@ -426,6 +514,33 @@ contains
         call page_view_go(self%pv, self%lay%items(a%item)%page)
     end function docx_kind_find
 
+    subroutine docx_kind_replace(self, needle, with, all, n)
+        !! The selected match of `needle` replaced by `with` and the next one
+        !! selected; with `all`, every match from the document's start. `n`
+        !! counts the replacements.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: needle, with
+        logical, intent(in) :: all
+        integer, intent(out) :: n
+        integer :: guard
+        n = 0
+        if (len(needle) == 0) return
+        if (all) then
+            call doc_end(self, -1, .false.)
+            do guard = 1, 100000
+                if (.not. self%find(needle)) exit
+                call edit(self, "type", with)
+                n = n + 1
+            end do
+            return
+        end if
+        if (selection_text(self%doc, self%lay, self%anchor, self%focus) == needle) then
+            call edit(self, "type", with)
+            n = 1
+        end if
+        if (self%find(needle)) continue
+    end subroutine docx_kind_replace
+
     ! --- editing -----------------------------------------------------------------
 
     subroutine docx_kind_save(self, path, st)
@@ -438,16 +553,19 @@ contains
 
     subroutine take_keys(self)
         !! This frame's keys at the caret: typing, Tab, Enter (Shift for a line
-        !! break), Backspace, Delete, arrows, Home and End (Shift extends the
-        !! selection).
+        !! break, Ctrl for a page break), Backspace and Delete (Ctrl: a word),
+        !! arrows (Ctrl or Option: by word and paragraph), Home and End (Ctrl:
+        !! the document's); Shift extends the selection.
         class(docx_kind_t), intent(inout) :: self
         type(key_press_t), allocatable :: presses(:)
         integer :: n, k
-        logical :: shift
+        logical :: shift, word_mod
         call canvas_keys(presses, n)
         do k = 1, n
             associate (p => presses(k))
                 shift = iand(p%mods, MOD_SHIFT) /= 0
+                ! words and paragraphs: Ctrl with the arrows, Option on macOS
+                word_mod = iand(p%mods, MOD_CTRL + MOD_ALT) /= 0
                 select case (p%key)
                 case (KEY_NONE)
                     if (iand(p%mods, MOD_CTRL + MOD_META) == 0 .and. p%code >= 32 .and. p%code /= 127) &
@@ -457,28 +575,57 @@ contains
                 case (KEY_TAB)
                     if (.not. to_cell(self, merge(-1, 1, shift))) call edit(self, "type", achar(9))
                 case (KEY_ENTER)
-                    if (shift) then
+                    if (word_mod) then
+                        call edit(self, "type", achar(12))
+                    else if (shift) then
                         call edit(self, "type", achar(10))
                     else
                         call edit(self, "split", "")
                     end if
                 case (KEY_BACKSPACE)
+                    if (word_mod .and. .not. selected(self)) call word_step(self, -1, .true.)
                     call edit(self, "back", "")
                 case (KEY_DELETE)
+                    if (word_mod .and. .not. selected(self)) call word_step(self, 1, .true.)
                     call edit(self, "forward", "")
                 case (KEY_ARROW_LEFT)
-                    call step(self, -1, shift)
+                    if (word_mod) then
+                        call word_step(self, -1, shift)
+                    else
+                        call step(self, -1, shift)
+                    end if
                 case (KEY_ARROW_RIGHT)
-                    call step(self, 1, shift)
+                    if (word_mod) then
+                        call word_step(self, 1, shift)
+                    else
+                        call step(self, 1, shift)
+                    end if
                 case (KEY_ARROW_UP)
-                    call move_caret(self, line_place(self, self%focus, -1), shift)
+                    if (word_mod) then
+                        call para_step(self, -1, shift)
+                    else
+                        call move_caret(self, line_place(self, self%focus, -1), shift)
+                    end if
                 case (KEY_ARROW_DOWN)
-                    call move_caret(self, line_place(self, self%focus, 1), shift)
+                    if (word_mod) then
+                        call para_step(self, 1, shift)
+                    else
+                        call move_caret(self, line_place(self, self%focus, 1), shift)
+                    end if
                 case (KEY_HOME)
-                    call move_caret(self, line_end(self, self%focus, -1), shift)
+                    if (iand(p%mods, MOD_CTRL + MOD_META) /= 0) then
+                        call doc_end(self, -1, shift)
+                    else
+                        call move_caret(self, line_end(self, self%focus, -1), shift)
+                    end if
                 case (KEY_END)
-                    call move_caret(self, line_end(self, self%focus, 1), shift)
+                    if (iand(p%mods, MOD_CTRL + MOD_META) /= 0) then
+                        call doc_end(self, 1, shift)
+                    else
+                        call move_caret(self, line_end(self, self%focus, 1), shift)
+                    end if
                 end select
+                call show_caret(self)
             end associate
         end do
     end subroutine take_keys
@@ -514,6 +661,42 @@ contains
         if (present(extend)) more = extend
         call move_to(self, para, index, more)
     end subroutine docx_kind_caret
+
+    subroutine docx_kind_move(self, how, extend)
+        !! The caret moved as the keys move it, for hosts and tests: "word"
+        !! and "word_back" (Ctrl+Right, Ctrl+Left), "paragraph" and
+        !! "paragraph_back" (Ctrl+Down, Ctrl+Up), "start" and "end" of the
+        !! document (Ctrl+Home, Ctrl+End).
+        type(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: how
+        logical, intent(in), optional :: extend
+        logical :: more
+        more = .false.
+        if (present(extend)) more = extend
+        select case (how)
+        case ("word")
+            call word_step(self, 1, more)
+        case ("word_back")
+            call word_step(self, -1, more)
+        case ("paragraph")
+            call para_step(self, 1, more)
+        case ("paragraph_back")
+            call para_step(self, -1, more)
+        case ("start")
+            call doc_end(self, -1, more)
+        case ("end")
+            call doc_end(self, 1, more)
+        end select
+    end subroutine docx_kind_move
+
+    subroutine docx_kind_where(self, para, index)
+        !! The caret's paragraph and byte index.
+        type(docx_kind_t), intent(inout) :: self
+        integer, intent(out) :: para, index
+        call sync(self)
+        para = self%focus_para
+        index = self%focus_index
+    end subroutine docx_kind_where
 
     subroutine move_caret(self, at, extend)
         class(docx_kind_t), intent(inout) :: self
@@ -898,6 +1081,183 @@ contains
         end associate
     end function caret_dx
 
+    subroutine docx_kind_spell(self, page)
+        !! The words of `page` that their language's dictionary does not know
+        !! marked in `wrong`; words split over runs are checked whole.
+        type(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: page
+        integer :: j, i, a, q
+        logical :: dot
+        character(len=:), allocatable :: word, lang
+        if (.not. allocated(self%wrong)) then
+            allocate (self%wrong(self%lay%n_items), self%spelled(size(self%lay%pages)))
+            self%wrong = .false.
+            self%spelled = .false.
+        end if
+        if (page < 1 .or. page > size(self%spelled)) return
+        if (.not. self%spelled(page)) then
+            self%spelled(page) = .true.
+            j = self%start(page)
+            do while (j < self%start(page + 1))
+                i = self%order(j)
+                ! the items that make one word: each starts where the one before ends
+                q = j
+                do while (q + 1 < self%start(page + 1))
+                    ! a word hyphenated at the line's end goes on after the hyphen
+                    if (q + 2 < self%start(page + 1)) then
+                        if (hyphen_break(self%order(q), self%order(q + 1), self%order(q + 2))) then
+                            q = q + 2
+                            cycle
+                        end if
+                    end if
+                    if (.not. glued(self%order(q), self%order(q + 1))) exit
+                    q = q + 1
+                end do
+                if (checkable(i)) then
+                    word = ""
+                    do a = j, q
+                        if (self%lay%items(self%order(a))%run > 0) word = word // self%lay%items(self%order(a))%text
+                    end do
+                    lang = trim(self%doc%runs(self%lay%items(i)%run)%rp%lang)
+                    dot = len(word) > 1
+                    if (dot) dot = word(len(word):len(word)) == "."
+                    call trim_word(word)
+                    if (len(word) > 1 .and. scan(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" // &
+                        achar(195)) > 0) then
+                        ! abbreviations keep their full stop: "Dr.", "z.B."
+                        if (.not. spell_ok(lang, word)) then
+                            if (.not. dot) then
+                                self%wrong(self%order(j:q)) = .true.
+                            else if (.not. spell_ok(lang, word // ".")) then
+                                self%wrong(self%order(j:q)) = .true.
+                            end if
+                        end if
+                    end if
+                end if
+                j = q + 1
+            end do
+        end if
+    contains
+        logical function checkable(k)
+            integer, intent(in) :: k
+            checkable = .false.
+            if (self%lay%items(k)%kind /= ITEM_TEXT .or. self%lay%items(k)%run < 1) return
+            if (self%lay%items(k)%run > self%doc%n_runs) return
+            checkable = len(self%lay%items(k)%text) > 0
+        end function checkable
+
+        logical function hyphen_break(k, h, l)
+            !! Item h is the hyphen layout put after item k at a line's end,
+            !! and item l starts the next line in the same paragraph.
+            integer, intent(in) :: k, h, l
+            associate (u => self%lay%items(k), m => self%lay%items(h), v => self%lay%items(l))
+                hyphen_break = m%run == 0 .and. m%text == "-" .and. u%run > 0 .and. v%run > 0 .and. &
+                    m%para == u%para .and. v%para == u%para .and. abs(u%x + u%w - m%x) < 0.05 .and. &
+                    v%y > u%y + 0.01
+            end associate
+        end function hyphen_break
+
+        logical function glued(k, l)
+            integer, intent(in) :: k, l
+            associate (u => self%lay%items(k), v => self%lay%items(l))
+                glued = u%kind == ITEM_TEXT .and. v%kind == ITEM_TEXT .and. v%run > 0 .and. u%run > 0 .and. &
+                    u%para == v%para .and. abs(u%y - v%y) < 0.01 .and. abs(u%x + u%w - v%x) < 0.05
+            end associate
+        end function glued
+
+        subroutine trim_word(w)
+            !! Without punctuation before and after the letters (also quotes,
+            !! dashes and guillemets), with typographic apostrophes as '.
+            character(len=:), allocatable, intent(inout) :: w
+            integer :: lo, hi, k
+            lo = 1
+            hi = len(w)
+            do while (lo <= hi)
+                k = mark_len(w, lo)
+                if (k > 0) then
+                    lo = lo + k
+                else if (letter(w(lo:lo))) then
+                    exit
+                else
+                    lo = lo + 1
+                end if
+            end do
+            do while (hi >= lo)
+                if (hi - 2 >= lo) then
+                    if (mark_len(w, hi - 2) == 3) then
+                        hi = hi - 3
+                        cycle
+                    end if
+                end if
+                if (hi - 1 >= lo) then
+                    if (mark_len(w, hi - 1) == 2) then
+                        hi = hi - 2
+                        cycle
+                    end if
+                end if
+                if (letter(w(hi:hi))) exit
+                hi = hi - 1
+            end do
+            w = w(lo:hi)
+            k = index(w, achar(226) // achar(128) // achar(153))
+            do while (k > 0)
+                w = w(1:k - 1) // "'" // w(k + 3:)
+                k = index(w, achar(226) // achar(128) // achar(153))
+            end do
+        end subroutine trim_word
+
+        integer function mark_len(w, at) result(k)
+            !! Bytes of a typographic mark at `at` (U+2000 to U+206F, «, », no-break space).
+            character(*), intent(in) :: w
+            integer, intent(in) :: at
+            k = 0
+            if (at + 2 <= len(w)) then
+                if (iachar(w(at:at)) == 226 .and. iachar(w(at + 1:at + 1)) == 128) k = 3
+                if (iachar(w(at:at)) == 226 .and. iachar(w(at + 1:at + 1)) == 129) k = 3
+            end if
+            if (k == 0 .and. at + 1 <= len(w)) then
+                if (iachar(w(at:at)) == 194 .and. (iachar(w(at + 1:at + 1)) == 160 .or. &
+                    iachar(w(at + 1:at + 1)) == 171 .or. iachar(w(at + 1:at + 1)) == 187)) k = 2
+            end if
+        end function mark_len
+
+        logical function letter(c)
+            character, intent(in) :: c
+            letter = (c >= "a" .and. c <= "z") .or. (c >= "A" .and. c <= "Z") .or. iachar(c) >= 128
+        end function letter
+    end subroutine docx_kind_spell
+
+    subroutine mark_spelling(self, page, x0, y0)
+        !! A red wave under each word of the page that its language's
+        !! dictionary does not know.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: page
+        real, intent(in) :: x0, y0
+        integer :: j, i, b
+        real :: x, x1, y
+        select type (self)
+        type is (docx_kind_t)
+            call docx_kind_spell(self, page)
+        end select
+        if (.not. allocated(self%wrong)) return
+        do j = self%start(page), self%start(page + 1) - 1
+            i = self%order(j)
+            if (.not. self%wrong(i)) cycle
+            associate (it => self%lay%items(i))
+                x = x0 + it%x
+                x1 = x + it%w
+                y = y0 + it%y + 0.15 * it%size
+                b = 0
+                do while (x < x1)
+                    call canvas_rect(x, y + merge(0.0, 0.8, mod(b, 2) == 0), min(1.2, x1 - x), 0.6, &
+                        ui_rgba(220, 30, 30))
+                    x = x + 1.2
+                    b = b + 1
+                end do
+            end associate
+        end do
+    end subroutine mark_spelling
+
     subroutine draw_caret(self, page, x0, y0)
         !! The caret as a thin bar where nothing is selected.
         class(docx_kind_t), intent(inout) :: self
@@ -929,8 +1289,10 @@ contains
 
     subroutine format(self, name, value)
         !! Run property `name` set to `value` ("" or blank for on) on the
-        !! selection, or with name "pStyle" the paragraph style `value` on
-        !! the paragraphs of the selection, as one undo step.
+        !! selection; with name "pStyle" the paragraph style `value`, with
+        !! "para:NAME" the paragraph property NAME with attributes `value`
+        !! (docx_para_prop) and with "para:indent" the left indent moved by
+        !! `value` twips on the paragraphs of the selection; one undo step.
         class(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: name, value
         type(status_t) :: st
@@ -953,6 +1315,20 @@ contains
         if (name == "pStyle") then
             do k = pa, pb
                 if (self%doc%paras(k)%part == part) call docx_para_style(self%doc, k, value, st)
+                if (.not. st%ok()) exit
+            end do
+        else if (name == "para:indent") then
+            ! the left indent of each paragraph moved by `value` twips, not
+            ! below 0, its first line or hanging indent kept
+            do k = pa, pb
+                if (self%doc%paras(k)%part /= part) cycle
+                call docx_para_prop(self%doc, k, "ind", indent_attrs(self%doc%paras(k)%pp%ind_left, &
+                    self%doc%paras(k)%pp%ind_right, self%doc%paras(k)%pp%ind_first, value), st)
+                if (.not. st%ok()) exit
+            end do
+        else if (name(1:min(5, len(name))) == "para:") then
+            do k = pa, pb
+                if (self%doc%paras(k)%part == part) call docx_para_prop(self%doc, k, name(6:), value, st)
                 if (.not. st%ok()) exit
             end do
         else
@@ -1033,6 +1409,206 @@ contains
         s = trim(v)
         if (n == 0) s = "fortoffice"
     end function author_name
+
+    logical function selected(self)
+        class(docx_kind_t), intent(in) :: self
+        selected = self%anchor%item /= self%focus%item .or. self%anchor%byte /= self%focus%byte
+    end function selected
+
+    subroutine word_step(self, dir, extend)
+        !! The caret to the start of the word before (dir -1) or of the next
+        !! word (+1), past the paragraph's end to the next paragraph.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: dir
+        logical, intent(in) :: extend
+        character(len=:), allocatable :: s
+        integer :: para, i
+        call sync(self)
+        para = self%focus_para
+        i = self%focus_index
+        if (para == 0) return
+        s = para_flat(self, para)
+        if (dir > 0) then
+            if (i >= len(s)) then
+                if (para < self%doc%n_paras) call move_to(self, para + 1, 0, extend)
+                return
+            end if
+            do while (i < len(s))
+                if (is_space(s(i + 1:i + 1))) exit
+                i = i + 1
+            end do
+            do while (i < len(s))
+                if (.not. is_space(s(i + 1:i + 1))) exit
+                i = i + 1
+            end do
+        else
+            if (i <= 0) then
+                if (para > 1) call move_to(self, para - 1, para_length(self, para - 1), extend)
+                return
+            end if
+            do while (i > 0)
+                if (.not. is_space(s(i:i))) exit
+                i = i - 1
+            end do
+            do while (i > 0)
+                if (is_space(s(i:i))) exit
+                i = i - 1
+            end do
+        end if
+        call move_to(self, para, i, extend)
+    contains
+        logical function is_space(c)
+            character, intent(in) :: c
+            is_space = c == " " .or. c == achar(9) .or. c == achar(10)
+        end function is_space
+    end subroutine word_step
+
+    subroutine para_step(self, dir, extend)
+        !! The caret to the start of its paragraph or the one before (dir -1),
+        !! or to the start of the next paragraph (+1).
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: dir
+        logical, intent(in) :: extend
+        integer :: para
+        call sync(self)
+        para = self%focus_para
+        if (para == 0) return
+        if (dir < 0) then
+            if (self%focus_index == 0 .and. para > 1) para = prev_shown(self, para)
+        else if (para < self%doc%n_paras) then
+            para = next_shown(self, para)
+        end if
+        call move_to(self, para, 0, extend)
+    end subroutine para_step
+
+    integer function next_shown(self, para) result(k)
+        !! The next paragraph of the same part, else `para`.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: para
+        do k = para + 1, self%doc%n_paras
+            if (self%doc%paras(k)%part == self%doc%paras(para)%part) return
+        end do
+        k = para
+    end function next_shown
+
+    integer function prev_shown(self, para) result(k)
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: para
+        do k = para - 1, 1, -1
+            if (self%doc%paras(k)%part == self%doc%paras(para)%part) return
+        end do
+        k = para
+    end function prev_shown
+
+    subroutine doc_end(self, dir, extend)
+        !! The caret to the start (dir -1) or end (+1) of the main text.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: dir
+        logical, intent(in) :: extend
+        integer, allocatable :: body(:)
+        integer :: k
+        body = docx_body_paras(self%doc)
+        if (size(body) == 0) return
+        if (dir < 0) then
+            call move_to(self, body(1), 0, extend)
+        else
+            k = body(size(body))
+            call move_to(self, k, para_length(self, k), extend)
+        end if
+    end subroutine doc_end
+
+    subroutine show_caret(self)
+        !! The caret's page in view when the caret left the pages shown.
+        class(docx_kind_t), intent(inout) :: self
+        integer :: p
+        if (self%focus%item == 0) return
+        p = self%lay%items(self%focus%item)%page
+        if (p < self%pv%first .or. p > self%pv%last) call page_view_go(self%pv, p)
+    end subroutine show_caret
+
+    integer function para_align(self) result(a)
+        !! The alignment of the caret's paragraph (0 left, ALIGN_*).
+        class(docx_kind_t), intent(in) :: self
+        a = 0
+        if (self%focus_para < 1 .or. self%focus_para > self%doc%n_paras) return
+        a = self%doc%paras(self%focus_para)%pp%align
+        if (a == UNSET) a = 0
+    end function para_align
+
+    function indent_attrs(left, right, first, by) result(s)
+        !! w:ind attributes with the left indent moved by `by` twips.
+        integer, intent(in) :: left, right, first
+        character(*), intent(in) :: by
+        character(len=:), allocatable :: s
+        integer :: l, d, ios
+        read (by, *, iostat=ios) d
+        if (ios /= 0) d = 0
+        l = 0
+        if (left /= UNSET) l = left
+        l = max(0, l + d)
+        s = "left=" // itoa(l)
+        if (right /= UNSET .and. right /= 0) s = s // " right=" // itoa(right)
+        if (first /= UNSET .and. first < 0) s = s // " hanging=" // itoa(-first)
+        if (first /= UNSET .and. first > 0) s = s // " firstLine=" // itoa(first)
+    end function indent_attrs
+
+    integer function next_size(sz, dir) result(v)
+        !! Word's next font size up (dir 1) or down (-1), in half points.
+        integer, intent(in) :: sz, dir
+        integer, parameter :: STEPS(16) = [16, 18, 20, 22, 24, 28, 32, 36, 40, 44, 48, 52, 56, 72, 96, 144]
+        integer :: cur, k
+        cur = 22
+        if (sz /= UNSET .and. sz > 0) cur = sz
+        v = cur
+        if (dir > 0) then
+            do k = 1, size(STEPS)
+                if (STEPS(k) > cur) then
+                    v = STEPS(k)
+                    return
+                end if
+            end do
+            v = cur + 24
+        else
+            do k = size(STEPS), 1, -1
+                if (STEPS(k) < cur) then
+                    v = STEPS(k)
+                    return
+                end if
+            end do
+            v = max(2, cur - 2)
+        end if
+    end function next_size
+
+    integer function word_count(d) result(n)
+        !! Words of the main text: stretches without spaces.
+        type(docx_t), intent(in) :: d
+        integer, allocatable :: body(:)
+        character(len=:), allocatable :: t
+        integer :: k, i
+        logical :: inside
+        n = 0
+        body = docx_body_paras(d)
+        do k = 1, size(body)
+            t = docx_para_text(d, body(k))
+            inside = .false.
+            do i = 1, len(t)
+                if (t(i:i) == " " .or. t(i:i) == achar(9) .or. t(i:i) == achar(10)) then
+                    inside = .false.
+                else if (.not. inside) then
+                    inside = .true.
+                    n = n + 1
+                end if
+            end do
+        end do
+    end function word_count
+
+    pure function itoa(v) result(s)
+        integer, intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        write (buf, '(i0)') v
+        s = trim(buf)
+    end function itoa
 
     logical function in_table(self)
         class(docx_kind_t), intent(in) :: self

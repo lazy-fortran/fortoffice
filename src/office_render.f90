@@ -30,6 +30,8 @@ contains
         integer :: stat, w, h, k, frame, pw, ph
         n = 0
         call doc%open(path, st)
+        ! the pages as printed: no marks of the editor
+        doc%spelling = .false.
         if (.not. st%ok()) return
         zoom = dpi / 72.0
         pw = ceiling(maxval(doc%lay%pages(:)%w) * zoom)

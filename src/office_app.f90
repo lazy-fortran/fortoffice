@@ -1,15 +1,17 @@
 module office_app
-    !! The `fortoffice` window: a toolbar, the document's pages and a status
-    !! line. Commands come from the document's kind; the toolbar and the
-    !! shortcuts bind them. Supports one window per open document in a single
+    !! The `fortoffice` window: a menu bar, a toolbar, the document's pages and
+    !! a status bar. Commands come from the document's kind; the menus, the
+    !! toolbar and the shortcuts bind them. Supports one window per open document in a single
     !! process (macOS native document-window paradigm) as well as single-window
     !! offscreen tests via app_setup/app_open/app_frame.
     use fortstd, only: status_t
     use forthost, only: kind_t, command_t, kind_open, kind_register, kind_handles
     use fortui
     use fortui_backends, only: ui_window_open
-    use fortui_files, only: file_name
+    use fortui_files, only: file_name, file_parent
+    use fortui_layout, only: layout_available
     use office_docx, only: make_docx_kind, docx_kind_t
+    use office_blank, only: blank_docx
     implicit none
     private
 
@@ -17,11 +19,29 @@ module office_app
         type(ui_window_t) :: ui
         class(kind_t), allocatable :: doc
         type(file_dialog_t) :: chooser
-        character(len=:), allocatable :: message, title, find_text
+        character(len=:), allocatable :: message, title, find_text, replace_text
+        ! Save as: the dialog is open with the path typed so far; a close
+        ! that waits for the answer about unsaved changes; the answer to
+        ! close after all
+        logical :: saving_as = .false., asking_close = .false., close_now = .false.
+        logical :: replacing = .false.
+        character(len=:), allocatable :: save_path
     end type office_window_t
 
     type(office_window_t), save :: default_win
     logical, save :: kinds_ready = .false.
+    real, parameter :: STATUS_H = 26.0
+    ! Menus in order, each with the prefix of its commands' ids.
+    character(len=8), parameter :: MENUS(7) = [character(len=8) :: "File", "Edit", "View", "Insert", &
+        "Format", "Table", "Review"]
+    character(len=8), parameter :: PREFIXES(7) = [character(len=8) :: "file.", "edit.", "view.", &
+        "insert.", "format.", "table.", "review."]
+    ! The toolbar's commands, "|" between groups.
+    character(len=24), parameter :: TOOLS(23) = [character(len=24) :: "file.save", "|", "edit.undo", &
+        "edit.redo", "|", "edit.cut", "edit.copy", "edit.paste", "|", "format.bold", "format.italic", &
+        "format.underline", "|", "format.align_left", "format.align_center", "format.align_right", &
+        "format.justify", "format.outdent", "format.indent", "|", "insert.picture", "view.zoom_out", &
+        "view.zoom_in"]
 
     public :: app_setup, app_open, app_frame, office_run
 
@@ -88,9 +108,7 @@ contains
         type(office_window_t), intent(inout) :: w
         character(len=:), allocatable, intent(out), optional :: open_new_path
         logical, intent(out), optional :: want_new
-        type(command_t), allocatable :: cmds(:)
-        type(status_t) :: st
-        integer :: k
+        real :: aw, ah
         if (present(want_new)) want_new = .false.
         if (.not. allocated(w%message)) w%message = ""
         call file_dialog_poll(w%chooser)
@@ -110,26 +128,32 @@ contains
         end if
         if (ui_shortcut("mod+w", label="Close")) call ui_request_quit()
         if (present(want_new)) then
-            if (ui_shortcut("mod+n", label="New Window")) want_new = .true.
+            if (ui_shortcut("mod+n", label="New")) want_new = .true.
         end if
-        call row_begin(id="toolbar", wrap=.true.)
-        if (button("open", "Open", icon="document", tooltip="Open a document (" // mod_key() // "+O)") .or. &
-            ui_shortcut("mod+o", label="Open")) &
-            call file_dialog_open(w%chooser, "Open document", extensions=".docx")
+        if (ui_shortcut("mod+o", label="Open")) call file_dialog_open(w%chooser, "Open document", extensions=".docx")
         if (allocated(w%doc)) then
-            cmds = w%doc%commands()
-            do k = 1, size(cmds)
-                if (toolbar_button(cmds(k)) .or. ui_shortcut(trim(cmds(k)%shortcut))) then
-                    if (cmds(k)%enabled) call w%doc%run(trim(cmds(k)%id), st)
-                end if
-            end do
-            call text(page_label(w))
-            call find_field(w)
+            if (ui_shortcut("mod+shift+s", label="Save as")) call start_save_as(w)
+            if (ui_shortcut("mod+h", label="Replace")) w%replacing = .not. w%replacing
         end if
-        call row_end()
+        if (w%asking_close) then
+            call close_dialog(w)
+            return
+        end if
+        if (w%saving_as) then
+            call save_as_dialog(w)
+            return
+        end if
+        call menu_bar(w, want_new)
+        call toolbar(w)
         if (len(w%message) > 0) call text(w%message, tone=UI_TONE_NEGATIVE)
         if (allocated(w%doc)) then
+            call layout_available(aw, ah)
+            select type (d => w%doc)
+            type is (docx_kind_t)
+                d%view_height = max(100.0, ah - STATUS_H)
+            end select
             call w%doc%view("pages")
+            call status_bar(w)
         else
             call text("Open a Word document with Open or " // mod_key() // &
                 "+O, or start fortoffice FILE.docx.")
@@ -201,10 +225,20 @@ contains
                             deallocate (open_new_path)
                         else if (want_new) then
                             call spawn_window(wins, n, "", st)
+                            if (st == 0) call window_new_doc(wins(n)%w)
                         end if
                     end if
                 end if
-                if (ui_window_should_close(wins(i)%w%ui)) then
+                ! a close with unsaved changes asks first
+                if (ui_window_should_close(wins(i)%w%ui) .and. .not. wins(i)%w%close_now) then
+                    if (unsaved(wins(i)%w)) then
+                        call ui_window_keep_open(wins(i)%w%ui)
+                        wins(i)%w%asking_close = .true.
+                        call ui_window_use(wins(i)%w%ui)
+                        call ui_request_frame()
+                    end if
+                end if
+                if (ui_window_should_close(wins(i)%w%ui) .or. wins(i)%w%close_now) then
                     call ui_window_use(wins(i)%w%ui)
                     call file_dialog_cancel(wins(i)%w%chooser)
                     call ui_window_close(wins(i)%w%ui)
@@ -258,6 +292,405 @@ contains
         end subroutine spawn_window
     end subroutine office_run
 
+    logical function unsaved(w)
+        type(office_window_t), intent(in) :: w
+        unsaved = .false.
+        if (.not. allocated(w%doc)) return
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            unsaved = d%modified
+        end select
+    end function unsaved
+
+    subroutine window_new_doc(w)
+        !! A new empty document, saved to a file of the user's choice.
+        use fortstd, only: write_file
+        type(office_window_t), intent(inout) :: w
+        type(status_t) :: st
+        character(len=:), allocatable :: tmp
+        character(len=256) :: dir
+        integer :: n
+        integer, save :: count = 0
+        call get_environment_variable("TMPDIR", dir, n)
+        if (n == 0) dir = "/tmp"
+        count = count + 1
+        tmp = trim(dir) // "/fortoffice-new-" // itoa(count) // ".docx"
+        call write_file(tmp, blank_docx(), st)
+        if (.not. st%ok()) then
+            w%message = st%message
+            return
+        end if
+        call window_open_doc(w, tmp)
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            d%path = ""
+        end select
+        w%title = "Untitled - fortoffice"
+        call ui_set_title(w%title)
+    end subroutine window_new_doc
+
+    subroutine menu_bar(w, want_new)
+        !! The menus, each with the kind's commands of its prefix; File also
+        !! New, Open, Save as and Close, Edit also Find and Replace.
+        type(office_window_t), intent(inout) :: w
+        logical, intent(inout), optional :: want_new
+        type(command_t), allocatable :: cmds(:)
+        character(len=64), allocatable :: items(:)
+        integer, allocatable :: which(:)
+        integer :: g, k, n, pick
+        type(status_t) :: st
+        if (allocated(w%doc)) then
+            cmds = w%doc%commands()
+        else
+            allocate (cmds(0))
+        end if
+        call row_begin(id="menubar")
+        do g = 1, size(MENUS)
+            allocate (items(size(cmds) + 8), which(size(cmds) + 8))
+            n = 0
+            if (g == 1) then
+                call add_item("New", "mod+n", -1)
+                call add_item("Open...", "mod+o", -2)
+                if (allocated(w%doc)) call add_item("Save as...", "mod+shift+s", -3)
+                call add_item("-", "", 0)
+            end if
+            if (g == 2 .and. allocated(w%doc)) then
+                call add_item("Find", "mod+f", -5)
+                call add_item("Replace", "mod+h", -6)
+                call add_item("-", "", 0)
+            end if
+            do k = 1, size(cmds)
+                if (index(cmds(k)%id, trim(PREFIXES(g))) /= 1 .and. .not. (g == 3 .and. &
+                    index(cmds(k)%id, "go.") == 1)) cycle
+                call add_item(trim(cmds(k)%label) // merge(" *", "  ", cmds(k)%checked), &
+                    trim(cmds(k)%shortcut), k)
+            end do
+            if (g == 1) then
+                call add_item("-", "", 0)
+                call add_item("Close", "mod+w", -4)
+            end if
+            if (n > 0) then
+                if (items(n) == "-") n = n - 1
+            end if
+            if (n > 0) then
+                pick = menu("menu-" // trim(MENUS(g)), trim(MENUS(g)), items(1:n), icon="")
+                if (pick > 0) then
+                    select case (which(pick))
+                    case (-1)
+                        if (present(want_new)) want_new = .true.
+                    case (-2)
+                        call file_dialog_open(w%chooser, "Open document", extensions=".docx")
+                    case (-3)
+                        call start_save_as(w)
+                    case (-4)
+                        call ui_request_quit()
+                    case (-5)
+                        call ui_focus("find")
+                    case (-6)
+                        w%replacing = .true.
+                    case (1:)
+                        if (cmds(which(pick))%enabled) call run_command(w, trim(cmds(which(pick))%id), st)
+                    end select
+                end if
+            end if
+            deallocate (items, which)
+        end do
+        call row_end()
+    contains
+        subroutine add_item(label, shortcut, id)
+            character(*), intent(in) :: label, shortcut
+            integer, intent(in) :: id
+            n = n + 1
+            items(n) = label
+            if (len(shortcut) > 0) items(n) = label // "   " // shortcut_text(shortcut)
+            which(n) = id
+        end subroutine add_item
+    end subroutine menu_bar
+
+    subroutine toolbar(w)
+        !! Icons for the commands used most, the paragraph style and Find;
+        !! every command's shortcut works whether or not it has a button.
+        type(office_window_t), intent(inout) :: w
+        type(command_t), allocatable :: cmds(:)
+        type(status_t) :: st
+        integer :: k, t, style
+        character(len=12), parameter :: STYLES(4) = [character(len=12) :: "Normal", "Heading 1", &
+            "Heading 2", "Heading 3"]
+        call row_begin(id="toolbar", wrap=.true.)
+        if (button("open", "", icon="folder", tooltip="Open (" // shortcut_text("mod+o") // ")")) &
+            call file_dialog_open(w%chooser, "Open document", extensions=".docx")
+        if (allocated(w%doc)) then
+            cmds = w%doc%commands()
+            do t = 1, size(TOOLS)
+                if (TOOLS(t) == "|") cycle
+                do k = 1, size(cmds)
+                    if (trim(cmds(k)%id) /= trim(TOOLS(t))) cycle
+                    if (button(trim(cmds(k)%id), "", icon=tool_icon(cmds(k)%id), tooltip=tip(cmds(k)), &
+                        enabled=cmds(k)%enabled, pressed=cmds(k)%checked)) call run_command(w, trim(cmds(k)%id), st)
+                end do
+                if (trim(TOOLS(t)) == "edit.paste") then
+                    style = current_style(cmds)
+                    if (dropdown("style", STYLES, style, width=110.0)) call run_command(w, &
+                        trim(style_command(style)), st)
+                end if
+            end do
+            ! the shortcuts of all commands, also those without a button
+            do k = 1, size(cmds)
+                if (len_trim(cmds(k)%shortcut) == 0) cycle
+                if (ui_shortcut(trim(cmds(k)%shortcut))) then
+                    if (cmds(k)%enabled) call run_command(w, trim(cmds(k)%id), st)
+                end if
+            end do
+            call find_field(w)
+            if (w%replacing) call replace_field(w)
+        end if
+        call row_end()
+    end subroutine toolbar
+
+    subroutine run_command(w, id, st)
+        !! A command of the kind; Save of an untitled document asks for a file.
+        type(office_window_t), intent(inout) :: w
+        character(*), intent(in) :: id
+        type(status_t), intent(out) :: st
+        if (id == "file.save") then
+            select type (d => w%doc)
+            type is (docx_kind_t)
+                if (len(d%path) == 0) then
+                    call start_save_as(w)
+                    return
+                end if
+            end select
+        end if
+        call w%doc%run(id, st)
+        if (.not. st%ok()) w%message = st%message
+    end subroutine run_command
+
+    subroutine status_bar(w)
+        !! Page, words, zoom, tracked changes and whether there is anything to save.
+        type(office_window_t), intent(inout) :: w
+        character(len=160) :: line
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            write (line, '(a, i0, a, i0, a, i0, a, i0, a)') "Page ", d%pv%page, " of ", d%pv%count, "    ", &
+                d%words, " words    ", nint(100.0 * d%pv%zoom * 72.0 / 96.0), " %"
+            if (d%tracking) line = trim(line) // "    Track changes"
+            if (d%modified) line = trim(line) // "    Not saved"
+            call row_begin(id="statusbar")
+            call text(trim(line), style=UI_CAPTION)
+            call row_end()
+        end select
+    end subroutine status_bar
+
+    subroutine start_save_as(w)
+        type(office_window_t), intent(inout) :: w
+        w%saving_as = .true.
+        w%save_path = ""
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            w%save_path = d%path
+        end select
+        if (len(w%save_path) == 0) w%save_path = default_folder() // "/Untitled.docx"
+        call ui_focus("save-path")
+    end subroutine start_save_as
+
+    subroutine save_as_dialog(w)
+        !! The file to save to, typed or changed from the document's own.
+        type(office_window_t), intent(inout) :: w
+        type(status_t) :: st
+        logical :: submitted, go
+        call modal_begin("save-as", "Save as", width=520.0, height=170.0)
+        go = .false.
+        if (text_input("save-path", w%save_path, placeholder="File", submitted=submitted)) continue
+        if (submitted) go = .true.
+        call row_begin(id="save-as-actions")
+        if (button("save-as-ok", "Save", emphasis=UI_EMPHASIS_PRIMARY)) go = .true.
+        if (button("save-as-cancel", "Cancel") .or. ui_key_pressed(KEY_ESCAPE)) w%saving_as = .false.
+        call row_end()
+        call modal_end()
+        if (.not. go) return
+        if (index(w%save_path, ".") == 0) w%save_path = w%save_path // ".docx"
+        call w%doc%save(w%save_path, st)
+        if (.not. st%ok()) then
+            w%message = st%message
+            return
+        end if
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            d%path = w%save_path
+        end select
+        w%saving_as = .false.
+        w%message = ""
+        w%title = file_name(w%save_path) // " - fortoffice"
+        call ui_set_title(w%title)
+    end subroutine save_as_dialog
+
+    subroutine close_dialog(w)
+        !! Before closing a document with unsaved changes: save, discard or stay.
+        type(office_window_t), intent(inout) :: w
+        type(status_t) :: st
+        character(len=:), allocatable :: name
+        name = "this document"
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            if (len(d%path) > 0) name = file_name(d%path)
+        end select
+        call modal_begin("close", "Save changes?", width=460.0, height=170.0)
+        call text("Save the changes to " // name // " before closing?")
+        call row_begin(id="close-actions")
+        if (button("close-save", "Save", emphasis=UI_EMPHASIS_PRIMARY)) then
+            w%asking_close = .false.
+            call run_command(w, "file.save", st)
+            if (.not. w%saving_as .and. st%ok()) w%close_now = .true.
+        end if
+        if (button("close-discard", "Don't save")) then
+            w%asking_close = .false.
+            w%close_now = .true.
+        end if
+        if (button("close-cancel", "Cancel") .or. ui_key_pressed(KEY_ESCAPE)) w%asking_close = .false.
+        call row_end()
+        call modal_end()
+    end subroutine close_dialog
+
+    subroutine replace_field(w)
+        !! Replace the selected match of Find by the text here, or all matches.
+        type(office_window_t), intent(inout) :: w
+        logical :: submitted
+        integer :: n
+        if (.not. allocated(w%replace_text)) w%replace_text = ""
+        if (text_input("replace", w%replace_text, placeholder="Replace with", submitted=submitted, &
+            width=140.0)) continue
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            if (button("replace-one", "Replace") .or. submitted) then
+                if (len(w%find_text) > 0) call d%replace(w%find_text, w%replace_text, .false., n)
+            end if
+            if (button("replace-all", "All")) then
+                if (len(w%find_text) > 0) then
+                    call d%replace(w%find_text, w%replace_text, .true., n)
+                    w%message = itoa(n) // " replaced"
+                end if
+            end if
+        end select
+    end subroutine replace_field
+
+    function default_folder() result(dir)
+        character(len=:), allocatable :: dir
+        character(len=512) :: home
+        integer :: n
+        call get_environment_variable("HOME", home, n)
+        dir = trim(home)
+        if (n == 0) dir = "."
+    end function default_folder
+
+    integer function current_style(cmds) result(k)
+        !! 1 Normal, 2..4 Heading 1..3, by the style commands' checked state.
+        type(command_t), intent(in) :: cmds(:)
+        integer :: j
+        k = 1
+        do j = 1, size(cmds)
+            if (.not. cmds(j)%checked) cycle
+            if (trim(cmds(j)%id) == "format.style.heading1") k = 2
+            if (trim(cmds(j)%id) == "format.style.heading2") k = 3
+            if (trim(cmds(j)%id) == "format.style.heading3") k = 4
+        end do
+    end function current_style
+
+    function style_command(k) result(id)
+        integer, intent(in) :: k
+        character(len=:), allocatable :: id
+        select case (k)
+        case (2)
+            id = "format.style.heading1"
+        case (3)
+            id = "format.style.heading2"
+        case (4)
+            id = "format.style.heading3"
+        case default
+            id = "format.style.normal"
+        end select
+    end function style_command
+
+    function tip(c) result(s)
+        !! A command's label with its shortcut.
+        type(command_t), intent(in) :: c
+        character(len=:), allocatable :: s
+        s = trim(c%label)
+        if (len_trim(c%shortcut) > 0) s = s // " (" // shortcut_text(trim(c%shortcut)) // ")"
+    end function tip
+
+    function tool_icon(id) result(icon)
+        character(*), intent(in) :: id
+        character(len=:), allocatable :: icon
+        select case (trim(id))
+        case ("file.save"); icon = "save"
+        case ("edit.undo"); icon = "undo"
+        case ("edit.redo"); icon = "redo"
+        case ("edit.cut"); icon = "cut"
+        case ("edit.copy"); icon = "copy"
+        case ("edit.paste"); icon = "paste"
+        case ("format.bold"); icon = "bold"
+        case ("format.italic"); icon = "italic"
+        case ("format.underline"); icon = "underline"
+        case ("format.align_left"); icon = "align-left"
+        case ("format.align_center"); icon = "align-center"
+        case ("format.align_right"); icon = "align-right"
+        case ("format.justify"); icon = "align-justify"
+        case ("format.indent"); icon = "indent"
+        case ("format.outdent"); icon = "outdent"
+        case ("insert.picture"); icon = "image"
+        case ("view.zoom_in"); icon = "zoom-in"
+        case ("view.zoom_out"); icon = "zoom-out"
+        case default; icon = "more"
+        end select
+    end function tool_icon
+
+    function shortcut_text(chord) result(s)
+        !! "mod+shift+s" as the platform writes it, "Ctrl+Shift+S".
+        character(*), intent(in) :: chord
+        character(len=:), allocatable :: s, part
+        integer :: a, b
+        s = ""
+        a = 1
+        do while (a <= len(chord))
+            b = index(chord(a:), "+")
+            if (b == 0 .or. a + b - 1 == len(chord)) then
+                part = chord(a:)
+                a = len(chord) + 1
+            else
+                part = chord(a:a + b - 2)
+                a = a + b
+            end if
+            select case (part)
+            case ("mod")
+                part = mod_key()
+            case ("shift")
+                part = "Shift"
+            case ("alt")
+                part = merge("Option", "Alt   ", mod_key() == "Cmd")
+                part = trim(part)
+            case default
+                if (len(part) == 1) part = upper1(part)
+            end select
+            if (len(s) > 0) s = s // "+"
+            s = s // part
+        end do
+    contains
+        function upper1(c) result(u)
+            character(*), intent(in) :: c
+            character(len=1) :: u
+            u = c
+            if (iachar(c) >= 97 .and. iachar(c) <= 122) u = achar(iachar(c) - 32)
+        end function upper1
+    end function shortcut_text
+
+    pure function itoa(v) result(s)
+        integer, intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        write (buf, '(i0)') v
+        s = trim(buf)
+    end function itoa
+
     pure function mod_key() result(s)
         character(len=:), allocatable :: s
 #ifdef __APPLE__
@@ -267,44 +700,5 @@ contains
 #endif
     end function mod_key
 
-    logical function toolbar_button(c) result(pressed)
-        !! A command as a toolbar button with an icon where FortUI has one.
-        type(command_t), intent(in) :: c
-        character(len=:), allocatable :: icon
-        select case (trim(c%id))
-        case ("view.zoom_in")
-            icon = "add"
-        case ("view.zoom_out")
-            icon = "remove"
-        case ("view.fit_width")
-            icon = "arrow-right"
-        case ("go.previous_page")
-            icon = "chevron-up"
-        case ("go.next_page")
-            icon = "chevron-down"
-        case default
-            icon = ""
-        end select
-        if (len(icon) > 0) then
-            pressed = button(trim(c%id), "", icon=icon, tooltip=trim(c%label), enabled=c%enabled, &
-                pressed=c%checked)
-        else
-            pressed = button(trim(c%id), trim(c%label), enabled=c%enabled)
-        end if
-    end function toolbar_button
-
-    function page_label(w) result(s)
-        !! "Page k of n" of the shown document.
-        use office_docx, only: docx_kind_t
-        type(office_window_t), intent(in) :: w
-        character(len=:), allocatable :: s
-        character(len=48) :: buf
-        s = ""
-        select type (d => w%doc)
-        type is (docx_kind_t)
-            write (buf, '(a, i0, a, i0)') "Page ", d%pv%page, " of ", d%pv%count
-            s = trim(buf)
-        end select
-    end function page_label
 
 end module office_app

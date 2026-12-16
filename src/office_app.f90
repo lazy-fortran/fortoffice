@@ -10,7 +10,7 @@ module office_app
     use fortui_backends, only: ui_window_open
     use fortui_files, only: file_name, file_parent
     use fortui_layout, only: layout_available
-    use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp
+    use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions
     use fortooxml, only: rprops_t, docx_font
     use office_blank, only: blank_docx
     implicit none
@@ -532,6 +532,9 @@ contains
         !! Page, words, zoom, tracked changes and whether there is anything to save.
         type(office_window_t), intent(inout) :: w
         character(len=160) :: line
+        character(len=64) :: words(5)
+        integer :: n, k
+        type(status_t) :: st
         select type (d => w%doc)
         type is (docx_kind_t)
             write (line, '(a, i0, a, i0, a, i0, a, i0, a)') "Page ", d%pv%page, " of ", d%pv%count, "    ", &
@@ -540,6 +543,15 @@ contains
             if (d%modified) line = trim(line) // "    Not saved"
             call row_begin(id="statusbar")
             call text(trim(line), style=UI_CAPTION)
+            ! the misspelled word at the caret: its suggestions to click
+            call docx_kind_suggestions(d, words, n)
+            if (n > 0) call text("    Spelling:", style=UI_CAPTION)
+            do k = 1, n
+                if (button("suggest-" // itoa(k), trim(words(k)), emphasis=UI_EMPHASIS_QUIET)) then
+                    call d%run("spell.replace:" // trim(words(k)), st)
+                    exit
+                end if
+            end do
             call row_end()
         end select
     end subroutine status_bar

@@ -53,7 +53,7 @@ program test_office
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
-        docx_kind_spell
+        docx_kind_spell, docx_kind_suggestions
     use ooxml_sample, only: docx_sample
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
@@ -731,6 +731,8 @@ contains
         type(docx_kind_t) :: k
         type(status_t) :: st
         logical :: en, de
+        character(len=64) :: words(5)
+        integer :: n
         inquire (file="/usr/share/hunspell/en_US.dic", exist=en)
         inquire (file="/usr/share/hunspell/de_AT.dic", exist=de)
         if (.not. (en .and. de)) return
@@ -746,6 +748,12 @@ contains
             "English misspellings marked, a word over two runs whole")
         call check(.not. marked(k, "Haustür") .and. .not. marked(k, "Häuser,") .and. marked(k, "Hasu."), &
             "German compounds and forms known, a misspelling marked")
+        ! "Thsi" at the caret: "This" among the suggestions, and chosen
+        call docx_kind_caret(k, 1, 1)
+        call docx_kind_suggestions(k, words, n)
+        call check(any(words(1:n) == "This"), "a suggestion for a misspelled word")
+        call k%run("spell.replace:This", st)
+        call check(index(docx_para_text(k%doc, 1), "This is ") == 1, "a suggestion replaces the word")
     end subroutine check_spelling
 
     logical function marked(k, text)

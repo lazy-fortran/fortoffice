@@ -10,7 +10,7 @@ module office_spell
     implicit none
     private
 
-    public :: spell_ok, spell_has
+    public :: spell_ok, spell_has, spell_suggest
 
     integer, parameter :: MAXF = 64     ! flags of one entry or affix
 
@@ -140,6 +140,74 @@ contains
             if (.not. good .and. first) good = check(d, lower_first(w), .true.)
         end function part_ok
     end function joined
+
+    subroutine spell_suggest(lang, word, out, n)
+        !! Up to size(out) known words one edit from `word` (a letter left
+        !! out, two swapped, one changed or one added), changed letters first.
+        character(*), intent(in) :: lang, word
+        character(len=*), intent(out) :: out(:)
+        integer, intent(out) :: n
+        character(*), parameter :: LETTERS = "abcdefghijklmnopqrstuvwxyz"
+        character(len=2), parameter :: EXTRA(7) = [character(len=2) :: achar(195) // achar(164), &
+            achar(195) // achar(182), achar(195) // achar(188), achar(195) // achar(159), &
+            achar(195) // achar(169), achar(195) // achar(168), achar(195) // achar(160)]
+        character(len=:), allocatable :: cand
+        character(len=2), allocatable :: alpha(:)
+        integer :: i, j, nc
+        n = 0
+        out = ""
+        if (len(word) < 2) return
+        if (.not. spell_has(lang)) return
+        allocate (alpha(26 + size(EXTRA)))
+        do j = 1, 26
+            alpha(j) = LETTERS(j:j)
+        end do
+        alpha(27:) = EXTRA
+        nc = len(word)
+        ! a letter changed, also a capital's case kept
+        do i = 1, nc
+            if (iand(iachar(word(i:i)), 192) == 128) cycle
+            do j = 1, size(alpha)
+                cand = word(1:i - 1) // trim(alpha(j)) // word(i + clen(word(i:i)):)
+                call try(cand)
+            end do
+        end do
+        ! two neighbours swapped (ASCII letters)
+        do i = 1, nc - 1
+            if (iachar(word(i:i)) > 127 .or. iachar(word(i + 1:i + 1)) > 127) cycle
+            cand = word(1:i - 1) // word(i + 1:i + 1) // word(i:i) // word(i + 2:)
+            call try(cand)
+        end do
+        ! a letter left out
+        do i = 1, nc
+            if (iand(iachar(word(i:i)), 192) == 128) cycle
+            cand = word(1:i - 1) // word(i + clen(word(i:i)):)
+            call try(cand)
+        end do
+        ! a letter added
+        do i = 0, nc
+            if (i < nc) then
+                if (iand(iachar(word(i + 1:i + 1)), 192) == 128) cycle
+            end if
+            do j = 1, size(alpha)
+                cand = word(1:i) // trim(alpha(j)) // word(i + 1:)
+                call try(cand)
+            end do
+        end do
+    contains
+        subroutine try(c)
+            character(*), intent(in) :: c
+            integer :: q
+            if (n == size(out)) return
+            if (len(c) < 1 .or. c == word) return
+            do q = 1, n
+                if (out(q) == c) return
+            end do
+            if (.not. spell_ok(lang, c)) return
+            n = n + 1
+            out(n) = c
+        end subroutine try
+    end subroutine spell_suggest
 
     logical function check_cased(d, word) result(ok)
         !! The word as written, a capital at the start of a sentence, and a

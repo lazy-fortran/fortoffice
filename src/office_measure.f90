@@ -12,6 +12,7 @@ module office_measure
         procedure :: advance => ui_advance
         procedure :: metrics => ui_metrics
         procedure :: has_family => ui_has_family
+        procedure :: installed => ui_installed
     end type ui_measurer_t
 
     ! families asked before, and whether they are installed
@@ -58,5 +59,14 @@ contains
             present_(n_known) = yes
         end if
     end function ui_has_family
+
+    logical function ui_installed(self, family) result(yes)
+        !! The family itself is installed, not a substitute for it.
+        class(ui_measurer_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        character(len=:), allocatable :: path
+        call font_lookup(family, "", 0, path)
+        yes = len(path) > 0
+    end function ui_installed
 
 end module office_measure

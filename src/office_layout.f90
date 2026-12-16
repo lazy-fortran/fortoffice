@@ -7,39 +7,19 @@ module office_layout
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortooxml, only: docx_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
-        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, RUN_BOX, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
+        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
         BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font
+    use office_measurer, only: measurer_t
+    use office_math, only: mbox_t, math_box, math_family, MOP_TEXT, MOP_RULE
     implicit none
     private
 
+    public :: measurer_t
+
     integer, parameter, public :: ITEM_TEXT = 1, ITEM_RECT = 2, ITEM_IMAGE = 3
 
-    type, abstract, public :: measurer_t
-    contains
-        procedure(advance_i), deferred :: advance
-        procedure(metrics_i), deferred :: metrics
-        procedure :: has_family => any_family
-    end type measurer_t
-
-    abstract interface
-        real function advance_i(self, family, bold, italic, size, text)
-            import :: measurer_t
-            class(measurer_t), intent(inout) :: self
-            character(*), intent(in) :: family, text
-            logical, intent(in) :: bold, italic
-            real, intent(in) :: size
-        end function advance_i
-        subroutine metrics_i(self, family, bold, italic, size, ascent, descent, height)
-            import :: measurer_t
-            class(measurer_t), intent(inout) :: self
-            character(*), intent(in) :: family
-            logical, intent(in) :: bold, italic
-            real, intent(in) :: size
-            real, intent(out) :: ascent, descent, height
-        end subroutine metrics_i
-    end interface
 
     type, public :: item_t
         !! Text: baseline starts at (x, y), `w` its advance, `size` in points.
@@ -87,6 +67,7 @@ module office_layout
         real :: hang = 0.0
         ! no line break before this piece: it goes on a word of the run before
         logical :: glued = .false.
+        logical :: display = .false.        ! a display equation, a line of its own
         ! a line may break after this piece although no space follows (hyphen)
         logical :: opens = .false.
         integer :: spaces = 0
@@ -698,13 +679,6 @@ contains
 
     ! --- paragraphs ---------------------------------------------------------
 
-    logical function any_family(self, family)
-        !! Whether `family` or a metric-compatible substitute is installed;
-        !! measurers without fonts accept every family.
-        class(measurer_t), intent(inout) :: self
-        character(*), intent(in) :: family
-        any_family = .true.
-    end function any_family
 
     function text_family(d, m, rp) result(family)
         !! The family a run is drawn in: theme fonts resolved, Calibri when
@@ -789,6 +763,21 @@ contains
                             pieces(n)%space = pieces(n)%space + tw(r%rp%spacing) * pieces(n)%spaces
                         end if
                     end do
+                case (RUN_MATH)
+                    block
+                        type(mbox_t) :: mb
+                        call math_box(d%math, m, math_family(m), r%math, size, r%display, mb)
+                        call grow(pieces, n)
+                        n = n + 1
+                        pieces(n)%kind = RUN_MATH
+                        pieces(n)%run = j
+                        pieces(n)%text = ""
+                        pieces(n)%w = mb%w
+                        pieces(n)%size = size
+                        pieces(n)%ascent = mb%asc
+                        pieces(n)%height = mb%asc + mb%desc + (h - asc - desc)
+                        pieces(n)%display = r%display
+                    end block
                 case (RUN_IMAGE, RUN_BOX)
                     ! anchored pictures and shapes lie outside the lines
                     if (r%floating) cycle
@@ -1330,6 +1319,16 @@ contains
                     if (lw_tab > avail .and. last >= first) exit
                     lw = lw_tab
                     last = i
+                case (RUN_MATH)
+                    ! a display equation stands on a line of its own
+                    if (pieces(i)%display .and. last >= first) exit
+                    if (lw + pieces(i)%w > avail .and. last >= first) exit
+                    lw = lw + pieces(i)%w
+                    last = i
+                    if (pieces(i)%display) then
+                        hard_end = .true.
+                        exit
+                    end if
                 case default
                     ! East Asian line breaking lets closing punctuation hang
                     if (lw + pieces(i)%w - pieces(i)%hang > avail .and. last >= first) then
@@ -1411,6 +1410,38 @@ contains
         end if
     end function line_height
 
+    subroutine draw_math(d, m, L, page, x, base, p, k)
+        !! The glyphs and rules of an equation with its origin at (x, base).
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page, k
+        real, intent(in) :: x, base
+        type(piece_t), intent(in) :: p
+        type(mbox_t) :: mb
+        type(rprops_t) :: rp
+        character(len=:), allocatable :: fam
+        integer :: i, colour
+        fam = math_family(m)
+        call math_box(d%math, m, fam, d%runs(p%run)%math, p%size, d%runs(p%run)%display, mb)
+        rp = d%runs(p%run)%rp
+        rp%italic = 0
+        rp%underline = 0
+        colour = 0
+        if (rp%color /= UNSET .and. rp%color >= 0) colour = rp%color
+        do i = 1, mb%n
+            associate (op => mb%ops(i))
+                if (op%kind == MOP_TEXT) then
+                    rp%bold = merge(1, 0, op%bold)
+                    call add_text(L, page, x + op%x, base + op%y, op%w, op%size, fam, rp, op%text, k, &
+                        p%run, 0)
+                else
+                    call add_rect(L, page, x + op%x, base + op%y, op%w, op%h, colour)
+                end if
+            end associate
+        end do
+    end subroutine draw_math
+
     subroutine spaced_text(d, m, L, page, x, y, p, rp, k)
         !! A piece with letter spacing, one item per character.
         type(docx_t), intent(in) :: d
@@ -1453,14 +1484,14 @@ contains
         real, intent(in) :: x_start, avail, base, label_w
         logical, intent(in) :: final, first_line
         real :: used, free, extra, x
-        integer :: i, gaps
+        integer :: i, gaps, line_align
         used = x_start
         gaps = 0
         do i = first, last
             select case (pieces(i)%kind)
             case (RUN_TAB)
                 used = tab_stop(d, d%paras(k)%pp, used, segment(pieces, i, last))
-            case (RUN_TEXT, RUN_IMAGE)
+            case (RUN_TEXT, RUN_IMAGE, RUN_MATH)
                 used = used + pieces(i)%w
                 if (i < last) then
                     used = used + pieces(i)%space
@@ -1471,7 +1502,11 @@ contains
         free = max(0.0, avail - used)
         x = f%x0 + x_start
         extra = 0.0
-        select case (align)
+        line_align = align
+        do i = first, last
+            if (pieces(i)%display) line_align = ALIGN_CENTER
+        end do
+        select case (line_align)
         case (ALIGN_CENTER)
             x = x + 0.5 * free
         case (ALIGN_RIGHT)
@@ -1509,6 +1544,9 @@ contains
                     end if
                     x = x + p%w + p%space
                     if (p%spaces > 0 .and. i < last) x = x + extra
+                case (RUN_MATH)
+                    call draw_math(d, m, L, f%page, x, base, p, k)
+                    x = x + p%w
                 case (RUN_IMAGE)
                     if (d%runs(p%run)%kind == RUN_BOX) then
                         call draw_box(d, m, L, f, p%run, x, base - p%img_h)

@@ -6,14 +6,16 @@ module office_layout
     !! serves the desktop (fortfont), a browser host and tests. Every text item
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
-    use fortooxml, only: docx_t, section_t, rprops_t, UNSET, RUN_TEXT, RUN_TAB, RUN_BREAK, &
-        RUN_PAGE_BREAK, RUN_IMAGE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, &
-        LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, docx_font
+    use fortooxml, only: docx_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
+        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
+        ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, &
+        EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
+        BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font
     implicit none
     private
 
     integer, parameter, public :: ITEM_TEXT = 1, ITEM_RECT = 2, ITEM_IMAGE = 3
-    real, parameter :: TAB_STOP = 36.0, CELL_MARGIN = 5.4, BORDER = 0.5
+    real, parameter :: TAB_STOP = 36.0
 
     type, abstract, public :: measurer_t
     contains
@@ -62,6 +64,11 @@ module office_layout
         ! Image parts in order of first use; items refer to them by index.
         character(len=256), allocatable :: images(:)
         integer :: n_images = 0
+        ! Lines as laid out: first item, top and bottom in the flow's units;
+        ! a table row splits across pages between them.
+        integer, allocatable :: line_first(:)
+        real, allocatable :: line_top(:), line_bottom(:)
+        integer :: n_lines = 0
     end type layout_t
 
     type :: piece_t
@@ -79,6 +86,8 @@ module office_layout
         real :: x0 = 0.0, width = 0.0, y = 0.0, top = 0.0, bottom = 1.0e9
         integer :: page = 1
         logical :: paging = .true., at_top = .true.
+        ! the page began at an automatic break: space before is dropped there
+        logical :: soft_top = .false.
         real :: page_w = 595.3, page_h = 841.9
         character(len=64) :: last_style = ""
         real :: last_after = 0.0
@@ -96,9 +105,10 @@ contains
         type(flow_t) :: f
         integer :: s, first, last, p, n
         allocate (L%pages(1), L%items(1024), L%images(8))
+        allocate (L%line_first(256), L%line_top(256), L%line_bottom(256))
         first = 1
         do s = 1, size(d%sections)
-            if (s > 1) call new_page(L, f)
+            if (s > 1) call new_page(L, f, hard=.true.)
             call section_flow(d%sections(s), f)
             L%pages(f%page) = page_t(w=f%page_w, h=f%page_h)
             last = min(d%sections(s)%last_block, size(d%body))
@@ -215,6 +225,7 @@ contains
                         do while (pos <= len(s))
                             if (s(pos:pos) == ' ') exit
                             pos = pos + 1
+                            if (breaks_after(s, start, pos)) exit
                         end do
                         e = pos - 1
                         do while (pos <= len(s))
@@ -303,14 +314,19 @@ contains
             before = tw(pp%space_before)
             after = tw(pp%space_after)
             align = pp%align
-            if (pp%page_break_before == 1 .and. f%paging .and. .not. f%at_top) call new_page(L, f)
+            if (pp%page_break_before == 1 .and. f%paging .and. .not. f%at_top) &
+                call new_page(L, f, hard=.true.)
+            ! the gap between paragraphs is the larger of the space after and
+            ! the space before, none between paragraphs of one contextual style
             if (pp%contextual == 1 .and. f%last_contextual .and. &
                 trim(f%last_style) == trim(pp%style)) then
                 f%y = f%y - f%last_after
                 before = 0.0
+            else
+                before = max(0.0, before - f%last_after)
             end if
         end associate
-        if (.not. f%at_top) f%y = f%y + before
+        if (.not. (f%at_top .and. f%soft_top)) f%y = f%y + before
         call pieces_of(d, m, k, pieces, n)
         size = font_size(d%paras(k)%mark)
         family = text_family(d, d%paras(k)%mark)
@@ -372,11 +388,12 @@ contains
             call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h)
             h = line_height(d%paras(k)%pp, h)
             if (f%paging .and. f%y + h > f%bottom .and. .not. f%at_top) call new_page(L, f)
+            call add_line(L, f%y, f%y + h)
             call emit_line(d, L, f, k, pieces, first, last, x, avail, align, &
                 hard_end .or. last >= n, f%y + asc, first == 1, label_w)
             f%y = f%y + h
             f%at_top = .false.
-            if (break_page .and. f%paging) call new_page(L, f)
+            if (break_page .and. f%paging) call new_page(L, f, hard=.true.)
             first = ends + 1
             if (first > n) exit
         end do
@@ -494,23 +511,25 @@ contains
     ! --- tables -------------------------------------------------------------
 
     recursive subroutine layout_table(d, m, L, f, t)
+        !! Rows one below the other at the column widths of the grid, scaled
+        !! to the table's preferred width. A row taller than the rest of the
+        !! page splits between lines of its cells unless it may not split,
+        !! and header rows repeat at the top of every page the table reaches.
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
         integer, intent(in) :: t
         real, allocatable :: colx(:)
-        real :: total, row_h, x, w, scale
-        integer :: r, c, col, ncol, nc, span, cell_first(64), cell_last(64)
-        type(flow_t) :: cf
+        real :: total, target, x
+        integer :: r, c, ncol, nhead
         associate (tb => d%tables(t))
             ncol = size(tb%grid)
-            if (ncol == 0) then
-                ncol = 0
-                do c = 1, size(tb%rows)
-                    ncol = max(ncol, sum(tb%rows(c)%cells(:)%span))
+            do r = 1, size(tb%rows)
+                do c = 1, size(tb%rows(r)%cells)
+                    ncol = max(ncol, tb%rows(r)%cells(c)%col + tb%rows(r)%cells(c)%span - 1)
                 end do
-            end if
+            end do
             allocate (colx(ncol + 1))
             colx(1) = 0.0
             do c = 1, ncol
@@ -521,61 +540,26 @@ contains
                 end if
             end do
             total = colx(ncol + 1)
-            scale = 1.0
-            if (total > f%width .and. total > 0.0) scale = f%width / total
-            colx = colx * scale
+            target = total
+            if (tb%width_type == WIDTH_PCT) target = f%width * tb%width / 5000.0
+            if (tb%width_type == WIDTH_TWIPS) target = tb%width / 20.0
+            if (tb%width_type /= WIDTH_PCT .and. tb%width_type /= WIDTH_TWIPS .and. total > f%width) &
+                target = f%width
+            if (total > 0.0) colx = colx * (target / total)
             x = f%x0 + tb%indent / 20.0
+            ! before Word 2013 the first cell's text, not its edge, sits at the indent
+            if (d%compat < 15 .and. size(tb%rows) > 0) then
+                if (size(tb%rows(1)%cells) > 0) x = x - tb%rows(1)%cells(1)%tc%margin(EDGE_LEFT) / 20.0
+            end if
             if (tb%align == 1) x = f%x0 + 0.5 * (f%width - colx(ncol + 1))
             if (tb%align == 2) x = f%x0 + f%width - colx(ncol + 1)
+            nhead = 0
             do r = 1, size(tb%rows)
-                associate (row => tb%rows(r))
-                    ! cells laid out off the page at y = 0, measured, then moved
-                    row_h = row%height / 20.0
-                    nc = min(size(row%cells), 64)
-                    cell_first = 0
-                    cell_last = -1
-                    col = 1
-                    do c = 1, nc
-                        span = max(1, row%cells(c)%span)
-                        if (col > ncol) exit
-                        w = colx(min(ncol + 1, col + span)) - colx(col)
-                        cf = f
-                        cf%paging = .false.
-                        cf%x0 = x + colx(col) + CELL_MARGIN
-                        cf%width = max(1.0, w - 2.0 * CELL_MARGIN)
-                        cf%y = 0.0
-                        cf%at_top = .true.
-                        cf%last_style = ""
-                        cf%last_contextual = .false.
-                        cell_first(c) = L%n_items + 1
-                        if (row%cells(c)%vmerge /= VMERGE_CONTINUE) &
-                            call layout_blocks(d, m, L, cf, row%cells(c)%blocks)
-                        cell_last(c) = L%n_items
-                        row_h = max(row_h, cf%y)
-                        col = col + span
-                    end do
-                    if (row%exact) row_h = row%height / 20.0
-                    if (f%paging .and. f%y + row_h > f%bottom .and. .not. f%at_top) then
-                        call new_page(L, f)
-                    end if
-                    do c = 1, nc
-                        if (cell_first(c) > 0) call move_items(L, cell_first(c), 0.0, f%y, f%page, &
-                            last=cell_last(c))
-                    end do
-                    col = 1
-                    do c = 1, nc
-                        span = max(1, row%cells(c)%span)
-                        if (col > ncol) exit
-                        w = colx(min(ncol + 1, col + span)) - colx(col)
-                        if (row%cells(c)%fill >= 0) call add_rect(L, f%page, x + colx(col), &
-                            f%y, w, row_h, row%cells(c)%fill, behind=.true.)
-                        if (tb%borders) call cell_borders(L, f%page, x + colx(col), f%y, w, row_h, &
-                            row%cells(c)%vmerge /= VMERGE_CONTINUE)
-                        col = col + span
-                    end do
-                    f%y = f%y + row_h
-                    f%at_top = .false.
-                end associate
+                if (.not. tb%rows(r)%header) exit
+                nhead = r
+            end do
+            do r = 1, size(tb%rows)
+                call layout_row(d, m, L, f, tb, r, x, colx, nhead)
             end do
         end associate
         f%last_after = 0.0
@@ -583,22 +567,343 @@ contains
         f%last_contextual = .false.
     end subroutine layout_table
 
-    subroutine cell_borders(L, page, x, y, w, h, top)
+    recursive subroutine layout_row(d, m, L, f, tb, r, x, colx, nhead, repeat)
+        !! Row r at f%y, split over pages as needed; `repeat` draws a header
+        !! row again at the top of a new page.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        type(table_t), intent(in) :: tb
+        integer, intent(in) :: r, nhead
+        real, intent(in) :: x, colx(:)
+        logical, intent(in), optional :: repeat
+        integer, parameter :: MAXC = 64
+        integer :: nc, c, k, first(MAXC), last(MAXC), lines0(MAXC), lines1(MAXC), split(MAXC)
+        real :: content(MAXC), shift(MAXC), part_h, avail, row_h, min_h, top, cut
+        logical :: more, last_part, repeating
+        type(flow_t) :: cf
+        repeating = .false.
+        if (present(repeat)) repeating = repeat
+        associate (row => tb%rows(r))
+            nc = min(size(row%cells), MAXC)
+            ! the cells' blocks off the page at y = 0, with their lines
+            do c = 1, nc
+                associate (cell => row%cells(c))
+                    cf = f
+                    cf%paging = .false.
+                    cf%x0 = x + colx(cell%col) + cell%tc%margin(EDGE_LEFT) / 20.0
+                    cf%width = max(1.0, colx(min(size(colx), cell%col + cell%span)) - colx(cell%col) - &
+                        (cell%tc%margin(EDGE_LEFT) + cell%tc%margin(EDGE_RIGHT)) / 20.0)
+                    cf%y = 0.0
+                    cf%at_top = .true.
+                    cf%soft_top = .false.
+                    cf%last_after = 0.0
+                    cf%last_style = ""
+                    cf%last_contextual = .false.
+                    first(c) = L%n_items + 1
+                    lines0(c) = L%n_lines + 1
+                    if (cell%vmerge /= VMERGE_CONTINUE) call layout_blocks(d, m, L, cf, cell%blocks)
+                    last(c) = L%n_items
+                    lines1(c) = L%n_lines
+                    content(c) = cf%y
+                    shift(c) = 0.0
+                    split(c) = lines1(c) + 1
+                end associate
+            end do
+            min_h = row%height / 20.0
+            do
+                ! this part: the cells' lines from split(c) on that fit
+                row_h = min_h
+                do c = 1, nc
+                    row_h = max(row_h, content(c) - shift(c) + pad(row%cells(c)))
+                end do
+                if (row%exact) row_h = min_h
+                avail = f%bottom - f%y
+                more = .false.
+                if (f%paging .and. row_h > avail + 0.01 .and. .not. row%exact) then
+                    if (row%cant_split .or. .not. f%at_top .and. .not. fits_a_line()) then
+                        if (.not. f%at_top) then
+                            call next_page()
+                            cycle
+                        end if
+                    else
+                        ! cut each cell before its first line that does not fit
+                        part_h = 0.0
+                        do c = 1, nc
+                            cut = content(c)
+                            do k = lines0(c), lines1(c)
+                                if (L%line_top(k) < shift(c) - 0.01) cycle
+                                if (L%line_bottom(k) - shift(c) + pad(row%cells(c)) > avail + 0.01) then
+                                    cut = L%line_top(k)
+                                    exit
+                                end if
+                            end do
+                            split(c) = item_at(c, cut)
+                            part_h = max(part_h, cut - shift(c) + pad(row%cells(c)))
+                            if (cut < content(c) - 0.01) more = .true.
+                        end do
+                        if (more) row_h = max(part_h, min(min_h, avail))
+                    end if
+                end if
+                top = f%y
+                do c = 1, nc
+                    associate (cell => row%cells(c))
+                        k = merge(split(c) - 1, last(c), more)
+                        call place_cell(L, first(c), k, top, row_h, cell, content(c), shift(c), more, f%page)
+                        first(c) = k + 1
+                    end associate
+                end do
+                last_part = .not. more
+                call row_frame(L, f%page, tb, r, x, colx, top, row_h, repeating .or. &
+                    (.not. last_part) .or. r == size(tb%rows))
+                f%y = f%y + row_h
+                f%at_top = .false.
+                if (last_part) exit
+                do c = 1, nc
+                    shift(c) = cut_of(c)
+                end do
+                min_h = 0.0
+                call next_page()
+            end do
+        end associate
+    contains
+        real function pad(cell)
+            use fortooxml, only: cell_t
+            type(cell_t), intent(in) :: cell
+            pad = (cell%tc%margin(EDGE_TOP) + cell%tc%margin(EDGE_BOTTOM)) / 20.0
+        end function pad
+
+        logical function fits_a_line()
+            !! Some cell's first line fits on this page, so splitting here helps.
+            integer :: cc
+            fits_a_line = .false.
+            do cc = 1, nc
+                if (lines1(cc) < lines0(cc)) cycle
+                if (L%line_bottom(lines0(cc)) - shift(cc) + pad(tb%rows(r)%cells(cc)) <= &
+                    f%bottom - f%y) fits_a_line = .true.
+            end do
+        end function fits_a_line
+
+        integer function item_at(cc, y) result(i)
+            !! The first item of cell cc at or below y (the line cut there).
+            integer, intent(in) :: cc
+            real, intent(in) :: y
+            integer :: kk
+            i = last(cc) + 1
+            do kk = lines0(cc), lines1(cc)
+                if (L%line_top(kk) >= y - 0.01) then
+                    i = L%line_first(kk)
+                    return
+                end if
+            end do
+        end function item_at
+
+        real function cut_of(cc)
+            !! Where the next part of cell cc starts: the top of its first line left.
+            integer, intent(in) :: cc
+            integer :: kk
+            cut_of = content(cc)
+            do kk = lines0(cc), lines1(cc)
+                if (L%line_first(kk) >= first(cc) .and. L%line_top(kk) >= shift(cc) - 0.01) then
+                    cut_of = L%line_top(kk)
+                    return
+                end if
+            end do
+        end function cut_of
+
+        subroutine next_page()
+            integer :: h
+            call new_page(L, f)
+            if (repeating) return
+            do h = 1, nhead
+                if (h == r) exit
+                call layout_row(d, m, L, f, tb, h, x, colx, nhead, repeat=.true.)
+            end do
+        end subroutine next_page
+    end subroutine layout_row
+
+    subroutine place_cell(L, i0, i1, top, row_h, cell, content, shift, cut, page)
+        !! Items i0..i1 of a cell moved from its own coordinates to the row at
+        !! `top`, aligned vertically in a row part that is not cut.
+        use fortooxml, only: cell_t
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: i0, i1, page
+        real, intent(in) :: top, row_h, content, shift
+        type(cell_t), intent(in) :: cell
+        logical, intent(in) :: cut
+        real :: free, dy
+        dy = top + cell%tc%margin(EDGE_TOP) / 20.0 - shift
+        if (.not. cut) then
+            free = row_h - (content - shift) - (cell%tc%margin(EDGE_TOP) + &
+                cell%tc%margin(EDGE_BOTTOM)) / 20.0
+            if (cell%tc%valign == CELL_CENTER) dy = dy + 0.5 * max(0.0, free)
+            if (cell%tc%valign == CELL_BOTTOM) dy = dy + max(0.0, free)
+        end if
+        if (i1 >= i0) call move_items(L, i0, 0.0, dy, page, last=i1)
+    end subroutine place_cell
+
+    subroutine row_frame(L, page, tb, r, x, colx, top, h, bottom)
+        !! Fills and borders of one part of row r. Each edge between two cells
+        !! is drawn once, with the heavier of their borders as Word does; the
+        !! bottom edge only for the table's last row or a row cut by the page.
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page, r
+        type(table_t), intent(in) :: tb
+        real, intent(in) :: x, colx(:), top, h
+        logical, intent(in) :: bottom
+        type(border_t) :: b
+        integer :: c, j, nb
+        real :: x0, x1
+        associate (row => tb%rows(r))
+            do c = 1, size(row%cells)
+                associate (cell => row%cells(c))
+                    x0 = x + colx(cell%col)
+                    x1 = x + colx(min(size(colx), cell%col + cell%span))
+                    if (cell%fill >= 0) call add_rect(L, page, x0, top, x1 - x0, h, cell%fill, behind=.true.)
+                    b = cell%tc%edge(EDGE_TOP)
+                    if (r > 1 .and. cell%vmerge /= VMERGE_CONTINUE) then
+                        j = cell_at(tb%rows(r - 1), cell%col)
+                        if (j > 0) b = heavier(tb%rows(r - 1)%cells(j)%tc%edge(EDGE_BOTTOM), b)
+                    end if
+                    if (cell%vmerge /= VMERGE_CONTINUE) call hline(L, page, x0, x1, top, b)
+                    b = cell%tc%edge(EDGE_LEFT)
+                    if (c > 1) b = heavier(row%cells(c - 1)%tc%edge(EDGE_RIGHT), b)
+                    call vline(L, page, x0, top, top + h, b)
+                    if (c == size(row%cells)) call vline(L, page, x1, top, top + h, cell%tc%edge(EDGE_RIGHT))
+                    if (bottom) then
+                        b = cell%tc%edge(EDGE_BOTTOM)
+                        if (r < size(tb%rows)) then
+                            nb = cell_at(tb%rows(r + 1), cell%col)
+                            if (nb > 0) b = heavier(b, tb%rows(r + 1)%cells(nb)%tc%edge(EDGE_TOP))
+                        end if
+                        call hline(L, page, x0, x1, top + h, b)
+                    end if
+                end associate
+            end do
+        end associate
+    end subroutine row_frame
+
+    integer function cell_at(row, col) result(k)
+        !! The cell of `row` that covers grid column `col` (0 for none).
+        type(row_t), intent(in) :: row
+        integer, intent(in) :: col
+        do k = 1, size(row%cells)
+            if (col >= row%cells(k)%col .and. col < row%cells(k)%col + row%cells(k)%span) return
+        end do
+        k = 0
+    end function cell_at
+
+    type(border_t) function heavier(a, b) result(w)
+        type(border_t), intent(in) :: a, b
+        w = b
+        if (border_weight(a) > border_weight(b)) w = a
+    end function heavier
+
+    subroutine hline(L, page, x0, x1, y, b)
+        !! A horizontal border centred on y.
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: page
-        real, intent(in) :: x, y, w, h
-        logical, intent(in) :: top
-        if (top) call add_rect(L, page, x, y, w, BORDER, 0)
-        call add_rect(L, page, x, y + h - BORDER, w, BORDER, 0)
-        call add_rect(L, page, x, y, BORDER, h, 0)
-        call add_rect(L, page, x + w - BORDER, y, BORDER, h, 0)
-    end subroutine cell_borders
+        real, intent(in) :: x0, x1, y
+        type(border_t), intent(in) :: b
+        real :: t, xs
+        integer :: colour
+        if (border_weight(b) == 0) return
+        t = b%size / 8.0
+        colour = max(0, b%color)
+        select case (b%style)
+        case (BORDER_DOUBLE)
+            call add_rect(L, page, x0, y - 1.5 * t, x1 - x0, t, colour)
+            call add_rect(L, page, x0, y + 0.5 * t, x1 - x0, t, colour)
+        case (BORDER_DOTTED, BORDER_DASHED)
+            xs = x0
+            do while (xs < x1)
+                call add_rect(L, page, xs, y - 0.5 * t, min(dash(b), x1 - xs), t, colour)
+                xs = xs + 2.0 * dash(b)
+            end do
+        case default
+            call add_rect(L, page, x0 - 0.5 * t, y - 0.5 * t, x1 - x0 + t, t, colour)
+        end select
+    end subroutine hline
+
+    subroutine vline(L, page, x, y0, y1, b)
+        !! A vertical border centred on x.
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page
+        real, intent(in) :: x, y0, y1
+        type(border_t), intent(in) :: b
+        real :: t, ys
+        integer :: colour
+        if (border_weight(b) == 0) return
+        t = b%size / 8.0
+        colour = max(0, b%color)
+        select case (b%style)
+        case (BORDER_DOUBLE)
+            call add_rect(L, page, x - 1.5 * t, y0, t, y1 - y0, colour)
+            call add_rect(L, page, x + 0.5 * t, y0, t, y1 - y0, colour)
+        case (BORDER_DOTTED, BORDER_DASHED)
+            ys = y0
+            do while (ys < y1)
+                call add_rect(L, page, x - 0.5 * t, ys, t, min(dash(b), y1 - ys), colour)
+                ys = ys + 2.0 * dash(b)
+            end do
+        case default
+            call add_rect(L, page, x - 0.5 * t, y0, t, y1 - y0, colour)
+        end select
+    end subroutine vline
+
+    pure real function dash(b)
+        type(border_t), intent(in) :: b
+        dash = merge(1.0, 3.0, b%style == BORDER_DOTTED) * max(0.5, b%size / 8.0)
+    end function dash
+
+    subroutine add_line(L, top, bottom)
+        type(layout_t), intent(inout) :: L
+        real, intent(in) :: top, bottom
+        integer, allocatable :: fi(:)
+        real, allocatable :: tp(:), bt(:)
+        integer :: n
+        n = L%n_lines
+        if (n == size(L%line_first)) then
+            allocate (fi(2 * n), tp(2 * n), bt(2 * n))
+            fi(1:n) = L%line_first(1:n)
+            tp(1:n) = L%line_top(1:n)
+            bt(1:n) = L%line_bottom(1:n)
+            call move_alloc(fi, L%line_first)
+            call move_alloc(tp, L%line_top)
+            call move_alloc(bt, L%line_bottom)
+        end if
+        L%n_lines = n + 1
+        L%line_first(n + 1) = L%n_items + 1
+        L%line_top(n + 1) = top
+        L%line_bottom(n + 1) = bottom
+    end subroutine add_line
+
+    pure logical function breaks_after(s, start, pos)
+        !! A line may break before byte `pos`: after a hyphen that follows a
+        !! letter and precedes no digit, or after an en or em dash.
+        character(*), intent(in) :: s
+        integer, intent(in) :: start, pos
+        breaks_after = .false.
+        if (pos > len(s)) return
+        if (s(pos:pos) == ' ') return
+        if (pos - 1 > start .and. s(pos - 1:pos - 1) == '-') then
+            breaks_after = .not. (s(pos:pos) >= '0' .and. s(pos:pos) <= '9') .and. &
+                s(pos - 2:pos - 2) /= ' '
+        else if (pos - 3 > start) then
+            breaks_after = s(pos - 3:pos - 1) == achar(226) // achar(128) // achar(147) .or. &
+                s(pos - 3:pos - 1) == achar(226) // achar(128) // achar(148)
+        end if
+    end function breaks_after
 
     ! --- items and pages ----------------------------------------------------
 
-    subroutine new_page(L, f)
+    subroutine new_page(L, f, hard)
+        !! A page after the current one; `hard` for page and section breaks,
+        !! which keep the space before the next paragraph.
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
+        logical, intent(in), optional :: hard
         type(page_t), allocatable :: more(:)
         if (.not. f%paging) return
         allocate (more(size(L%pages) + 1))
@@ -608,6 +913,9 @@ contains
         f%page = size(L%pages)
         f%y = f%top
         f%at_top = .true.
+        f%soft_top = .true.
+        if (present(hard)) f%soft_top = .not. hard
+        f%last_after = 0.0
     end subroutine new_page
 
     subroutine move_items(L, first, dx, dy, page, last)

@@ -49,7 +49,8 @@ program test_office
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, str_to_bytes, write_file
     use fortzip, only: zip_writer_t, zip_add, zip_finish
-    use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT
+    use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, CHANGE_INSERT, &
+        CHANGE_DELETE, CHANGE_NONE
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret
     use ooxml_sample, only: docx_sample
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
@@ -555,6 +556,19 @@ contains
             "a heading style on the selected paragraph")
         call k%run("edit.undo", st)
         call k%run("edit.undo", st)
+        call k%run("review.track", st)
+        call docx_kind_caret(k, 1, 0)
+        call docx_kind_edit(k, "type", "N")
+        call check(docx_para_text(k%doc, 1) == "NQcd" .and. k%doc%runs(k%doc%paras(1)%first_run)%change == &
+            CHANGE_INSERT .and. len_trim(k%doc%runs(k%doc%paras(1)%first_run)%author) > 0, &
+            "typing while tracking is an insertion by the author")
+        call docx_kind_edit(k, "forward", "")
+        call check(any(k%doc%runs(1:k%doc%n_runs)%change == CHANGE_DELETE), &
+            "Delete while tracking marks the text deleted")
+        call k%run("review.reject_all", st)
+        call check(docx_para_text(k%doc, 1) == "Qcd" .and. all(k%doc%runs(1:k%doc%n_runs)%change == CHANGE_NONE), &
+            "rejecting all changes restores the text")
+        call k%run("review.track", st)
         call k%save(dir // "/edited.docx", st)
         call docx_open_file(dir // "/edited.docx", e, st)
         call check(st%ok() .and. docx_para_text(e, 1) == "Qcd" .and. docx_para_text(e, 2) == "Z", &

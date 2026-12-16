@@ -1,12 +1,13 @@
 module fixed_measure_m
     !! Every character 0.5 em wide, ascent 0.8 em, line 1.2 em: layouts that
-    !! can be checked by hand.
+    !! can be checked by hand. "Times Roman" counts as not installed.
     use office_layout, only: measurer_t
     implicit none
     type, extends(measurer_t) :: fixed_t
     contains
         procedure :: advance => fixed_advance
         procedure :: metrics => fixed_metrics
+        procedure :: has_family => fixed_has
     end type fixed_t
 contains
     real function fixed_advance(self, family, bold, italic, size, text) result(w)
@@ -16,6 +17,11 @@ contains
         real, intent(in) :: size
         w = 0.5 * size * len(text)
     end function fixed_advance
+    logical function fixed_has(self, family)
+        class(fixed_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        fixed_has = family /= "Times Roman"
+    end function fixed_has
     subroutine fixed_metrics(self, family, bold, italic, size, ascent, descent, height)
         class(fixed_t), intent(inout) :: self
         character(*), intent(in) :: family
@@ -59,6 +65,7 @@ program test_office
     call check_spacing()
     call check_pagination()
     call check_columns_and_anchors()
+    call check_word_defaults()
     call check_table_pages()
     call check_cli()
     call check_pages_against_libreoffice()
@@ -81,20 +88,26 @@ contains
         print '(a)', "FAIL: " // what
     end subroutine check
 
-    function docx(body, font, styles, sect) result(bytes)
-        !! A minimal package around body XML, with default font `font` at 10 pt,
-        !! further `styles`, and the final `sect` instead of a Letter page.
+    function docx(body, font, styles, sect, fonts, size) result(bytes)
+        !! A minimal package around body XML, with default font `font` at 10 pt
+        !! (`size` half points, "" for none), further `styles`, the final `sect`
+        !! instead of a Letter page and `fonts` in a font table.
         character(*), intent(in) :: body, font
-        character(*), intent(in), optional :: styles, sect
+        character(*), intent(in), optional :: styles, sect, fonts, size
         integer(int8), allocatable :: bytes(:)
         type(zip_writer_t) :: z
-        character(len=:), allocatable :: more, last
+        character(len=:), allocatable :: more, last, sz
         character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
         more = ""
         if (present(styles)) more = styles
         last = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" ' // &
             'w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>'
         if (present(sect)) last = sect
+        sz = '<w:sz w:val="20"/>'
+        if (present(size)) then
+            sz = ""
+            if (len(size) > 0) sz = '<w:sz w:val="' // size // '"/>'
+        end if
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
@@ -109,10 +122,13 @@ contains
         call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?><Relationships ' // &
             'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" ' // &
             'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" ' // &
-            'Target="styles.xml"/></Relationships>'))
+            'Target="styles.xml"/><Relationship Id="r2" Type="http://schemas.openxmlformats.org/' // &
+            'officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>'))
+        if (present(fonts)) call zip_add(z, "word/fontTable.xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<w:fonts ' // W // '>' // fonts // '</w:fonts>'))
         call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // W // '>' // &
             '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="' // font // '" w:hAnsi="' // font // &
-            '"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
+            '"/>' // sz // '</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
             'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' // &
             more // '</w:styles>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
@@ -263,6 +279,33 @@ contains
         call check(head_page == 2 .and. body_page == 2, "a heading kept with next moves to the next page")
     end subroutine check_pagination
 
+    subroutine check_word_defaults()
+        !! 10 pt text without w:sz; a break that ends a paragraph adds a line;
+        !! a top border of 1 pt with 4 pt space lowers the text by 5 pt; a font
+        !! that is not installed draws as the font table's alternative.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        integer :: i
+        real :: y2, y3
+        character(len=:), allocatable :: fam
+        call layout(docx('<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>a</w:t><w:br/></w:r></w:p>' // &
+            '<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>' // &
+            '<w:p><w:pPr><w:spacing w:after="0"/><w:pBdr><w:top w:val="single" w:sz="8" ' // &
+            'w:space="4"/></w:pBdr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Times Roman"/></w:rPr>' // &
+            '<w:t>c</w:t></w:r></w:p>', "Mono", size="", fonts='<w:font w:name="Times Roman">' // &
+            '<w:altName w:val="Times New Roman"/></w:font>'), d, lay)
+        y2 = first_y(lay, 2)
+        y3 = first_y(lay, 3)
+        call check(abs(first_y(lay, 1) - (72.0 + 8.0)) < 1.0e-3, "10 pt text without a font size")
+        call check(abs(y2 - first_y(lay, 1) - 24.0) < 1.0e-3, "a trailing break adds a line")
+        call check(abs(y3 - y2 - 12.0 - 5.0) < 1.0e-3, "a top border with its space lowers the text")
+        fam = ""
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "c") fam = trim(lay%items(i)%family)
+        end do
+        call check(fam == "Times New Roman", "a missing font draws as its alternative")
+    end subroutine check_word_defaults
+
     subroutine check_columns_and_anchors()
         !! A title, then a continuous section of two columns of 9 pt gap:
         !! 60 lines fill the first column below the title and go on in the
@@ -319,7 +362,8 @@ contains
         call write_file(dir // "/report.docx", docx(para("ab cd") // para(""), "Mono"), st)
         call docx_command("layout", dir // "/report.docx", "", .false., fm, out, st)
         call check(st%ok() .and. index(out, "1" // achar(9) // "1" // achar(9) // "80.00" // achar(9) // &
-            "1" // achar(9) // "1" // achar(9) // "4" // achar(10)) == 1, "layout report of a paragraph")
+            "1" // achar(9) // "1" // achar(9) // "4" // achar(10)) == 1 .and. &
+            index(out, "pages" // achar(9) // "1" // achar(10)) > 0, "layout report of a paragraph")
     end subroutine check_columns_and_anchors
 
     subroutine check_table_pages()

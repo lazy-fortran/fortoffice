@@ -57,6 +57,7 @@ program test_office
     call check_lines()
     call check_lists_tables_breaks()
     call check_spacing()
+    call check_pagination()
     call check_table_pages()
     call check_cli()
     call check_pages_against_libreoffice()
@@ -206,6 +207,58 @@ contains
         end do
         call check(split, "a line breaks after a hyphen")
     end subroutine check_spacing
+
+    subroutine check_pagination()
+        !! Lines of 12 pt on a page of 648 pt: 54 lines per page.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: fill, long
+        integer :: i, k, on1, on2, head_page, body_page
+        logical :: hung
+        ! a closing parenthesis hangs past the margin under East Asian rules:
+        ! 85 + 1 + 7 characters of 5 pt fill 465 pt; with the parenthesis 470 > 468
+        call layout(docx('<w:p><w:r><w:rPr><w:rFonts w:eastAsiaTheme="minorEastAsia"/>' // &
+            '<w:lang w:eastAsia="zh-CN"/></w:rPr><w:t>' // repeat("w", 85) // " abcdefg) next" // &
+            '</w:t></w:r></w:p>', "Mono"), d, lay)
+        hung = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%text == "abcdefg)") hung = abs(lay%items(i)%y - first_y(lay, 1)) < 1.0e-3
+        end do
+        call check(hung, "a closing parenthesis hangs under East Asian line breaking")
+        call layout(docx(para(repeat("w", 85) // " abcdefg)" // " next"), "Mono"), d, lay)
+        hung = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%text == "abcdefg)") hung = abs(lay%items(i)%y - first_y(lay, 1)) < 1.0e-3
+        end do
+        call check(.not. hung, "without East Asian rules the parenthesis wraps")
+        ! 53 one-line paragraphs, then one of three lines: two lines stay
+        ! together on the next page instead of leaving one there alone
+        fill = ""
+        do k = 1, 52
+            fill = fill // para("x")
+        end do
+        long = repeat("w", 90) // " " // repeat("w", 90) // " end"
+        call layout(docx(fill // para(long), "Mono"), d, lay)
+        on1 = 0
+        on2 = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%para == 53 .and. lay%items(i)%kind == ITEM_TEXT) then
+                if (lay%items(i)%page == 1) on1 = on1 + 1
+                if (lay%items(i)%page == 2) on2 = on2 + 1
+            end if
+        end do
+        call check(on1 == 0 .and. on2 == 3, "widow control keeps a three-line paragraph together")
+        ! a heading kept with the next paragraph moves to its page
+        call layout(docx(fill // para("x") // para("Head", '<w:keepNext/>') // para(long), "Mono"), &
+            d, lay)
+        head_page = 0
+        body_page = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%text == "Head") head_page = lay%items(i)%page
+            if (lay%items(i)%text == "end") body_page = lay%items(i)%page
+        end do
+        call check(head_page == 2 .and. body_page == 2, "a heading kept with next moves to the next page")
+    end subroutine check_pagination
 
     subroutine check_table_pages()
         !! A table as pandoc writes it: its style draws only the line under the

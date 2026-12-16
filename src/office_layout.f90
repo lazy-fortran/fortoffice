@@ -76,10 +76,21 @@ module office_layout
         integer :: kind = RUN_TEXT, run = 0, offset = 0
         character(len=:), allocatable :: text
         real :: w = 0.0, space = 0.0
+        ! width of closing punctuation that may stand past the right margin
+        real :: hang = 0.0
         integer :: spaces = 0
         real :: size = 0.0, shift = 0.0, ascent = 0.0, height = 0.0, img_h = 0.0
         logical :: label = .false.
     end type piece_t
+
+    type :: lines_t
+        !! Lines of one paragraph: pieces, start, ascent and height, and
+        !! whether a line or page break ends them.
+        integer :: n = 0
+        integer, allocatable :: first(:), last(:)
+        real, allocatable :: x(:), asc(:), h(:)
+        logical, allocatable :: hard(:), page(:)
+    end type lines_t
 
     type :: flow_t
         !! Where a list of blocks is being laid out.
@@ -174,12 +185,76 @@ contains
         do k = 1, size(blocks)
             select case (d%blocks(blocks(k))%kind)
             case (BLOCK_PARA)
+                ! keep with next: the paragraph moves to the next page unless it
+                ! fits there together with the start of the paragraph after it
+                if (d%paras(d%blocks(blocks(k))%index)%pp%keep_next == 1 .and. f%paging .and. &
+                    .not. f%at_top) then
+                    if (f%y + kept_height(d, m, f, blocks, k) > f%bottom + 0.01) call new_page(L, f)
+                end if
                 call layout_paragraph(d, m, L, f, d%blocks(blocks(k))%index)
             case (BLOCK_TABLE)
                 call layout_table(d, m, L, f, d%blocks(blocks(k))%index)
             end select
         end do
     end subroutine layout_blocks
+
+    real function kept_height(d, m, f, blocks, k) result(total)
+        !! Height from paragraph blocks(k) through the paragraphs kept with
+        !! it to the first lines of the one that ends the chain: two lines,
+        !! or all of a paragraph of up to three lines, under widow control.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(flow_t), intent(in) :: f
+        integer, intent(in) :: blocks(:), k
+        type(lines_t) :: ln
+        integer :: j, p, upto
+        real :: prev_after
+        total = 0.0
+        prev_after = 0.0
+        do j = k, size(blocks)
+            if (d%blocks(blocks(j))%kind /= BLOCK_PARA) exit
+            p = d%blocks(blocks(j))%index
+            call para_lines(d, m, f, p, ln)
+            if (j > k) total = total + max(0.0, tw(d%paras(p)%pp%space_before) - prev_after)
+            upto = ln%n
+            if (j > k .and. d%paras(p)%pp%keep_next /= 1) then
+                upto = 1
+                if (d%paras(p)%pp%widow_control /= 0) upto = merge(ln%n, min(ln%n, 2), ln%n <= 3)
+            end if
+            total = total + sum(ln%h(1:upto))
+            if (j > k .and. d%paras(p)%pp%keep_next /= 1) exit
+            prev_after = tw(d%paras(p)%pp%space_after)
+            total = total + prev_after
+        end do
+    end function kept_height
+
+    subroutine para_lines(d, m, f, k, ln)
+        !! The lines paragraph k would take in flow f.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(flow_t), intent(in) :: f
+        integer, intent(in) :: k
+        type(lines_t), intent(out) :: ln
+        type(piece_t), allocatable :: pieces(:)
+        integer :: n
+        real :: left, right, firstln, text_x, label_w, asc, desc, h
+        left = tw(d%paras(k)%pp%ind_left)
+        right = tw(d%paras(k)%pp%ind_right)
+        firstln = tw(d%paras(k)%pp%ind_first)
+        call pieces_of(d, m, k, pieces, n)
+        call m%metrics(text_family(d, d%paras(k)%mark), d%paras(k)%mark%bold == 1, &
+            d%paras(k)%mark%italic == 1, font_size(d%paras(k)%mark), asc, desc, h)
+        text_x = left + firstln
+        if (len(d%paras(k)%label) > 0) then
+            associate (lr => d%paras(k)%label_rp)
+                label_w = m%advance(text_family(d, lr), lr%bold == 1, lr%italic == 1, &
+                    font_size(lr), d%paras(k)%label)
+            end associate
+            if (left + firstln + label_w >= left - 0.01) text_x = next_tab(left + firstln + label_w)
+            if (left + firstln + label_w < left - 0.01) text_x = left
+        end if
+        call break_lines(d, m, f, k, pieces, n, text_x, left, right, asc, h, ln)
+    end subroutine para_lines
 
     ! --- paragraphs ---------------------------------------------------------
 
@@ -205,7 +280,7 @@ contains
         integer, intent(in) :: k
         type(piece_t), allocatable, intent(out) :: pieces(:)
         integer, intent(out) :: n
-        integer :: j, pos, start, e
+        integer :: j, pos, start, e, tail
         real :: size, asc, desc, h
         character(len=:), allocatable :: family, s
         allocate (pieces(64))
@@ -244,6 +319,10 @@ contains
                             pieces(n)%size, s(start:e))
                         pieces(n)%space = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(e + 1:pos - 1))
+                        tail = closing_tail(s(start:e))
+                        if (r%rp%cjk_lang == 1 .and. r%rp%cjk_font == 1 .and. tail > 0) &
+                            pieces(n)%hang = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
+                            pieces(n)%size, s(e - tail + 1:e))
                     end do
                 case (RUN_IMAGE)
                     call grow(pieces, n)
@@ -302,10 +381,10 @@ contains
         type(flow_t), intent(inout) :: f
         integer, intent(in) :: k
         type(piece_t), allocatable :: pieces(:)
-        integer :: n, i, first, last, align, ends
-        real :: left, right, firstln, before, after, avail, x, lw, label_w, text_x
-        real :: asc, desc, h, mark_asc, mark_h, size
-        logical :: break_page, hard_end
+        integer :: n, align
+        real :: left, right, firstln, before, after, label_w, text_x
+        real :: desc, mark_asc, mark_h, size
+        type(lines_t) :: ln
         character(len=:), allocatable :: family
         associate (pp => d%paras(k)%pp)
             left = tw(pp%ind_left)
@@ -347,15 +426,94 @@ contains
                 text_x = next_tab(left + firstln + label_w)
             end if
         end if
+        call break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln)
+        call place_lines()
+        f%y = f%y + after
+        f%last_after = after
+        f%last_style = d%paras(k)%pp%style
+        f%last_contextual = d%paras(k)%pp%contextual == 1
+    contains
+        subroutine place_lines()
+            !! The lines on pages: a paragraph kept together moves whole to the
+            !! next page; with widow and orphan control (Word's default) no
+            !! page holds only the first or only the last line.
+            integer :: j, c, rest
+            logical :: widow
+            widow = d%paras(k)%pp%widow_control /= 0
+            j = 1
+            do while (j <= ln%n)
+                if (f%paging .and. .not. ln%page(j)) then
+                    c = fitting(j)
+                    rest = ln%n - j + 1
+                    if (c < rest .and. .not. f%at_top) then
+                        if (d%paras(k)%pp%keep_lines == 1 .and. j == 1) then
+                            c = 0
+                        else if (widow .and. rest >= 2) then
+                            if (rest - c == 1) c = c - 1
+                            if (j == 1 .and. c < 2) c = 0
+                        end if
+                        if (c <= 0) then
+                            call new_page(L, f)
+                            cycle
+                        end if
+                    end if
+                    c = max(1, min(c, rest))
+                else
+                    c = 1
+                end if
+                call put(j, j + c - 1)
+                j = j + c
+                if (j <= ln%n .and. f%paging .and. .not. ln%page(j - 1)) call new_page(L, f)
+            end do
+        end subroutine place_lines
+
+        integer function fitting(j) result(c)
+            !! Lines from j on that fit on the page, up to a hard page break.
+            integer, intent(in) :: j
+            real :: y
+            y = f%y
+            c = 0
+            do while (j + c <= ln%n)
+                if (y + ln%h(j + c) > f%bottom + 0.01) exit
+                y = y + ln%h(j + c)
+                c = c + 1
+                if (ln%page(j + c - 1)) exit
+            end do
+        end function fitting
+
+        subroutine put(j0, j1)
+            integer, intent(in) :: j0, j1
+            integer :: j
+            do j = j0, j1
+                call add_line(L, f%y, f%y + ln%h(j))
+                call emit_line(d, L, f, k, pieces, ln%first(j), ln%last(j), ln%x(j), &
+                    f%width - right, align, ln%hard(j) .or. ln%last(j) >= n, f%y + ln%asc(j), &
+                    ln%first(j) == 1, label_w)
+                f%y = f%y + ln%h(j)
+                f%at_top = .false.
+                if (ln%page(j) .and. f%paging) call new_page(L, f, hard=.true.)
+            end do
+        end subroutine put
+    end subroutine layout_paragraph
+
+    subroutine break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln)
+        !! The lines of paragraph k, filled greedily word by word.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(flow_t), intent(in) :: f
+        integer, intent(in) :: k, n
+        type(piece_t), intent(in) :: pieces(:)
+        real, intent(in) :: text_x, left, right, mark_asc, mark_h
+        type(lines_t), intent(out) :: ln
+        integer :: i, first, last
+        real :: avail, x, lw, asc, h
+        logical :: hard_end, break_page
+        allocate (ln%first(max(1, n)), ln%last(max(1, n)), ln%x(max(1, n)), ln%asc(max(1, n)), &
+            ln%h(max(1, n)), ln%hard(max(1, n)), ln%page(max(1, n)))
+        avail = f%width - right
         first = 1
         do
-            ! one line: from piece `first` to `last`
-            if (first == 1) then
-                x = text_x
-            else
-                x = left
-            end if
-            avail = f%width - right
+            x = merge(text_x, left, first == 1)
             last = first - 1
             lw = x
             hard_end = .false.
@@ -377,31 +535,27 @@ contains
                     lw = next_tab(lw)
                     last = i
                 case default
-                    if (lw + pieces(i)%w > avail .and. last >= first) exit
+                    ! East Asian line breaking lets closing punctuation hang
+                    if (lw + pieces(i)%w - pieces(i)%hang > avail .and. last >= first) exit
                     lw = lw + pieces(i)%w + pieces(i)%space
                     last = i
                 end select
                 i = i + 1
             end do
             if (last < first .and. first <= n) last = first
-            ends = last
             call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h)
-            h = line_height(d%paras(k)%pp, h)
-            if (f%paging .and. f%y + h > f%bottom .and. .not. f%at_top) call new_page(L, f)
-            call add_line(L, f%y, f%y + h)
-            call emit_line(d, L, f, k, pieces, first, last, x, avail, align, &
-                hard_end .or. last >= n, f%y + asc, first == 1, label_w)
-            f%y = f%y + h
-            f%at_top = .false.
-            if (break_page .and. f%paging) call new_page(L, f, hard=.true.)
-            first = ends + 1
+            ln%n = ln%n + 1
+            ln%first(ln%n) = first
+            ln%last(ln%n) = last
+            ln%x(ln%n) = x
+            ln%asc(ln%n) = asc
+            ln%h(ln%n) = line_height(d%paras(k)%pp, h)
+            ln%hard(ln%n) = hard_end
+            ln%page(ln%n) = break_page
+            first = last + 1
             if (first > n) exit
         end do
-        f%y = f%y + after
-        f%last_after = after
-        f%last_style = d%paras(k)%pp%style
-        f%last_contextual = d%paras(k)%pp%contextual == 1
-    end subroutine layout_paragraph
+    end subroutine break_lines
 
     subroutine line_metrics(pieces, first, last, mark_asc, mark_h, asc, h)
         type(piece_t), intent(in) :: pieces(:)
@@ -878,6 +1032,30 @@ contains
         L%line_top(n + 1) = top
         L%line_bottom(n + 1) = bottom
     end subroutine add_line
+
+    pure integer function closing_tail(word) result(k)
+        !! Bytes of the closing punctuation mark that ends `word`, 0 for none:
+        !! the marks Word lets hang at a line end under East Asian rules.
+        character(*), intent(in) :: word
+        character(*), parameter :: ASCII = ").,:;!?]}%"
+        character(*), parameter :: WIDE(14) = [character(3) :: &
+            achar(226) // achar(128) // achar(153), achar(226) // achar(128) // achar(157), &
+            achar(226) // achar(128) // achar(166), achar(227) // achar(128) // achar(129), &
+            achar(227) // achar(128) // achar(130), achar(239) // achar(188) // achar(140), &
+            achar(239) // achar(188) // achar(142), achar(239) // achar(188) // achar(154), &
+            achar(239) // achar(188) // achar(155), achar(239) // achar(188) // achar(159), &
+            achar(239) // achar(188) // achar(129), achar(239) // achar(188) // achar(137), &
+            achar(227) // achar(128) // achar(141), achar(227) // achar(128) // achar(143)]
+        integer :: n
+        k = 0
+        n = len(word)
+        if (n < 2) return
+        if (index(ASCII, word(n:n)) > 0) then
+            k = 1
+        else if (n >= 4) then
+            if (any(WIDE == word(n - 2:n))) k = 3
+        end if
+    end function closing_tail
 
     pure logical function breaks_after(s, start, pos)
         !! A line may break before byte `pos`: after a hyphen that follows a

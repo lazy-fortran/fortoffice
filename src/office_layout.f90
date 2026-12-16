@@ -596,23 +596,14 @@ contains
         type(lines_t), intent(out) :: ln
         type(piece_t), allocatable :: pieces(:)
         integer :: n
-        real :: left, right, firstln, text_x, label_w, asc, desc, h
+        real :: left, right, firstln, text_x, label_w, label_x, asc, desc, h
         left = tw(d%paras(k)%pp%ind_left)
         right = tw(d%paras(k)%pp%ind_right)
         firstln = tw(d%paras(k)%pp%ind_first)
         call pieces_of(d, m, k, pieces, n)
         call m%metrics(text_family(d, m, d%paras(k)%mark), d%paras(k)%mark%bold == 1, &
             d%paras(k)%mark%italic == 1, font_size(d%paras(k)%mark), asc, desc, h)
-        text_x = left + firstln
-        if (len(d%paras(k)%label) > 0) then
-            associate (lr => d%paras(k)%label_rp)
-                label_w = m%advance(text_family(d, m, lr), lr%bold == 1, lr%italic == 1, &
-                    font_size(lr), d%paras(k)%label)
-            end associate
-            if (left + firstln + label_w >= left - 0.01) &
-                text_x = tab_stop(d, d%paras(k)%pp, left + firstln + label_w, 0.0)
-            if (left + firstln + label_w < left - 0.01) text_x = left
-        end if
+        call label_place(d, m, k, label_w, label_x, text_x)
         call break_lines(d, m, f, k, pieces, n, text_x, left, right, asc, h, ln)
     end subroutine para_lines
 
@@ -756,6 +747,57 @@ contains
         call move_alloc(bigger, pieces)
     end subroutine grow
 
+    real function label_left(d, k, label_w) result(x)
+        !! The label's left edge for its alignment at the number position.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: k
+        real, intent(in) :: label_w
+        x = tw(d%paras(k)%pp%ind_left) + tw(d%paras(k)%pp%ind_first)
+        if (trim(d%paras(k)%label_jc) == "right") x = x - label_w
+        if (trim(d%paras(k)%label_jc) == "center") x = x - 0.5 * label_w
+    end function label_left
+
+    subroutine label_place(d, m, k, label_w, label_x, text_x)
+        !! A list label's width and left edge, aligned at the number position
+        !! (the first line's indent), and where the text after it starts: at
+        !! the next tab stop (the left indent of a hanging indent), after a
+        !! space, or right after the label, by the level's suffix.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        integer, intent(in) :: k
+        real, intent(out) :: label_w, label_x, text_x
+        real :: at, end_x
+        at = tw(d%paras(k)%pp%ind_left) + tw(d%paras(k)%pp%ind_first)
+        label_w = 0.0
+        label_x = at
+        text_x = at
+        if (len(d%paras(k)%label) == 0) return
+        associate (lr => d%paras(k)%label_rp)
+            label_w = m%advance(text_family(d, m, lr), lr%bold == 1, lr%italic == 1, font_size(lr), &
+                d%paras(k)%label)
+            select case (trim(d%paras(k)%label_jc))
+            case ("right")
+                label_x = at - label_w
+            case ("center")
+                label_x = at - 0.5 * label_w
+            end select
+            end_x = label_x + label_w
+            select case (trim(d%paras(k)%label_suffix))
+            case ("space")
+                text_x = end_x + m%advance(text_family(d, m, lr), lr%bold == 1, lr%italic == 1, &
+                    font_size(lr), " ")
+            case ("nothing")
+                text_x = end_x
+            case default
+                if (end_x < tw(d%paras(k)%pp%ind_left) - 0.01) then
+                    text_x = tw(d%paras(k)%pp%ind_left)
+                else
+                    text_x = tab_stop(d, d%paras(k)%pp, end_x, 0.0)
+                end if
+            end select
+        end associate
+    end subroutine label_place
+
     recursive subroutine layout_paragraph(d, m, L, f, k)
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
@@ -764,7 +806,7 @@ contains
         integer, intent(in) :: k
         type(piece_t), allocatable :: pieces(:)
         integer :: n, align
-        real :: left, right, firstln, before, after, label_w, text_x
+        real :: left, right, firstln, before, after, label_w, text_x, label_x
         real :: desc, mark_asc, mark_h, size
         type(lines_t) :: ln
         character(len=:), allocatable :: family
@@ -800,19 +842,7 @@ contains
             mark_asc, desc, mark_h)
         ! the list label hangs at the first line's indent, the text starts at
         ! the left indent if the label fits before it, else at the next tab stop
-        label_w = 0.0
-        text_x = left + firstln
-        if (len(d%paras(k)%label) > 0) then
-            associate (lr => d%paras(k)%label_rp)
-                label_w = m%advance(text_family(d, m, lr), lr%bold == 1, lr%italic == 1, &
-                    font_size(lr), d%paras(k)%label)
-            end associate
-            if (left + firstln + label_w < left - 0.01) then
-                text_x = left
-            else
-                text_x = tab_stop(d, d%paras(k)%pp, left + firstln + label_w, 0.0)
-            end if
-        end if
+        call label_place(d, m, k, label_w, label_x, text_x)
         call break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln)
         call place_lines()
         call border_bottom(d%paras(k)%pp%border, f, L, box_top, box_page, joined, &
@@ -1268,8 +1298,7 @@ contains
         end select
         if (first_line .and. len(d%paras(k)%label) > 0) then
             associate (lr => d%paras(k)%label_rp)
-                call add_text(L, f%page, f%x0 + tw(d%paras(k)%pp%ind_left) + &
-                    tw(d%paras(k)%pp%ind_first), base, label_w, font_size(lr), &
+                call add_text(L, f%page, f%x0 + label_left(d, k, label_w), base, label_w, font_size(lr), &
                     text_family(d, m, lr), lr, d%paras(k)%label, k, 0, 0)
             end associate
         end if

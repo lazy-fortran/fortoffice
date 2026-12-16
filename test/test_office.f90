@@ -69,6 +69,7 @@ program test_office
     call check_word_pages()
     call check_footnotes()
     call check_selection()
+    call check_markup()
     call check_table_pages()
     call check_cli()
     call check_pages_against_libreoffice()
@@ -468,6 +469,36 @@ contains
             '><w:body>' // main // sect // '</w:body></w:document>'))
         call zip_finish(z, bytes)
     end function header_doc
+
+    subroutine check_markup()
+        !! Final view: the deletion is gone. Markup view: it is struck through,
+        !! the insertion underlined, both in their authors' colours.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: fm
+        type(status_t) :: st
+        integer :: i
+        logical :: gone_seen, struck, underlined
+        call docx_open(docx('<w:p><w:r><w:t xml:space="preserve">keep </w:t></w:r><w:ins w:author="A">' // &
+            '<w:r><w:t xml:space="preserve">added </w:t></w:r></w:ins><w:del w:author="B"><w:r>' // &
+            '<w:delText>gone</w:delText></w:r></w:del></w:p>', "Mono"), d, st)
+        call layout_document(d, fm, lay)
+        gone_seen = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "gone") gone_seen = .true.
+        end do
+        call check(.not. gone_seen, "the final view leaves deletions out")
+        call layout_document(d, fm, lay, show_markup=.true.)
+        struck = .false.
+        underlined = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT) cycle
+            if (lay%items(i)%text == "gone") struck = lay%items(i)%strike .and. lay%items(i)%color /= 0
+            if (lay%items(i)%text == "added") underlined = lay%items(i)%underline .and. lay%items(i)%color /= 0
+        end do
+        call check(struck, "markup shows a deletion struck through in colour")
+        call check(underlined, "markup shows an insertion underlined in colour")
+    end subroutine check_markup
 
     subroutine check_selection()
         !! 10 pt characters of 5 pt: a point on a line selects the nearest

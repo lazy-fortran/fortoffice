@@ -135,6 +135,10 @@ module office_layout
     ! What page fields show while a page's header and footer are laid out.
     integer, save :: field_page = 1, field_pages = 1, field_section_pages = 1
     character(len=16), save :: field_format = "decimal"
+    ! vertical merges by grid column: the merged text's height, the top and
+    ! page of its first row
+    real, save :: merge_need(64) = 0.0, merge_top(64) = 0.0
+    integer, save :: merge_page(64) = 0
     real, parameter :: NOTE_SEPARATOR = 12.0     ! the footnote separator's paragraph
 
     public :: layout_document, text_family
@@ -524,6 +528,8 @@ contains
         do k = 1, size(blocks)
             select case (d%blocks(blocks(k))%kind)
             case (BLOCK_PARA)
+                ! a paragraph with a hidden mark and nothing shown takes no room
+                if (hidden_paragraph(d, d%blocks(blocks(k))%index)) cycle
                 ! keep with next: the paragraph moves to the next page unless it
                 ! fits there together with the start of the paragraph after it
                 if (d%paras(d%blocks(blocks(k))%index)%pp%keep_next == 1 .and. f%paging .and. &
@@ -536,6 +542,14 @@ contains
             end select
         end do
     end subroutine layout_blocks
+
+    logical function hidden_paragraph(d, k)
+        !! An empty paragraph whose mark is hidden (w:vanish).
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: k
+        hidden_paragraph = d%paras(k)%mark%vanish == 1 .and. d%paras(k)%n_runs == 0 .and. &
+            len(d%paras(k)%label) == 0
+    end function hidden_paragraph
 
     real function kept_height(d, m, f, blocks, k) result(total)
         !! Height from paragraph blocks(k) through the paragraphs kept with
@@ -1080,9 +1094,10 @@ contains
                     y = fy + real(r%v_off) / 12700.0
                 end select
                 if (r%kind == RUN_BOX) then
-                    call draw_box(d, m, L, f, j, x, y)
+                    call draw_box(d, m, L, f, j, x + real(r%dx) / 12700.0, y + real(r%dy) / 12700.0)
                 else
-                    call add_image(L, f%page, x, y, w, h, r%image, k, j)
+                    call add_image(L, f%page, x + real(r%dx) / 12700.0, y + real(r%dy) / 12700.0, w, h, &
+                        r%image, k, j)
                     L%items(L%n_items)%crop = real(r%crop) / 100000.0
                     if (r%behind) call to_front_of_page(L, L%n_items)
                     call picture_outline(L, f%page, r, x, y, w, h)
@@ -1398,7 +1413,17 @@ contains
                 ! this part: the cells' lines from split(c) on that fit
                 row_h = min_h
                 do c = 1, nc
+                    ! a cell merged with the rows below spreads its text over them
+                    if (spans_down(tb, r, row%cells(c)%col)) cycle
                     row_h = max(row_h, content(c) - shift(c) + pad(row%cells(c)))
+                end do
+                ! the last row of a vertical merge grows to hold the merged text
+                do c = 1, nc
+                    if (row%cells(c)%vmerge /= VMERGE_CONTINUE) cycle
+                    if (spans_down(tb, r, row%cells(c)%col)) cycle
+                    if (row%cells(c)%col > size(merge_need)) cycle
+                    if (merge_page(row%cells(c)%col) == f%page) row_h = max(row_h, &
+                        merge_need(row%cells(c)%col) - (f%y - merge_top(row%cells(c)%col)))
                 end do
                 if (row%exact) row_h = min_h
                 avail = f%bottom - f%y
@@ -1429,6 +1454,13 @@ contains
                     end if
                 end if
                 top = f%y
+                do c = 1, nc
+                    if (row%cells(c)%vmerge == VMERGE_CONTINUE .or. row%cells(c)%col > size(merge_need)) cycle
+                    if (.not. spans_down(tb, r, row%cells(c)%col)) cycle
+                    merge_need(row%cells(c)%col) = content(c) - shift(c) + pad(row%cells(c))
+                    merge_top(row%cells(c)%col) = top
+                    merge_page(row%cells(c)%col) = f%page
+                end do
                 do c = 1, nc
                     associate (cell => row%cells(c))
                         k = merge(split(c) - 1, last(c), more)
@@ -1565,6 +1597,17 @@ contains
             end do
         end associate
     end subroutine row_frame
+
+    logical function spans_down(tb, r, col)
+        !! The cell of row r at grid column col goes on in the row below.
+        type(table_t), intent(in) :: tb
+        integer, intent(in) :: r, col
+        integer :: j
+        spans_down = .false.
+        if (r >= size(tb%rows)) return
+        j = cell_at(tb%rows(r + 1), col)
+        if (j > 0) spans_down = tb%rows(r + 1)%cells(j)%vmerge == VMERGE_CONTINUE
+    end function spans_down
 
     integer function cell_at(row, col) result(k)
         !! The cell of `row` that covers grid column `col` (0 for none).

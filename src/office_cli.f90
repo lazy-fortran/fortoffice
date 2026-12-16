@@ -85,7 +85,7 @@ contains
         end do
         k = 0
         do p = 1, n
-            if (d%paras(p)%part /= 1) cycle
+            if (d%paras(p)%part /= 1 .or. d%paras(p)%in_box) cycle
             k = k + 1
             write (y, '(f0.2)') first_y(p)
             call b%add(itoa(k) // achar(9) // itoa(first_page(p)) // achar(9) // trim(y) // &

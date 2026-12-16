@@ -478,6 +478,7 @@ contains
         type(fixed_t) :: fm
         integer :: k, i, col2
         real :: top1, top2, xpic, ytext
+        logical :: fill_ok
         body = para("Title") // '<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr></w:p>'
         do k = 1, 60
             body = body // para("c" // repeat("x", mod(k, 3)))
@@ -517,6 +518,31 @@ contains
         end do
         call check(abs(xpic - (612.0 - 100.0)) < 1.0e-3, "an anchored picture aligned right on the page")
         call check(abs(ytext - (72.0 + 50.0 + 8.0)) < 1.0e-3, "text below a picture wrapped top and bottom")
+        ! a text box 100 by 50 pt at the margin plus 10 pt, green, insets 0 and 7.2/3.6 pt
+        call layout(docx('<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/' // &
+            'drawingml/2006/wordprocessingDrawing"><wp:positionH relativeFrom="margin"><wp:posOffset>' // &
+            '127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>' // &
+            '1270000</wp:posOffset></wp:positionV><wp:extent cx="1270000" cy="635000"/><wp:wrapNone/>' // &
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
+            '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' // &
+            '<wps:spPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></wps:spPr><wps:txbx>' // &
+            '<w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx>' // &
+            '<wps:bodyPr lIns="0"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>' // &
+            '<w:r><w:t>main</w:t></w:r></w:p>', "Mono"), d, lay)
+        xpic = -1.0
+        ytext = -1.0
+        fill_ok = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%color == int(z'00FF00')) &
+                fill_ok = abs(lay%items(i)%x - 82.0) < 1.0e-3 .and. abs(lay%items(i)%y - 100.0) < 1.0e-3
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "boxed") then
+                xpic = lay%items(i)%x
+                ytext = lay%items(i)%y
+            end if
+        end do
+        call check(fill_ok, "a text box's fill at its anchored place")
+        call check(abs(xpic - 82.0) < 1.0e-3 .and. abs(ytext - (100.0 + 3.6 + 8.0)) < 1.0e-3, &
+            "a text box's text inside its insets")
         ! the layout report: index, page, baseline, lines, last page, letters and digits
         call write_file(dir // "/report.docx", docx(para("ab cd") // para(""), "Mono"), st)
         call docx_command("layout", dir // "/report.docx", "", .false., fm, out, st)

@@ -23,7 +23,9 @@ fortfont F1 follow the first readable version.
       native file dialog, later with menu bar, toolbar and status bar from
       the kind's commands and the application shell. Delivered: the window
       with a toolbar of the kind's commands and the page view.
-- [x] `fortoffice docx info|read|outline|find FILE [--json]`.
+- [x] `fortoffice docx info|read|outline|find FILE [--json]`, and
+      `fortoffice docx render FILE DIR [DPI]` with the pages as PNG files,
+      drawn offscreen as the window draws them.
 - [x] C interface for open, read and outline, and `fortoffice mcp` with
       `docx_info`, `docx_read`, `docx_outline` and `docx_find`.
 
@@ -36,7 +38,50 @@ documents in Carlito and Liberation fonts, the browser build breaks the same
 lines as the desktop, and a C program and an MCP client read the same text as
 the command line.
 
-## O1: WYSIWYM pages for LaTeX, Typst and Markdown
+## O1: Word editor with PDF export
+
+Joins PDF export, Word editing and the rest of O0, since they share the
+layout, the fonts and the command registry. Depends on fortstd D3 and D4,
+fortfont F1, fortpdf D1 and the page part of D3, fortooxml X3 and FortUI U1,
+U2 and U4.
+
+- [ ] fortoffice drops fx: JSON, command line and MCP from fortstd D3, the
+      C interface on fortstd D4's handle tables.
+- [ ] Office font substitution and macOS discovery move from FortUI's
+      measuring into fortfont F1.
+- [ ] `fortoffice docx pdf FILE -o OUT.pdf` and an export command in the
+      window: the pages of the layout written by fortpdf, fonts embedded as
+      subsets with `ToUnicode`, images passed through.
+- [ ] Cursor, selection and typing in the page view: edits of paragraphs,
+      runs and table cells through fortooxml X3, one undo history in FortUI
+      U2's command registry, shared later with fortedit.
+- [ ] Proposals as Word tracked changes.
+- [ ] Icons, menu bar, toolbars and the application shell (FortUI U1, U2,
+      U4).
+- [ ] Footnote and comment texts and floating images laid out, EMF and WMF
+      drawn or shown as marked boxes.
+
+References are LibreOffice and OnlyOffice in headless mode, run on the same
+documents with the same fonts installed. Where both agree, fortoffice matches
+them. Where they disagree, both results are recorded, and a PDF exported by
+Word decides where one exists. Confidential documents used for checks stay
+outside every repository, and no detail of them appears in issues, pull
+requests or logs.
+
+Acceptance:
+
+1. Page counts and line breaks equal LibreOffice's and OnlyOffice's for the
+   generated documents in Carlito, Liberation and Aptos.
+2. The exported PDF passes `qpdf --check`, its pages and line breaks equal
+   fortoffice's own layout, and its text can be selected and searched.
+3. Editing one paragraph changes only that paragraph's XML, and LibreOffice
+   shows undecided proposals as tracked changes.
+4. The O0 checks on Linux and macOS, the C interface and the MCP server still
+   pass.
+
+Browser line breaks stay with FortUI U3 in browsers.
+
+## O2: WYSIWYM pages for LaTeX, Typst and Markdown
 
 Depends on O0's page view, forthost H1, fortedit M0 (buffer and code view) and
 tx or the Typst compiler emitting pages of FortUI runs with source anchors.
@@ -53,16 +98,16 @@ does, while the source file stays canonical. FortShell shows the same kind.
 Acceptance: typing a word in the page changes the source at the right span,
 and the page shows it in the next frame for a paragraph of ordinary length.
 
-## O2: slide kind
+## O3: slide kind
 
-Depends on O1 and fortink.
+Depends on O2 and fortink.
 
 - [ ] Slides by label, ink per slide label, and live regions (regions a deck
       declares and FortShell fills with interactive content).
 
 Acceptance: ink stays on its slide after the deck is reordered and rebuilt.
 
-## O3: sheet kind
+## O4: sheet kind
 
 Depends on fortsheet S3.
 
@@ -72,18 +117,6 @@ Acceptance: a proposal that changes three cells applies only the accepted
 cells, and the saved workbook differs only in those cells and the cached
 values of their dependents.
 
-## O4: Word editing
-
-Depends on O0, fortooxml X3 and one undo history shared with fortedit and
-FortUI's `fortui_commands`.
-
-- [ ] Paragraph and run editing in the page view.
-- [ ] Proposals as Word tracked changes.
-
-Acceptance: a docx file edited in one paragraph differs from the original only
-in that paragraph's XML, and LibreOffice shows undecided proposals as
-tracked changes.
-
 ## O5: PowerPoint decks
 
-Depends on O2 and fortooxml X5.
+Depends on O3 and fortooxml X5.

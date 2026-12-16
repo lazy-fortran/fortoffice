@@ -2,6 +2,7 @@ program fortoffice
     !! fortoffice [FILE.docx]                      the document in a window
     !! fortoffice docx read|outline|info FILE [--json]
     !! fortoffice docx find FILE TEXT [--json]
+    !! fortoffice docx render FILE DIR [DPI]         pages as DIR/page-K.png
     !! fortoffice mcp                              MCP server over stdio
     use fortstd, only: status_t
     use fortui, only: ui_run, ui_shutdown
@@ -10,6 +11,7 @@ program fortoffice
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
     use office_mcp, only: office_mcp_serve
+    use office_render, only: render_pages
     implicit none
     character(len=:), allocatable :: args(:), out, verb, path, extra
     type(ui_measurer_t) :: m
@@ -45,6 +47,7 @@ program fortoffice
             path = trim(args(3))
             extra = ""
             if (used >= 4) extra = trim(args(4))
+            if (verb == "render") call render(path, extra, used)
             call docx_command(verb, path, extra, json, m, out, st)
             if (.not. st%ok()) then
                 write (0, '(a)') "fortoffice: " // st%message
@@ -63,12 +66,33 @@ program fortoffice
 
 contains
 
+    subroutine render(path, dir, used)
+        character(*), intent(in) :: path, dir
+        integer, intent(in) :: used
+        real :: dpi
+        integer :: pages, ios
+        if (len(dir) == 0) call usage(2)
+        dpi = 96.0
+        if (used >= 5) then
+            read (args(5), *, iostat=ios) dpi
+            if (ios /= 0 .or. dpi <= 0.0) call usage(2)
+        end if
+        call render_pages(path, dir, dpi, pages, st)
+        if (.not. st%ok()) then
+            write (0, '(a)') "fortoffice: " // st%message
+            error stop 1
+        end if
+        print '(i0, a)', pages, " pages"
+        stop
+    end subroutine render
+
     subroutine usage(code)
         integer, intent(in) :: code
         write (merge(6, 0, code == 0), '(a)') &
             "usage: fortoffice [FILE.docx]" // achar(10) // &
             "       fortoffice docx read|outline|info FILE [--json]" // achar(10) // &
             "       fortoffice docx find FILE TEXT [--json]" // achar(10) // &
+            "       fortoffice docx render FILE DIR [DPI]" // achar(10) // &
             "       fortoffice mcp"
         if (code /= 0) error stop 2
         stop

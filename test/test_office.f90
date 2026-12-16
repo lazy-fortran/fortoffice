@@ -56,6 +56,8 @@ program test_office
     dir = scratch_dir()
     call check_lines()
     call check_lists_tables_breaks()
+    call check_spacing()
+    call check_table_pages()
     call check_cli()
     call check_pages_against_libreoffice()
     call check_window()
@@ -77,12 +79,17 @@ contains
         print '(a)', "FAIL: " // what
     end subroutine check
 
-    function docx(body, font) result(bytes)
-        !! A minimal package around body XML, with default font `font` at 10 pt.
+    function docx(body, font, styles) result(bytes)
+        !! A minimal package around body XML, with default font `font` at 10 pt
+        !! and further `styles`.
         character(*), intent(in) :: body, font
+        character(*), intent(in), optional :: styles
         integer(int8), allocatable :: bytes(:)
         type(zip_writer_t) :: z
+        character(len=:), allocatable :: more
         character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        more = ""
+        if (present(styles)) more = styles
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
@@ -101,7 +108,8 @@ contains
         call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // W // '>' // &
             '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="' // font // '" w:hAnsi="' // font // &
             '"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
-            'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>'))
+            'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' // &
+            more // '</w:styles>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
             '><w:body>' // body // '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" ' // &
             'w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'))
@@ -176,6 +184,75 @@ contains
         end do
     end function first_y
 
+    subroutine check_spacing()
+        !! 10 pt text of 5 pt characters, lines of 12 pt with ascent 8 pt.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        integer :: i
+        real :: y1, y2
+        logical :: split
+        call layout(docx(para("First", '<w:spacing w:before="360" w:after="180"/>') // &
+            para("Second", '<w:spacing w:before="360"/>') // &
+            para(repeat("w", 88) // " ab-cd"), "Mono"), d, lay)
+        y1 = first_y(lay, 1)
+        y2 = first_y(lay, 2)
+        call check(abs(y1 - (72.0 + 18.0 + 8.0)) < 1.0e-3, &
+            "the first paragraph keeps its space before at the top of the first page")
+        call check(abs(y2 - y1 - (12.0 + 18.0)) < 1.0e-3, &
+            "between paragraphs the larger of space after and space before")
+        split = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "ab-") split = .true.
+        end do
+        call check(split, "a line breaks after a hyphen")
+    end subroutine check_spacing
+
+    subroutine check_table_pages()
+        !! A table as pandoc writes it: its style draws only the line under the
+        !! header row; one row of 80 lines splits over two pages, and the
+        !! header row repeats on the second.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: long
+        integer :: i, k, head_pages(2), long_pages(2), lines
+        real :: head_bottom, rule
+        rule = 0.0
+        long = ""
+        do k = 1, 80
+            long = long // para("line")
+        end do
+        call layout(docx('<w:tbl><w:tblPr><w:tblStyle w:val="Table"/><w:tblW w:type="pct" ' // &
+            'w:w="5000"/><w:tblLook w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/>' // &
+            '<w:gridCol w:w="2000"/></w:tblGrid>' // &
+            '<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc>' // para("Head") // '</w:tc><w:tc>' // &
+            para("Col") // '</w:tc></w:tr><w:tr><w:tc>' // long // '</w:tc><w:tc>' // para("x") // &
+            '</w:tc></w:tr></w:tbl>', "Mono", '<w:style w:type="table" w:styleId="Table">' // &
+            '<w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders><w:bottom w:val="single" ' // &
+            'w:sz="8"/></w:tcBorders></w:tcPr></w:tblStylePr></w:style>'), d, lay)
+        call check(size(lay%pages) == 2, "the long row continues on a second page")
+        head_pages = 0
+        long_pages = 0
+        lines = 0
+        head_bottom = 72.0 + 12.0
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                if (it%kind == ITEM_TEXT .and. it%text == "Head") head_pages(it%page) = 1
+                if (it%kind == ITEM_TEXT .and. it%text == "line") then
+                    long_pages(it%page) = 1
+                    lines = lines + 1
+                end if
+                if (it%kind == ITEM_RECT .and. it%page == 1) then
+                    call check(abs(it%h - 1.0) < 1.0e-3 .and. abs(it%y + 0.5 * it%h - head_bottom) < &
+                        1.0e-3, "the only lines on page 1 are 1 pt lines under the header row")
+                    rule = rule + it%w - it%h
+                end if
+            end associate
+        end do
+        call check(abs(rule - 468.0) < 1.0e-3, "the header's line spans the text width")
+        call check(all(head_pages == 1), "the header row repeats on the second page")
+        call check(all(long_pages == 1) .and. lines == 80, "the long row splits between lines")
+    end subroutine check_table_pages
+
     subroutine check_lists_tables_breaks()
         type(docx_t) :: d
         type(layout_t) :: lay
@@ -199,8 +276,10 @@ contains
         if (label > 0) call check(abs(lay%items(label)%x - (1417.0 + 720.0 - 360.0) / 20.0) < 1.0e-3, &
             "the label hangs at left indent minus hanging")
         call check(cell2 > 0, "the second cell's text is laid out")
-        if (cell2 > 0) call check(abs(lay%items(cell2)%x - (1417.0 + 3000.0) / 20.0 - 5.4) < 1.0e-3, &
-            "a cell's text starts at its grid column plus the cell margin")
+        ! without a compatibility mode of Word 2013 the table's edge sits one
+        ! cell margin left of the text margin, so cell text aligns with body text
+        if (cell2 > 0) call check(abs(lay%items(cell2)%x - (1417.0 + 3000.0) / 20.0) < 1.0e-3, &
+            "a cell's text starts at its grid column, the table outdented by the cell margin")
         call check(after > 0, "text after the page break is laid out")
         if (after > 0) call check(lay%items(after)%page == 2, "text after a page break is on page 2")
         call check(count(lay%items(1:lay%n_items)%kind == ITEM_RECT) >= 8, "table borders are drawn")

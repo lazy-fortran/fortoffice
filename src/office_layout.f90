@@ -64,6 +64,8 @@ module office_layout
         integer :: kind = RUN_TEXT, run = 0, offset = 0
         ! the paragraph the run belongs to: a later one where paragraphs join
         integer :: para = 0
+        ! width of the hyphen that ends a word broken at the line's end
+        real :: hyphen_w = 0.0
         character(len=:), allocatable :: text
         real :: w = 0.0, space = 0.0
         ! width of closing punctuation that may stand past the right margin
@@ -1398,17 +1400,18 @@ contains
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(flow_t), intent(in) :: f
-        integer, intent(in) :: k, n
-        type(piece_t), intent(in) :: pieces(:)
+        integer, intent(in) :: k
+        integer, intent(inout) :: n
+        type(piece_t), allocatable, intent(inout) :: pieces(:)
         real, intent(in) :: text_x, left, right, mark_asc, mark_h
         type(lines_t), intent(out) :: ln
         logical, intent(in), optional :: wrap
         integer :: i, j, first, last
         real :: avail, x, lw, asc, h, lw_tab, text_h, y_line, skip, full
-        logical :: hard_end, break_page, break_column, wrapping
+        logical :: hard_end, break_page, break_column, wrapping, hyphenate
         real, parameter :: MIN_SIDE = 36.0
-        allocate (ln%first(n + 2), ln%last(n + 2), ln%x(n + 2), ln%asc(n + 2), ln%h(n + 2), &
-            ln%hard(n + 2), ln%page(n + 2), ln%col(n + 2), ln%right(n + 2), ln%dy(n + 2))
+        call alloc_lines(ln, 2 * n + 4)
+        hyphenate = d%auto_hyphens .and. d%paras(k)%pp%no_hyphens /= 1
         full = f%width - right
         wrapping = .false.
         if (present(wrap)) wrapping = wrap .and. f%paging .and. any(wrap_page(1:n_wraps) == f%page)
@@ -1461,6 +1464,14 @@ contains
                 case default
                     ! East Asian line breaking lets closing punctuation hang
                     if (lw + pieces(i)%w - pieces(i)%hang > avail .and. last >= first) then
+                        ! a word that leaves more than the hyphenation zone free
+                        ! breaks with a hyphen where its language allows
+                        if (hyphenate .and. avail - lw > d%hyphen_zone / 20.0) then
+                            if (split_word(i, avail - lw)) then
+                                last = i
+                                exit
+                            end if
+                        end if
                         ! not inside a word: back to the piece that starts it
                         j = i
                         do while (j > first .and. pieces(j)%glued)
@@ -1476,6 +1487,7 @@ contains
             end do
             if (last < first .and. first <= n) last = first
             call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h)
+            if (ln%n + 2 > size(ln%first)) call alloc_lines(ln, 2 * size(ln%first))
             ln%n = ln%n + 1
             ln%first(ln%n) = first
             ln%last(ln%n) = last
@@ -1512,6 +1524,71 @@ contains
             end if
         end do
     contains
+        logical function split_word(ip, room) result(done)
+            !! Piece ip, a word of its own, cut at its last hyphenation point
+            !! whose part and hyphen fit in `room`: the part stays as piece ip
+            !! with the hyphen's width, the rest becomes the piece after it.
+            use office_hyphen, only: hyphen_points
+            integer, intent(in) :: ip
+            real, intent(in) :: room
+            integer, allocatable :: pts(:)
+            integer :: np, q, b, lead, trail
+            real :: wp, wh
+            character(len=:), allocatable :: family, word
+            type(piece_t), allocatable :: grown(:)
+            done = .false.
+            if (pieces(ip)%kind /= RUN_TEXT .or. pieces(ip)%glued .or. pieces(ip)%run < 1) return
+            if (ip < n) then
+                if (pieces(ip + 1)%glued) return
+            end if
+            word = pieces(ip)%text
+            associate (rp => d%runs(pieces(ip)%run)%rp)
+                if (rp%caps == 1 .or. rp%small_caps == 1) return
+                if (d%no_caps_hyphens .and. word == upper(word)) return
+                ! the letters between leading and trailing punctuation
+                lead = 0
+                do while (lead < len(word))
+                    if (is_letter(word(lead + 1:lead + 1))) exit
+                    lead = lead + 1
+                end do
+                trail = len(word)
+                do while (trail > lead)
+                    if (is_letter(word(trail:trail))) exit
+                    trail = trail - 1
+                end do
+                if (trail - lead < 4) return
+                call hyphen_points(trim(rp%lang), word(lead + 1:trail), pts, np)
+                if (np == 0) return
+                pts(1:np) = pts(1:np) + lead
+                family = text_family(d, m, rp)
+                wh = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, "-")
+                do q = np, 1, -1
+                    b = pts(q)
+                    wp = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, word(1:b))
+                    if (wp + wh > room + 0.01) cycle
+                    if (n == size(pieces)) then
+                        allocate (grown(2 * size(pieces)))
+                        grown(1:n) = pieces(1:n)
+                        call move_alloc(grown, pieces)
+                    end if
+                    pieces(ip + 2:n + 1) = pieces(ip + 1:n)
+                    pieces(ip + 1) = pieces(ip)
+                    pieces(ip + 1)%text = word(b + 1:)
+                    pieces(ip + 1)%offset = pieces(ip)%offset + b
+                    pieces(ip + 1)%w = pieces(ip)%w - wp
+                    pieces(ip)%text = word(1:b)
+                    pieces(ip)%w = wp + wh
+                    pieces(ip)%hyphen_w = wh
+                    pieces(ip)%spaces = 0
+                    pieces(ip)%space = 0.0
+                    pieces(ip)%opens = .false.
+                    n = n + 1
+                    done = .true.
+                    return
+                end do
+            end associate
+        end function split_word
+
         subroutine around_pictures(xl, xr, dy)
             !! The line's left start and right edge in the widest stretch
             !! between the pictures it meets, on the sides they let text take,
@@ -1591,6 +1668,50 @@ contains
         end subroutine around_pictures
     end subroutine break_lines
 
+    subroutine alloc_lines(ln, cap)
+        !! Room for `cap` lines, keeping those there are.
+        type(lines_t), intent(inout) :: ln
+        integer, intent(in) :: cap
+        type(lines_t) :: old
+        integer :: k
+        if (allocated(ln%first)) old = ln
+        if (allocated(ln%first)) deallocate (ln%first, ln%last, ln%x, ln%asc, ln%h, ln%hard, ln%page, &
+            ln%col, ln%right, ln%dy)
+        allocate (ln%first(cap), ln%last(cap), ln%x(cap), ln%asc(cap), ln%h(cap), ln%hard(cap), &
+            ln%page(cap), ln%col(cap), ln%right(cap), ln%dy(cap))
+        k = ln%n
+        if (k == 0) return
+        ln%first(1:k) = old%first(1:k)
+        ln%last(1:k) = old%last(1:k)
+        ln%x(1:k) = old%x(1:k)
+        ln%asc(1:k) = old%asc(1:k)
+        ln%h(1:k) = old%h(1:k)
+        ln%hard(1:k) = old%hard(1:k)
+        ln%page(1:k) = old%page(1:k)
+        ln%col(1:k) = old%col(1:k)
+        ln%right(1:k) = old%right(1:k)
+        ln%dy(1:k) = old%dy(1:k)
+    end subroutine alloc_lines
+
+    pure logical function is_letter(c)
+        !! An ASCII letter or a byte of a non-ASCII character.
+        character, intent(in) :: c
+        integer :: b
+        b = iachar(c)
+        is_letter = (b >= 65 .and. b <= 90) .or. (b >= 97 .and. b <= 122) .or. b >= 128
+    end function is_letter
+
+    pure function lower_ascii(s) result(t)
+        character(*), intent(in) :: s
+        character(len=len(s)) :: t
+        integer :: i, c
+        t = s
+        do i = 1, len(s)
+            c = iachar(s(i:i))
+            if (c >= 65 .and. c <= 90) t(i:i) = achar(c + 32)
+        end do
+    end function lower_ascii
+
     subroutine line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h)
         !! A line's ascent and height, and the height of its text alone (the
         !! paragraph mark's for a line of pictures), which line spacing scales.
@@ -1599,10 +1720,17 @@ contains
         real, intent(in) :: mark_asc, mark_h
         real, intent(out) :: asc, h, text_h
         integer :: i
+        logical :: blank
         asc = 0.0
         h = 0.0
         text_h = 0.0
+        ! a line of nothing but spaces is as high as the paragraph mark
+        blank = .true.
         do i = first, last
+            if (pieces(i)%kind /= RUN_TEXT .or. len(pieces(i)%text) > 0) blank = .false.
+        end do
+        do i = first, last
+            if (blank) exit
             asc = max(asc, pieces(i)%ascent)
             h = max(h, pieces(i)%height)
             if (pieces(i)%kind /= RUN_IMAGE) text_h = max(text_h, pieces(i)%height)
@@ -1788,8 +1916,11 @@ contains
                             if (r%rp%spacing /= UNSET .and. r%rp%spacing /= 0) then
                                 call spaced_text(d, m, L, f%page, x, base + p%shift, p, shown, owner(p, k))
                             else
-                                call add_text(L, f%page, x, base + p%shift, p%w, p%size, &
+                                call add_text(L, f%page, x, base + p%shift, p%w - p%hyphen_w, p%size, &
                                     text_family(d, m, r%rp), shown, p%text, owner(p, k), p%run, p%offset)
+                                if (p%hyphen_w > 0.0) call add_text(L, f%page, x + p%w - p%hyphen_w, &
+                                    base + p%shift, p%hyphen_w, p%size, text_family(d, m, r%rp), shown, "-", &
+                                    owner(p, k), 0, 0)
                             end if
                         end associate
                     end if
@@ -1826,8 +1957,9 @@ contains
         type(flow_t), intent(inout) :: f
         integer, intent(in) :: t
         real, allocatable :: colx(:)
-        real :: total, target, x
-        integer :: r, c, ncol, nhead
+        real :: total, target, x, y_flow, y_top, after0
+        integer :: r, c, ncol, nhead, page0
+        logical :: floating
         associate (tb => d%tables(t))
             ncol = size(tb%grid)
             do r = 1, size(tb%rows)
@@ -1861,6 +1993,15 @@ contains
             end if
             if (tb%align == 1) x = f%x0 + 0.5 * (f%width - colx(ncol + 1))
             if (tb%align == 2) x = f%x0 + f%width - colx(ncol + 1)
+            ! a floating table at its own place, out of the flow of text
+            floating = tb%floating .and. f%paging
+            if (floating) then
+                y_flow = f%y
+                page0 = f%page
+                after0 = f%last_after
+                call float_place(colx(ncol + 1), x, y_top)
+                f%y = y_top
+            end if
             nhead = 0
             do r = 1, size(tb%rows)
                 if (.not. tb%rows(r)%header) exit
@@ -1869,11 +2010,75 @@ contains
             do r = 1, size(tb%rows)
                 call layout_row(d, m, L, f, tb, r, x, colx, nhead)
             end do
+            if (floating .and. f%page == page0) then
+                ! text goes on beside or below it, as around a picture
+                if (n_wraps < MAX_WRAPS) then
+                    n_wraps = n_wraps + 1
+                    wrap_page(n_wraps) = f%page
+                    wrap_box(:, n_wraps) = [x - tb%from_text(1) / 20.0, x + colx(ncol + 1) + &
+                        tb%from_text(3) / 20.0, y_top - tb%from_text(2) / 20.0, f%y + tb%from_text(4) / 20.0]
+                    wrap_side(n_wraps) = "bothSides"
+                end if
+                f%y = y_flow
+                f%last_after = after0
+                return
+            end if
         end associate
         f%last_after = 0.0
         f%last_style = ""
         f%last_contextual = .false.
     contains
+        subroutine float_place(w, xt, yt)
+            !! The floating table's left edge and top from w:tblpPr.
+            real, intent(in) :: w
+            real, intent(out) :: xt, yt
+            real :: fx, fw, fy, fh
+            associate (tb => d%tables(t))
+                select case (trim(tb%h_anchor))
+                case ("page")
+                    fx = 0.0
+                    fw = f%page_w
+                case ("margin")
+                    fx = f%margin_l
+                    fw = f%page_w - f%margin_l - f%margin_r
+                case default
+                    fx = f%x0
+                    fw = f%width
+                end select
+                select case (trim(tb%x_spec))
+                case ("center")
+                    xt = fx + 0.5 * (fw - w)
+                case ("right", "outside")
+                    xt = fx + fw - w
+                case ("left", "inside")
+                    xt = fx
+                case default
+                    xt = fx + tb%x / 20.0
+                end select
+                select case (trim(tb%v_anchor))
+                case ("page")
+                    fy = 0.0
+                    fh = f%page_h
+                case ("margin")
+                    fy = f%top
+                    fh = f%bottom - f%top
+                case default
+                    fy = f%y
+                    fh = 0.0
+                end select
+                select case (trim(tb%y_spec))
+                case ("center")
+                    yt = fy + 0.5 * fh
+                case ("bottom", "outside")
+                    yt = fy + fh
+                case ("top", "inside")
+                    yt = fy
+                case default
+                    yt = fy + tb%y / 20.0
+                end select
+            end associate
+        end subroutine float_place
+
         logical function auto_cells(tb)
             type(table_t), intent(in) :: tb
             integer :: r

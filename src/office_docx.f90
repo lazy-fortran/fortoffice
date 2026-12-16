@@ -9,7 +9,8 @@ module office_docx
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
         docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
-        docx_delete_row, docx_next_cell, docx_para_prop, docx_para_text, docx_body_paras, ALIGN_CENTER, &
+        docx_delete_row, docx_next_cell, docx_para_prop, docx_para_text, docx_body_paras, docx_list, &
+        docx_insert_table, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortimg, only: image_t, image_decode, image_convert
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
@@ -299,7 +300,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(44))
+        allocate (cmds(47))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -367,6 +368,13 @@ contains
         cmds(43)%enabled = cmds(14)%enabled
         cmds(44) = command_t(id="review.spelling", label="Check spelling", shortcut="F7")
         cmds(44)%checked = self%spelling
+        cmds(45) = command_t(id="format.bullets", label="Bullets", icon="list-bullet", shortcut="mod+shift+l")
+        cmds(46) = command_t(id="format.numbering", label="Numbering", icon="list-number")
+        cmds(45)%checked = list_kind(self) == 1
+        cmds(46)%checked = list_kind(self) == 2
+        cmds(45:46)%enabled = self%focus_para > 0
+        cmds(47) = command_t(id="insert.table", label="Table", icon="table")
+        cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0
         cmds(40)%enabled = self%focus_para > 0
         cmds(14:16)%enabled = self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index
@@ -429,6 +437,12 @@ contains
             call edit(self, "type", achar(12))
         case ("review.spelling")
             self%spelling = .not. self%spelling
+        case ("format.bullets")
+            call format(self, "list", merge("      ", "bullet", list_kind(self) == 1))
+        case ("format.numbering")
+            call format(self, "list", merge("      ", "number", list_kind(self) == 2))
+        case ("insert.table")
+            call format(self, "table", "3x3")
         case ("edit.copy")
             call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus))
         case ("view.markup")
@@ -1326,6 +1340,10 @@ contains
                     self%doc%paras(k)%pp%ind_right, self%doc%paras(k)%pp%ind_first, value), st)
                 if (.not. st%ok()) exit
             end do
+        else if (name == "list") then
+            call docx_list(self%doc, pa, pb, trim(value), st)
+        else if (name == "table") then
+            call docx_insert_table(self%doc, pb, 3, 3, st)
         else if (name(1:min(5, len(name))) == "para:") then
             do k = pa, pb
                 if (self%doc%paras(k)%part == part) call docx_para_prop(self%doc, k, name(6:), value, st)
@@ -1525,6 +1543,22 @@ contains
         p = self%lay%items(self%focus%item)%page
         if (p < self%pv%first .or. p > self%pv%last) call page_view_go(self%pv, p)
     end subroutine show_caret
+
+    integer function list_kind(self) result(k)
+        !! The caret's paragraph in a bulleted list (1), a numbered one (2)
+        !! or none (0), by its label.
+        class(docx_kind_t), intent(in) :: self
+        k = 0
+        if (self%focus_para < 1 .or. self%focus_para > self%doc%n_paras) return
+        associate (lb => self%doc%paras(self%focus_para)%label)
+            if (len(lb) == 0) return
+            k = 1
+            if (scan(lb, "0123456789") > 0) k = 2
+            if (len(lb) >= 2) then
+                if (lb(len(lb):len(lb)) == "." .or. lb(len(lb):len(lb)) == ")") k = 2
+            end if
+        end associate
+    end function list_kind
 
     integer function para_align(self) result(a)
         !! The alignment of the caret's paragraph (0 left, ALIGN_*).

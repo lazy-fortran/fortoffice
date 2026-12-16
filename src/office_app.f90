@@ -37,11 +37,11 @@ module office_app
     character(len=8), parameter :: PREFIXES(7) = [character(len=8) :: "file.", "edit.", "view.", &
         "insert.", "format.", "table.", "review."]
     ! The toolbar's commands, "|" between groups.
-    character(len=24), parameter :: TOOLS(23) = [character(len=24) :: "file.save", "|", "edit.undo", &
+    character(len=24), parameter :: TOOLS(26) = [character(len=24) :: "file.save", "|", "edit.undo", &
         "edit.redo", "|", "edit.cut", "edit.copy", "edit.paste", "|", "format.bold", "format.italic", &
         "format.underline", "|", "format.align_left", "format.align_center", "format.align_right", &
-        "format.justify", "format.outdent", "format.indent", "|", "insert.picture", "view.zoom_out", &
-        "view.zoom_in"]
+        "format.justify", "format.bullets", "format.numbering", "format.outdent", "format.indent", "|", &
+        "insert.picture", "insert.table", "view.zoom_out", "view.zoom_in"]
 
     public :: app_setup, app_open, app_frame, office_run
 
@@ -638,6 +638,9 @@ contains
         case ("format.indent"); icon = "indent"
         case ("format.outdent"); icon = "outdent"
         case ("insert.picture"); icon = "image"
+        case ("insert.table"); icon = "table"
+        case ("format.bullets"); icon = "list-bullet"
+        case ("format.numbering"); icon = "list-number"
         case ("view.zoom_in"); icon = "zoom-in"
         case ("view.zoom_out"); icon = "zoom-out"
         case default; icon = "more"

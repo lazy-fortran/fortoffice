@@ -57,8 +57,6 @@ program test_office
     use ooxml_sample, only: docx_sample
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
-    ! the C interface that c_client.c calls, linked through this use
-    use office_capi
     use office_measure, only: ui_measurer_t
     use fixed_measure_m, only: fixed_t
     implicit none
@@ -649,7 +647,8 @@ contains
     subroutine check_editor_commands()
         !! The caret by words, paragraphs and to the document's ends; a
         !! paragraph centred and indented; a word made larger and struck; a
-        !! page break; cut; find and replace; a new empty document.
+        !! page break; cut; bullets, numbering and a table; find and replace;
+        !! a new empty document.
         use office_blank, only: blank_docx
         use fortooxml, only: ALIGN_CENTER, RUN_PAGE_BREAK
         type(docx_kind_t) :: k
@@ -699,8 +698,18 @@ contains
             if (k%doc%runs(j)%kind == RUN_PAGE_BREAK) found = .true.
         end do
         call check(found, "a page break inserted")
+        call docx_kind_caret(k, 1, 0)
+        call k%run("format.bullets", st)
+        call check(len(k%doc%paras(1)%label) > 0, "a paragraph bulleted")
+        call k%run("format.bullets", st)
+        call check(len(k%doc%paras(1)%label) == 0, "and out of the list again")
+        call k%run("format.numbering", st)
+        call check(k%doc%paras(1)%label == "1.", "a paragraph numbered")
         call k%replace("five", "5", .true., n)
         call check(n == 1 .and. docx_para_text(k%doc, 2) == " 5", "replace all")
+        n = k%doc%n_tables
+        call k%run("insert.table", st)
+        call check(k%doc%n_tables == n + 1, "a table inserted")
         call write_file(dir // "/blank.docx", blank_docx(), st)
         call k%open(dir // "/blank.docx", st)
         call check(st%ok() .and. k%doc%n_paras == 1 .and. abs(k%lay%pages(1)%w - 595.3) < 0.1, &
@@ -1422,9 +1431,26 @@ contains
                 character(kind=c_char), intent(out) :: first(*)
                 integer(c_size_t), value :: cap
             end function c_client
+            integer(c_int) function c_command(verb, path, arg, json, out, cap, needed) &
+                    bind(C, name="fortoffice_docx_command")
+                import :: c_int, c_char, c_size_t
+                character(kind=c_char), intent(in) :: verb(*), path(*), arg(*)
+                integer(c_int), value :: json
+                character(kind=c_char), intent(out) :: out(*)
+                integer(c_size_t), value :: cap
+                integer(c_size_t), intent(out) :: needed
+            end function c_command
         end interface
         character(kind=c_char, len=256) :: first
+        character(kind=c_char, len=4096) :: outline
+        integer(c_size_t) :: needed
         integer(c_int) :: rc
+        ! the command as C calls it, from Fortran: this also links the C
+        ! interface before the C client that needs it
+        rc = c_command("outline" // c_null_char, dir // "/sample.docx" // c_null_char, c_null_char, 0_c_int, &
+            outline, 4096_c_size_t, needed)
+        call check(rc == 0 .and. index(outline(1:needed), "Coil design review") > 0, &
+            "the C command interface gives the outline")
         first = ""
         rc = c_client(dir // "/sample.docx" // c_null_char, first, 256_c_size_t)
         if (rc /= 0) print '(a, i0)', "C client failed at step ", rc

@@ -50,9 +50,10 @@ contains
         !! with table cells, one line per paragraph: index, first page,
         !! baseline of its first line in points from the page top, number of
         !! lines, last page, the number of ASCII letters and digits, which
-        !! matches paragraphs to another renderer's, and the top of its first
-        !! line. Paragraphs without text give page 0. A last line gives the
-        !! number of pages.
+        !! matches paragraphs to another renderer's, the top of its first line
+        !! and its index among all paragraphs (as layout items give it).
+        !! Paragraphs without text give page 0. A last line gives the number
+        !! of pages.
         use office_layout, only: ITEM_TEXT
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
@@ -97,7 +98,7 @@ contains
             write (t, '(f0.2)') top(p)
             call b%add(itoa(k) // achar(9) // itoa(first_page(p)) // achar(9) // trim(y) // &
                 achar(9) // itoa(lines(p)) // achar(9) // itoa(last_page(p)) // achar(9) // &
-                itoa(alnum(docx_para_text(d, p))) // achar(9) // trim(t) // achar(10))
+                itoa(alnum(docx_para_text(d, p))) // achar(9) // trim(t) // achar(9) // itoa(p) // achar(10))
         end do
         call b%add("pages" // achar(9) // itoa(size(lay%pages)) // achar(10))
         out = b%str()

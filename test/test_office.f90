@@ -752,11 +752,12 @@ contains
         call check(rule, "a separator line above the footnotes")
     end subroutine check_footnotes
 
-    function parts_docx(body, footnotes, numbering) result(bytes)
+    function parts_docx(body, footnotes, numbering, settings) result(bytes)
         !! A package of 10 pt Mono text on a Letter page with `body`, the
-        !! footnotes and numbering parts given, and a picture under id "p1".
+        !! footnotes, numbering and settings parts given, and a picture under
+        !! id "p1".
         character(*), intent(in) :: body
-        character(*), intent(in), optional :: footnotes, numbering
+        character(*), intent(in), optional :: footnotes, numbering, settings
         integer(int8), allocatable :: bytes(:), png(:)
         type(zip_writer_t) :: z
         type(image_t) :: img
@@ -778,6 +779,8 @@ contains
             'footnotes" Target="footnotes.xml"/>'
         if (present(numbering)) rels = rels // '<Relationship Id="n1" Type="' // RT // &
             'numbering" Target="numbering.xml"/>'
+        if (present(settings)) rels = rels // '<Relationship Id="t1" Type="' // RT // &
+            'settings" Target="settings.xml"/>'
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
             'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default ' // &
             'Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
@@ -798,6 +801,8 @@ contains
             '<w:footnotes ' // W // '>' // footnotes // '</w:footnotes>'))
         if (present(numbering)) call zip_add(z, "word/numbering.xml", str_to_bytes('<?xml version="1.0"?>' // &
             '<w:numbering ' // W // '>' // numbering // '</w:numbering>'))
+        if (present(settings)) call zip_add(z, "word/settings.xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<w:settings ' // W // '>' // settings // '</w:settings>'))
         call zip_add(z, "word/media/p1.png", png)
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
             ' ' // NS // '><w:body>' // body // '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar ' // &
@@ -813,11 +818,14 @@ contains
         !! its share of the text's line, not of a picture's; a footnote
         !! referenced in a table cell goes to the cell's page; a list label left
         !! of its cell is not drawn; a VML picture takes its style's size, and
-        !! one past the page's edge is cut there.
+        !! one past the page's edge is cut there; a floating table stands at
+        !! its place beside the text; a line of spaces is as high as the mark;
+        !! a word that does not fit breaks at a hyphenation point.
         type(docx_t) :: d
         type(layout_t) :: lay
         integer :: i, labels
         real :: x_pic, w_pic, crop_l, y1, y2
+        logical :: there
         character(len=:), allocatable :: cell, tbl
         call layout(docx('<w:p><w:pPr><w:rPr><w:del w:id="1" w:author="a"/></w:rPr></w:pPr><w:r>' // &
             '<w:t>ab</w:t></w:r></w:p>' // para("cd"), "Mono"), d, lay)
@@ -883,6 +891,29 @@ contains
                 labels = labels + 1
         end do
         call check(labels == 1, "a list label left of its cell is not drawn")
+        ! a table floating at 360 pt from the page's left and 72 pt from its
+        ! top leaves the text where it was
+        call layout(docx('<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="page" w:horzAnchor="page" ' // &
+            'w:tblpX="7200" w:tblpY="1440"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/></w:tblCellMar>' // &
+            '</w:tblPr><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc>' // para("cell") // &
+            '</w:tc></w:tr></w:tbl>' // para("body"), "Mono"), d, lay)
+        call check(abs(item_x(lay, "cell") - 360.0) < 1.0e-3 .and. abs(item_y(lay, "cell") - 80.0) < 1.0e-3, &
+            "a floating table at its place")
+        call check(abs(item_y(lay, "body") - 80.0) < 1.0e-3, "text beside a floating table")
+        ! a line of nothing but a space is as high as its 3 pt paragraph mark
+        call layout(docx('<w:p><w:pPr><w:rPr><w:sz w:val="6"/></w:rPr></w:pPr><w:r><w:t xml:space=' // &
+            '"preserve"> </w:t></w:r></w:p>' // para("next"), "Mono"), d, lay)
+        call check(abs(item_y(lay, "next") - (72.0 + 3.6 + 8.0)) < 1.0e-3, "a line of spaces")
+        ! 17 words of 25 pt leave 43 pt for "hyphenation", which breaks as
+        ! "hyphen-" where an English hyphenation dictionary is installed
+        inquire (file="/usr/share/hyphen/hyph_en_US.dic", exist=there)
+        if (there) then
+            call layout(parts_docx('<w:p><w:r><w:rPr><w:lang w:val="en-US"/></w:rPr><w:t>' // &
+                repeat("aaaa ", 17) // 'hyphenation</w:t></w:r></w:p>', settings='<w:autoHyphenation/>'), &
+                d, lay)
+            call check(item_x(lay, "hyphen") > 0.0 .and. abs(item_x(lay, "-") - (item_x(lay, "hyphen") + 30.0)) &
+                < 1.0e-3 .and. item_y(lay, "ation") > item_y(lay, "hyphen"), "a word hyphenated at the line's end")
+        end if
     end subroutine check_word_quirks
 
     real function item_x(lay, text) result(x)
@@ -1040,7 +1071,8 @@ contains
         call write_file(dir // "/report.docx", docx(para("ab cd") // para(""), "Mono"), st)
         call docx_command("layout", dir // "/report.docx", "", .false., fm, out, st)
         call check(st%ok() .and. index(out, "1" // achar(9) // "1" // achar(9) // "80.00" // achar(9) // &
-            "1" // achar(9) // "1" // achar(9) // "4" // achar(9) // "72.00" // achar(10)) == 1 .and. &
+            "1" // achar(9) // "1" // achar(9) // "4" // achar(9) // "72.00" // achar(9) // "1" // achar(10)) == 1 &
+            .and. &
             index(out, "pages" // achar(9) // "1" // achar(10)) > 0, "layout report of a paragraph")
     end subroutine check_columns_and_anchors
 

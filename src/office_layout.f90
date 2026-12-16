@@ -1944,8 +1944,9 @@ contains
         real, intent(in) :: x_start, avail, base, label_w
         logical, intent(in) :: final, first_line
         real :: used, free, extra, x
-        integer :: i, gaps, line_align
-        type(rprops_t) :: shown
+        integer :: i, gaps, line_align, caret_run
+        logical :: has_visible
+        type(rprops_t) :: shown, anchor_rp
         used = x_start
         gaps = 0
         do i = first, last
@@ -1985,12 +1986,28 @@ contains
                     text_family(d, m, lr), lr, d%paras(k)%label, k, 0, 0)
             end associate
         end if
-        ! a line without text (an empty paragraph) holds the caret in an empty
-        ! item in the formatting of the paragraph mark
-        if (.not. any(pieces(first:last)%kind == RUN_TEXT .or. pieces(first:last)%kind == RUN_MATH .or. &
-            pieces(first:last)%kind == RUN_IMAGE)) &
-            call add_text(L, f%page, x, base, 0.0, font_size(d%paras(k)%mark), &
-            text_family(d, m, d%paras(k)%mark), d%paras(k)%mark, "", k, 0, 0)
+        ! a line without visible items (an empty or spaces-only paragraph) holds
+        ! the caret in an empty item in the formatting of its run or paragraph mark
+        has_visible = .false.
+        caret_run = 0
+        do i = first, last
+            if (pieces(i)%kind == RUN_MATH .or. pieces(i)%kind == RUN_IMAGE) then
+                has_visible = .true.
+                exit
+            else if (pieces(i)%kind == RUN_TEXT) then
+                if (len(pieces(i)%text) > 0) then
+                    has_visible = .true.
+                    exit
+                end if
+                if (caret_run == 0 .and. pieces(i)%run > 0) caret_run = pieces(i)%run
+            end if
+        end do
+        if (.not. has_visible) then
+            anchor_rp = d%paras(k)%mark
+            if (caret_run > 0) anchor_rp = d%runs(caret_run)%rp
+            call add_text(L, f%page, x, base, 0.0, font_size(anchor_rp), &
+                text_family(d, m, anchor_rp), anchor_rp, "", k, 0, 0)
+        end if
         do i = first, last
             associate (p => pieces(i))
                 select case (p%kind)

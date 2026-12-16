@@ -53,7 +53,7 @@ program test_office
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
-        docx_kind_spell, docx_kind_suggestions
+        docx_kind_spell, docx_kind_suggestions, docx_kind_caret_x
     use ooxml_sample, only: docx_sample
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
@@ -535,6 +535,7 @@ contains
         type(docx_t) :: e
         type(status_t) :: st
         type(command_t), allocatable :: cmds(:)
+        real :: x0, x1, x2
         call write_file(dir // "/edit.docx", docx(para("ab cd") // para(""), "Liberation Serif"), st)
         call k%open(dir // "/edit.docx", st)
         call check(st%ok(), "a document opens for editing")
@@ -543,6 +544,27 @@ contains
         cmds = k%commands()
         call check(cmds(14)%enabled .and. cmds(15)%enabled .and. cmds(16)%enabled .and. &
             cmds(29)%enabled, "select_all enables formatting and insert commands")
+        ! Typing spaces at the end of a paragraph or in an empty paragraph moves the caret.
+        call docx_kind_caret(k, 1, 5)
+        x0 = docx_kind_caret_x(k)
+        call docx_kind_edit(k, "type", " ")
+        x1 = docx_kind_caret_x(k)
+        call docx_kind_edit(k, "type", " ")
+        x2 = docx_kind_caret_x(k)
+        call check(x1 > x0 + 0.5 .and. x2 > x1 + 0.5, "trailing spaces move the caret right")
+        call docx_kind_edit(k, "back", "")
+        call docx_kind_edit(k, "back", "")
+        call check(abs(docx_kind_caret_x(k) - x0) < 0.01, "backspace over trailing spaces restores caret")
+        call docx_kind_caret(k, 2, 0)
+        x0 = docx_kind_caret_x(k)
+        call docx_kind_edit(k, "type", " ")
+        x1 = docx_kind_caret_x(k)
+        call docx_kind_edit(k, "type", " ")
+        x2 = docx_kind_caret_x(k)
+        call check(k%focus%item > 0 .and. x1 > x0 + 0.5 .and. x2 > x1 + 0.5, &
+            "spaces in an empty paragraph keep and advance the caret")
+        call docx_kind_edit(k, "back", "")
+        call docx_kind_edit(k, "back", "")
         call docx_kind_caret(k, 1, 2)
         call docx_kind_edit(k, "type", "X")
         call check(docx_para_text(k%doc, 1) == "abX cd", "typing at the caret")

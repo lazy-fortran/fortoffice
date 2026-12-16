@@ -10,7 +10,8 @@ module office_app
     use fortui_backends, only: ui_window_open
     use fortui_files, only: file_name, file_parent
     use fortui_layout, only: layout_available
-    use office_docx, only: make_docx_kind, docx_kind_t
+    use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp
+    use fortooxml, only: rprops_t, docx_font
     use office_blank, only: blank_docx
     implicit none
     private
@@ -432,6 +433,7 @@ contains
                     style = current_style(cmds)
                     if (dropdown("style", STYLES, style, width=110.0)) call run_command(w, &
                         trim(style_command(style)), st)
+                    call font_pickers(w)
                 end if
             end do
             ! the shortcuts of all commands, also those without a button
@@ -446,6 +448,67 @@ contains
         end if
         call row_end()
     end subroutine toolbar
+
+    subroutine font_pickers(w)
+        !! The family and size of the text where the selection starts, chosen
+        !! from lists, and menus of text colours and highlights.
+        type(office_window_t), intent(inout) :: w
+        character(len=24), parameter :: FAMILIES(12) = [character(len=24) :: "Aptos", "Calibri", "Cambria", &
+            "Arial", "Times New Roman", "Georgia", "Verdana", "Segoe UI", "Courier New", "Consolas", &
+            "Garamond", "Liberation Sans"]
+        character(len=4), parameter :: SIZES(16) = [character(len=4) :: "8", "9", "10", "10.5", "11", "12", &
+            "14", "16", "18", "20", "22", "24", "28", "36", "48", "72"]
+        character(len=16), parameter :: COLOURS(8) = [character(len=16) :: "Automatic", "Black", "Dark red", &
+            "Red", "Orange", "Green", "Blue", "Purple"]
+        character(len=6), parameter :: HEXES(8) = [character(len=6) :: "auto", "000000", "C00000", "FF0000", &
+            "FFC000", "00B050", "0070C0", "7030A0"]
+        character(len=16), parameter :: MARKS(6) = [character(len=16) :: "No highlight", "Yellow", "Green", &
+            "Cyan", "Magenta", "Light grey"]
+        character(len=12), parameter :: MARK_NAMES(6) = [character(len=12) :: "none", "yellow", "green", "cyan", &
+            "magenta", "lightGray"]
+        type(rprops_t) :: rp
+        type(status_t) :: st
+        character(len=24), allocatable :: fams(:)
+        character(len=:), allocatable :: fam
+        character(len=8) :: buf
+        integer :: k, f, z, pick
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            rp = docx_kind_rp(d)
+            fam = docx_font(d%doc, rp)
+            ! the list with the text's own family where it is not in it
+            f = findloc(FAMILIES, fam, 1)
+            if (f == 0 .and. len_trim(fam) > 0) then
+                fams = [character(len=24) :: fam, FAMILIES]
+                f = 1
+            else
+                fams = FAMILIES
+            end if
+            if (dropdown("font", fams, f, width=130.0)) call run_command(w, "format.font:" // trim(fams(f)), st)
+            z = 0
+            do k = 1, size(SIZES)
+                write (buf, '(f0.1)') real(merge(rp%size, 22, rp%size > 0)) / 2.0
+                if (buf(len_trim(buf) - 1:len_trim(buf)) == ".0") buf = buf(1:len_trim(buf) - 2)
+                if (trim(SIZES(k)) == trim(buf)) z = k
+            end do
+            if (dropdown("size", SIZES, z, width=56.0)) call run_command(w, "format.size:" // &
+                half_points(SIZES(z)), st)
+            pick = menu("colour", "A", COLOURS, icon="pen")
+            if (pick > 0) call run_command(w, "format.color:" // trim(HEXES(pick)), st)
+            pick = menu("highlight", "", MARKS, icon="eraser")
+            if (pick > 0) call run_command(w, "format.highlight:" // trim(MARK_NAMES(pick)), st)
+        end select
+    contains
+        function half_points(pt) result(s)
+            character(*), intent(in) :: pt
+            character(len=:), allocatable :: s
+            real :: v
+            integer :: ios
+            read (pt, *, iostat=ios) v
+            if (ios /= 0) v = 11.0
+            s = itoa(nint(2.0 * v))
+        end function half_points
+    end subroutine font_pickers
 
     subroutine run_command(w, id, st)
         !! A command of the kind; Save of an untitled document asks for a file.

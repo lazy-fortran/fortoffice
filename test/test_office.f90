@@ -689,6 +689,14 @@ contains
         call docx_kind_caret(k, 2, 4, extend=.true.)
         call k%run("format.grow", st)
         call check(k%doc%runs(k%doc%paras(2)%first_run)%rp%size == 22, "10 pt text grows to 11 pt")
+        call k%run("format.font:Arial", st)
+        call k%run("format.size:28", st)
+        call k%run("format.color:FF0000", st)
+        call k%run("format.highlight:yellow", st)
+        associate (rp => k%doc%runs(k%doc%paras(2)%first_run)%rp)
+            call check(trim(rp%font) == "Arial" .and. rp%size == 28 .and. rp%color == int(z'FF0000') .and. &
+                rp%highlight == int(z'FFFF00'), "family, size, colour and highlight of the selection")
+        end associate
         call k%run("edit.cut", st)
         call check(docx_para_text(k%doc, 2) == " five", "cut removes the selection")
         call docx_kind_caret(k, 3, 0)

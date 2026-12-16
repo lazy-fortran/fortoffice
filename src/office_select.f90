@@ -19,7 +19,7 @@ module office_select
     end type box_t
 
     public :: hit_place, word_range, paragraph_range, document_range, place_before, &
-        selection_text, selection_boxes, selectable, find_next
+        selection_text, selection_boxes, selectable, holds_caret, find_next
 
 contains
 
@@ -31,6 +31,16 @@ contains
         if (i < 1 .or. i > L%n_items) return
         selectable = L%items(i)%kind == ITEM_TEXT .and. L%items(i)%run > 0 .and. len(L%items(i)%text) > 0
     end function selectable
+
+    logical function holds_caret(L, i)
+        !! Selectable text, or the empty item of a line without text.
+        type(layout_t), intent(in) :: L
+        integer, intent(in) :: i
+        holds_caret = selectable(L, i)
+        if (holds_caret .or. i < 1 .or. i > L%n_items) return
+        holds_caret = L%items(i)%kind == ITEM_TEXT .and. L%items(i)%run == 0 .and. &
+            L%items(i)%para > 0 .and. len(L%items(i)%text) == 0
+    end function holds_caret
 
     logical function place_before(a, b)
         type(place_t), intent(in) :: a, b
@@ -49,7 +59,7 @@ contains
         best = 0
         best_d = huge(1.0)
         do i = 1, L%n_items
-            if (.not. selectable(L, i)) cycle
+            if (.not. holds_caret(L, i)) cycle
             if (L%items(i)%page /= page) cycle
             d = band_distance(L, i, y)
             if (d < best_d - 0.01) then
@@ -61,7 +71,7 @@ contains
         base = L%items(best)%y
         best_dx = huge(1.0)
         do i = 1, L%n_items
-            if (.not. selectable(L, i)) cycle
+            if (.not. holds_caret(L, i)) cycle
             if (L%items(i)%page /= page .or. abs(L%items(i)%y - base) > 0.5) cycle
             dx = max(0.0, L%items(i)%x - x, x - (L%items(i)%x + L%items(i)%w))
             if (dx < best_dx - 0.01) then

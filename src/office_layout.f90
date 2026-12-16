@@ -171,7 +171,17 @@ contains
             end if
             last = min(d%sections(s)%last_block, size(d%body))
             if (s == size(d%sections)) last = size(d%body)
-            if (last >= first) call layout_blocks(d, m, L, f, d%body(first:last))
+            if (last >= first) then
+                if (f%ncol > 1 .and. s < size(d%sections)) then
+                    if (trim(d%sections(s + 1)%start) == "continuous") then
+                        call balanced_columns(d, m, L, f, d%body(first:last))
+                    else
+                        call layout_blocks(d, m, L, f, d%body(first:last))
+                    end if
+                else
+                    call layout_blocks(d, m, L, f, d%body(first:last))
+                end if
+            end if
             first = last + 1
         end do
         call endnotes(d, m, L, f)
@@ -183,7 +193,8 @@ contains
             field_pages = n
             field_section_pages = count(L%pages(:)%section == L%pages(p)%section)
             field_format = d%sections(L%pages(p)%section)%page_format
-            call page_furniture(d, m, L, d%sections(L%pages(p)%section), p, L%pages(p)%first)
+            call page_furniture(d, m, L, d%sections(L%pages(p)%section), p, L%pages(p)%first, &
+                d%even_odd .and. mod(L%pages(p)%number, 2) == 0)
         end do
         field_format = "decimal"
     end subroutine layout_document
@@ -385,6 +396,56 @@ contains
 
 
 
+    recursive subroutine balanced_columns(d, m, L, f, blocks)
+        !! Columns of a section that ends at a continuous section break, all
+        !! of about the same height when the section fits on its page: the
+        !! shortest column height that still holds the text, found by halving.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        integer, intent(in) :: blocks(:)
+        type(flow_t) :: f0
+        type(page_t), allocatable :: pages0(:)
+        integer :: items0, lines0, images0, k
+        real :: lo, hi, mid
+        f0 = f
+        items0 = L%n_items
+        lines0 = L%n_lines
+        images0 = L%n_images
+        pages0 = L%pages
+        call layout_blocks(d, m, L, f, blocks)
+        if (size(L%pages) /= size(pages0)) return
+        lo = 0.0
+        hi = f0%bottom - f0%col_top
+        do k = 1, 12
+            mid = 0.5 * (lo + hi)
+            call attempt(mid)
+            if (size(L%pages) == size(pages0) .and. f%col <= f0%ncol) then
+                hi = mid
+            else
+                lo = mid
+            end if
+        end do
+        call attempt(hi)
+        ! the next section starts below the longest column
+        f%y = f0%col_top
+        if (L%n_lines > lines0) f%y = maxval(L%line_bottom(lines0 + 1:L%n_lines))
+        f%bottom = f0%bottom
+    contains
+        recursive subroutine attempt(height)
+            real, intent(in) :: height
+            L%n_items = items0
+            L%n_lines = lines0
+            L%n_images = images0
+            L%pages = pages0
+            f = f0
+            f%bottom = f0%col_top + height
+            f%rest_bottom = f0%rest_bottom
+            call layout_blocks(d, m, L, f, blocks)
+        end subroutine attempt
+    end subroutine balanced_columns
+
     subroutine section_flow(sec, f, continued)
         !! The flow of a section's page; `continued` keeps the place on the
         !! current page for a continuous section break.
@@ -438,6 +499,7 @@ contains
         top = f%top
         bottom = f%bottom
         f%rest_top = max(top, header_end(sec%header_blocks))
+        if (d%even_odd) f%rest_top = max(f%rest_top, header_end(sec%even_header_blocks))
         f%rest_bottom = bottom
         if (sec%title_page) then
             first_top = max(top, header_end(sec%first_header_blocks))
@@ -479,7 +541,31 @@ contains
             scratch%line_bottom(64))
     end subroutine scratch_layout
 
-    subroutine page_furniture(d, m, L, sec, p, first_page)
+    subroutine page_border(L, sec, p)
+        !! The section's page borders, from the page's edge or around the text.
+        type(layout_t), intent(inout) :: L
+        type(section_t), intent(in) :: sec
+        integer, intent(in) :: p
+        real :: x0, y0, x1, y1
+        if (all(sec%page_border(:)%style == UNSET)) return
+        if (sec%border_from_text) then
+            x0 = sec%left / 20.0 - sec%page_border(2)%space
+            y0 = sec%top / 20.0 - sec%page_border(1)%space
+            x1 = (sec%page_w - sec%right) / 20.0 + sec%page_border(4)%space
+            y1 = (sec%page_h - sec%bottom) / 20.0 + sec%page_border(3)%space
+        else
+            x0 = real(sec%page_border(2)%space)
+            y0 = real(sec%page_border(1)%space)
+            x1 = sec%page_w / 20.0 - sec%page_border(4)%space
+            y1 = sec%page_h / 20.0 - sec%page_border(3)%space
+        end if
+        call hline(L, p, x0, x1, y0, sec%page_border(1))
+        call vline(L, p, x0, y0, y1, sec%page_border(2))
+        call hline(L, p, x0, x1, y1, sec%page_border(3))
+        call vline(L, p, x1, y0, y1, sec%page_border(4))
+    end subroutine page_border
+
+    subroutine page_furniture(d, m, L, sec, p, first_page, even)
         !! The section's header at its distance from the top of page p, and
         !! its footer ending at its distance from the bottom; on the section's
         !! first page those of the first page when it has a title page.
@@ -488,9 +574,12 @@ contains
         type(layout_t), intent(inout) :: L
         type(section_t), intent(in) :: sec
         integer, intent(in) :: p
-        logical, intent(in) :: first_page
+        logical, intent(in) :: first_page, even
+        call page_border(L, sec, p)
         if (first_page .and. sec%title_page) then
             call furniture(sec%first_header_blocks, sec%first_footer_blocks)
+        else if (even) then
+            call furniture(sec%even_header_blocks, sec%even_footer_blocks)
         else
             call furniture(sec%header_blocks, sec%footer_blocks)
         end if

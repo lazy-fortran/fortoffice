@@ -610,6 +610,26 @@ contains
         end do
         call check(col2 > 0 .and. abs(top1 - top2) < 1.0e-3, &
             "the second column starts at the first column's top, below the title")
+        ! ten lines in two columns before a continuous section break: five in
+        ! each, and the next section starts below the fifth
+        body = ""
+        do k = 1, 9
+            body = body // para("x")
+        end do
+        body = body // '<w:p><w:pPr><w:sectPr><w:cols w:num="2" w:space="180"/><w:pgSz w:w="12240" ' // &
+            'w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>' // &
+            '</w:sectPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>' // para("after")
+        call layout(docx(body, "Mono", sect='<w:sectPr><w:type w:val="continuous"/><w:pgSz ' // &
+            'w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" ' // &
+            'w:left="1440"/></w:sectPr>'), d, lay)
+        col2 = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "x" .and. lay%items(i)%x > 200.0) &
+                col2 = col2 + 1
+        end do
+        call check(col2 == 5, "balanced columns hold five lines each")
+        call check(abs(item_y(lay, "after") - (72.0 + 5.0 * 12.0 + 8.0)) < 1.0e-3, &
+            "the next section starts below the balanced columns")
         call layout(docx('<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/' // &
             'drawingml/2006/wordprocessingDrawing"><wp:positionH relativeFrom="page"><wp:align>right' // &
             '</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0' // &

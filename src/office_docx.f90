@@ -34,6 +34,7 @@ module office_docx
         logical :: dragging = .false.
         real :: double_time = -10.0
         type(ui_measurer_t) :: m
+        logical :: markup = .false.     ! tracked changes and comments shown
         ! Items in page order: order(start(p):start(p + 1) - 1) are on page p.
         integer, allocatable :: order(:), start(:)
     contains
@@ -228,7 +229,7 @@ contains
     function docx_kind_commands(self) result(cmds)
         class(docx_kind_t), intent(in) :: self
         type(command_t), allocatable :: cmds(:)
-        allocate (cmds(8))
+        allocate (cmds(9))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -241,6 +242,8 @@ contains
         cmds(8) = command_t(id="edit.select_all", label="Select all", icon="edit-select-all", &
             shortcut="mod+a")
         cmds(7)%enabled = self%anchor%item /= self%focus%item .or. self%anchor%byte /= self%focus%byte
+        cmds(9) = command_t(id="view.markup", label="Show changes", icon="document-edit")
+        cmds(9)%checked = self%markup
         cmds(3)%checked = self%pv%fit_width
         cmds(4)%enabled = self%pv%page > 1
         cmds(5)%enabled = self%pv%page < self%pv%count
@@ -265,12 +268,26 @@ contains
             call page_view_go(self%pv, 1)
         case ("edit.copy")
             call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus))
+        case ("view.markup")
+            self%markup = .not. self%markup
+            call relayout(self)
         case ("edit.select_all")
             call document_range(self%lay, self%anchor, self%focus)
         case default
             st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
         end select
     end subroutine docx_kind_run
+
+    subroutine relayout(self)
+        !! The pages again after a change of view; the selection is cleared.
+        class(docx_kind_t), intent(inout) :: self
+        type(ui_measurer_t) :: m
+        call layout_document(self%doc, m, self%lay, self%markup)
+        if (allocated(self%order)) deallocate (self%order, self%start)
+        call sort_items(self)
+        self%anchor = place_t()
+        self%focus = place_t()
+    end subroutine relayout
 
     logical function docx_kind_find(self, needle) result(found)
         !! Selects the next match of `needle` after the selection and shows its page.

@@ -7,7 +7,8 @@ module office_layout
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortooxml, only: docx_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
-        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
+        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
+        CHANGE_DELETE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
         BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font
@@ -120,18 +121,25 @@ module office_layout
     ! page of its first row
     real, save :: merge_need(64) = 0.0, merge_top(64) = 0.0
     integer, save :: merge_page(64) = 0
-    real, parameter :: NOTE_SEPARATOR = 12.0     ! the footnote separator's paragraph
+    real, parameter :: NOTE_SEPARATOR = 12.0
+    ! markup view: deletions shown struck, insertions underlined, comments marked
+    logical, save :: markup = .false.     ! the footnote separator's paragraph
 
     public :: layout_document, text_family
 
 contains
 
-    subroutine layout_document(d, m, L)
+    subroutine layout_document(d, m, L, show_markup)
+        !! The pages of a document, its final text, or with `show_markup` its
+        !! tracked changes and comments marked as Word's markup view shows them.
         type(docx_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(out) :: L
+        logical, intent(in), optional :: show_markup
         type(flow_t) :: f
         integer :: s, first, last, p, n
+        markup = .false.
+        if (present(show_markup)) markup = show_markup
         allocate (L%pages(1), L%items(1024), L%images(8))
         allocate (L%line_first(256), L%line_para(256), L%line_top(256), L%line_bottom(256))
         allocate (L%note_page(max(1, d%n_notes)))
@@ -713,6 +721,7 @@ contains
         allocate (pieces(64))
         n = 0
         do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+            if (d%runs(j)%change == CHANGE_DELETE .and. .not. markup) cycle
             associate (r => d%runs(j))
                 size = font_size(r%rp)
                 family = text_family(d, m, r%rp)
@@ -1410,6 +1419,25 @@ contains
         end if
     end function line_height
 
+    type(rprops_t) function marked(r) result(rp)
+        !! A run's properties as the markup view shows its tracked change:
+        !! insertions underlined, deletions struck, in its author's colour.
+        use fortooxml, only: run_t
+        type(run_t), intent(in) :: r
+        integer, parameter :: COLOURS(6) = [int(z'C00000'), int(z'0070C0'), int(z'00B050'), &
+            int(z'7030A0'), int(z'ED7D31'), int(z'1F7A7A')]
+        integer :: k, h
+        rp = r%rp
+        if (.not. markup .or. r%change == 0) return
+        h = 0
+        do k = 1, len_trim(r%author)
+            h = mod(h * 31 + iachar(r%author(k:k)), 6)
+        end do
+        rp%color = COLOURS(h + 1)
+        if (r%change == CHANGE_INSERT) rp%underline = 1
+        if (r%change == CHANGE_DELETE) rp%strike = 1
+    end function marked
+
     subroutine draw_math(d, m, L, page, x, base, p, k)
         !! The glyphs and rules of an equation with its origin at (x, base).
         type(docx_t), intent(in) :: d
@@ -1485,6 +1513,7 @@ contains
         logical, intent(in) :: final, first_line
         real :: used, free, extra, x
         integer :: i, gaps, line_align
+        type(rprops_t) :: shown
         used = x_start
         gaps = 0
         do i = first, last
@@ -1534,11 +1563,14 @@ contains
                             if (r%rp%highlight /= UNSET .and. r%rp%highlight >= 0) &
                                 call add_rect(L, f%page, x, base - p%ascent, p%w + p%space, &
                                 p%height, r%rp%highlight)
+                            shown = marked(r)
+                            if (markup .and. r%comment > 0) call add_rect(L, f%page, x, base - p%ascent, &
+                                p%w + p%space, p%height, int(z'FFF2AB'), behind=.true.)
                             if (r%rp%spacing /= UNSET .and. r%rp%spacing /= 0) then
-                                call spaced_text(d, m, L, f%page, x, base + p%shift, p, r%rp, k)
+                                call spaced_text(d, m, L, f%page, x, base + p%shift, p, shown, k)
                             else
                                 call add_text(L, f%page, x, base + p%shift, p%w, p%size, &
-                                    text_family(d, m, r%rp), r%rp, p%text, k, p%run, p%offset)
+                                    text_family(d, m, r%rp), shown, p%text, k, p%run, p%offset)
                             end if
                         end associate
                     end if

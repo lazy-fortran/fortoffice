@@ -24,7 +24,7 @@ module office_docx
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
-    use office_spell, only: spell_ok
+    use office_spell, only: spell_ok, spell_suggest
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
         document_range, selection_text, selection_boxes, find_next, holds_caret, place_before
     implicit none
@@ -77,6 +77,10 @@ module office_docx
         ! words not in the dictionary of their language, marked by page
         logical :: spelling = .true.
         logical, allocatable :: wrong(:), spelled(:)
+        ! the suggestions for the misspelled word at the caret (its item)
+        integer :: suggested_item = 0
+        character(len=64) :: suggestions(5) = ""
+        integer :: n_suggestions = 0
     contains
         procedure :: open => docx_kind_open
         procedure :: view => docx_kind_view
@@ -88,7 +92,7 @@ module office_docx
     end type docx_kind_t
 
     public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
-        docx_kind_rp
+        docx_kind_rp, docx_kind_suggestions
 
 contains
 
@@ -506,6 +510,8 @@ contains
                     call format(self, "color", id(k + 1:))
                 case ("format.highlight")
                     call format(self, "highlight", id(k + 1:))
+                case ("spell.replace")
+                    call replace_caret_word(self, id(k + 1:))
                 case default
                     st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
                 end select
@@ -514,6 +520,73 @@ contains
             end if
         end select
     end subroutine docx_kind_run
+
+    subroutine docx_kind_suggestions(self, out, n)
+        !! Words for the misspelled word at the caret, found once per word.
+        type(docx_kind_t), intent(inout) :: self
+        character(len=64), intent(out) :: out(5)
+        integer, intent(out) :: n
+        integer :: i, lo, hi
+        character(len=:), allocatable :: w
+        out = ""
+        n = 0
+        if (.not. self%spelling .or. self%focus%item == 0) return
+        if (.not. allocated(self%wrong)) return
+        i = self%focus%item
+        if (i > size(self%wrong)) return
+        if (.not. self%wrong(i)) return
+        if (i /= self%suggested_item) then
+            self%suggested_item = i
+            w = self%lay%items(i)%text
+            lo = 1
+            hi = len(w)
+            do while (lo <= hi)
+                if (is_word_char(w(lo:lo))) exit
+                lo = lo + 1
+            end do
+            do while (hi >= lo)
+                if (is_word_char(w(hi:hi))) exit
+                hi = hi - 1
+            end do
+            call spell_suggest(trim(self%doc%runs(self%lay%items(i)%run)%rp%lang), w(lo:hi), &
+                self%suggestions, self%n_suggestions)
+        end if
+        out = self%suggestions
+        n = self%n_suggestions
+    contains
+        logical function is_word_char(c)
+            character, intent(in) :: c
+            is_word_char = (c >= "a" .and. c <= "z") .or. (c >= "A" .and. c <= "Z") .or. iachar(c) >= 128
+        end function is_word_char
+    end subroutine docx_kind_suggestions
+
+    subroutine replace_caret_word(self, with)
+        !! The letters of the word at the caret replaced by `with`.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: with
+        integer :: i, lo, hi
+        character(len=:), allocatable :: w
+        i = self%focus%item
+        if (i == 0) return
+        w = self%lay%items(i)%text
+        lo = 1
+        hi = len(w)
+        do while (lo <= hi)
+            if ((w(lo:lo) >= "a" .and. w(lo:lo) <= "z") .or. (w(lo:lo) >= "A" .and. w(lo:lo) <= "Z") .or. &
+                iachar(w(lo:lo)) >= 128) exit
+            lo = lo + 1
+        end do
+        do while (hi >= lo)
+            if ((w(hi:hi) >= "a" .and. w(hi:hi) <= "z") .or. (w(hi:hi) >= "A" .and. w(hi:hi) <= "Z") .or. &
+                iachar(w(hi:hi)) >= 128) exit
+            hi = hi - 1
+        end do
+        if (hi < lo) return
+        self%anchor = place_t(i, lo - 1)
+        self%focus = place_t(i, hi)
+        self%suggested_item = 0
+        call edit(self, "type", with)
+    end subroutine replace_caret_word
 
     type(rprops_t) function docx_kind_rp(self) result(rp)
         !! The run properties where the selection starts, for pickers.
@@ -536,6 +609,7 @@ contains
         self%focus = place_t()
         self%words = word_count(self%doc)
         if (allocated(self%wrong)) deallocate (self%wrong, self%spelled)
+        self%suggested_item = 0
     end subroutine relayout
 
     logical function docx_kind_find(self, needle) result(found)

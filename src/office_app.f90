@@ -13,6 +13,8 @@ module office_app
     use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions
     use fortooxml, only: rprops_t, docx_font
     use office_blank, only: blank_docx
+    use office_prefs, only: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, recovery_ready
+    use fortooxml, only: docx_save
     implicit none
     private
 
@@ -27,6 +29,12 @@ module office_app
         logical :: saving_as = .false., asking_close = .false., close_now = .false.
         logical :: replacing = .false.
         character(len=:), allocatable :: save_path
+        ! a recovery copy of this document from a session that ended before
+        ! it was saved; when the copy was last written
+        logical :: recover_offer = .false.
+        real :: autosaved = -1.0
+        ! a recent document to open in a window of its own
+        character(len=:), allocatable :: pending_open
     end type office_window_t
 
     type(office_window_t), save :: default_win
@@ -84,7 +92,65 @@ contains
         w%message = ""
         w%title = file_name(path) // " - fortoffice"
         call ui_set_title(w%title)
+        call recent_add(path)
+        w%recover_offer = recovery_exists(path)
     end subroutine window_open_doc
+
+    function doc_path(w) result(path)
+        type(office_window_t), intent(in) :: w
+        character(len=:), allocatable :: path
+        path = ""
+        if (.not. allocated(w%doc)) return
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            path = d%path
+        end select
+    end function doc_path
+
+    subroutine autosave(w)
+        !! A recovery copy of a document with unsaved changes, once a minute
+        !! while it is edited.
+        type(office_window_t), intent(inout) :: w
+        type(status_t) :: st
+        if (.not. unsaved(w)) return
+        if (w%autosaved >= 0.0 .and. ui_time() - w%autosaved < 60.0) return
+        if (w%autosaved < 0.0) then
+            ! the first change: the minute starts now
+            w%autosaved = ui_time()
+            return
+        end if
+        w%autosaved = ui_time()
+        if (.not. recovery_ready()) return
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            call docx_save(d%doc, recovery_path(d%path), st)
+        end select
+    end subroutine autosave
+
+    subroutine recover_bar(w)
+        !! The offer of a recovery copy: open it in place of the saved
+        !! document (still to be saved there), or throw it away.
+        type(office_window_t), intent(inout) :: w
+        type(status_t) :: st
+        character(len=:), allocatable :: path
+        path = doc_path(w)
+        call row_begin(id="recover")
+        call text("Unsaved changes of an earlier session were kept.", tone=UI_TONE_NEGATIVE)
+        if (button("recover-open", "Recover them", emphasis=UI_EMPHASIS_PRIMARY)) then
+            call w%doc%open(recovery_path(path), st)
+            select type (d => w%doc)
+            type is (docx_kind_t)
+                d%path = path
+                d%modified = .true.
+            end select
+            w%recover_offer = .false.
+        end if
+        if (button("recover-discard", "Discard")) then
+            call recovery_drop(path)
+            w%recover_offer = .false.
+        end if
+        call row_end()
+    end subroutine recover_bar
 
     subroutine find_field(w)
         !! Ctrl+F puts the caret into the search field; Enter selects the next match.
@@ -145,8 +211,16 @@ contains
             return
         end if
         call menu_bar(w, want_new)
+        if (allocated(w%pending_open) .and. present(open_new_path)) then
+            open_new_path = w%pending_open
+            deallocate (w%pending_open)
+        end if
         call toolbar(w)
         if (len(w%message) > 0) call text(w%message, tone=UI_TONE_NEGATIVE)
+        if (allocated(w%doc)) then
+            if (w%recover_offer) call recover_bar(w)
+            call autosave(w)
+        end if
         if (allocated(w%doc)) then
             call layout_available(aw, ah)
             select type (d => w%doc)
@@ -241,6 +315,7 @@ contains
                 end if
                 if (ui_window_should_close(wins(i)%w%ui) .or. wins(i)%w%close_now) then
                     call ui_window_use(wins(i)%w%ui)
+                    call recovery_drop(doc_path(wins(i)%w))
                     call file_dialog_cancel(wins(i)%w%chooser)
                     call ui_window_close(wins(i)%w%ui)
                     deallocate (wins(i)%w)
@@ -338,7 +413,8 @@ contains
         type(command_t), allocatable :: cmds(:)
         character(len=64), allocatable :: items(:)
         integer, allocatable :: which(:)
-        integer :: g, k, n, pick
+        integer :: g, k, n, pick, n_recent
+        character(len=1024) :: recent(10)
         type(status_t) :: st
         if (allocated(w%doc)) then
             cmds = w%doc%commands()
@@ -347,7 +423,7 @@ contains
         end if
         call row_begin(id="menubar")
         do g = 1, size(MENUS)
-            allocate (items(size(cmds) + 8), which(size(cmds) + 8))
+            allocate (items(size(cmds) + 20), which(size(cmds) + 20))
             n = 0
             if (g == 1) then
                 call add_item("New", "mod+n", -1)
@@ -367,6 +443,11 @@ contains
                     trim(cmds(k)%shortcut), k)
             end do
             if (g == 1) then
+                call recent_list(recent, n_recent)
+                if (n_recent > 0) call add_item("-", "", 0)
+                do k = 1, min(n_recent, 8)
+                    call add_item(file_name(trim(recent(k))), "", -100 - k)
+                end do
                 call add_item("-", "", 0)
                 call add_item("Close", "mod+w", -4)
             end if
@@ -389,6 +470,13 @@ contains
                         call ui_focus("find")
                     case (-6)
                         w%replacing = .true.
+                    case (-108:-101)
+                        if (allocated(w%doc) .and. present(want_new)) then
+                            ! another window, as Open does with a document open
+                            w%pending_open = trim(recent(-100 - which(pick)))
+                        else
+                            call window_open_doc(w, trim(recent(-100 - which(pick))))
+                        end if
                     case (1:)
                         if (cmds(which(pick))%enabled) call run_command(w, trim(cmds(which(pick))%id), st)
                     end select
@@ -526,6 +614,10 @@ contains
         end if
         call w%doc%run(id, st)
         if (.not. st%ok()) w%message = st%message
+        if (id == "file.save" .and. st%ok()) then
+            call recovery_drop(doc_path(w))
+            w%autosaved = -1.0
+        end if
     end subroutine run_command
 
     subroutine status_bar(w)
@@ -589,10 +681,13 @@ contains
             w%message = st%message
             return
         end if
+        call recovery_drop(doc_path(w))
         select type (d => w%doc)
         type is (docx_kind_t)
             d%path = w%save_path
         end select
+        call recent_add(w%save_path)
+        w%autosaved = -1.0
         w%saving_as = .false.
         w%message = ""
         w%title = file_name(w%save_path) // " - fortoffice"

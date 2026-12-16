@@ -1,13 +1,11 @@
 program fortoffice
-    !! fortoffice [FILE.docx]                      the document in a window
+    !! fortoffice [FILE.docx ...]                  documents in windows
     !! fortoffice docx read|outline|info|layout FILE [--json]
     !! fortoffice docx find FILE TEXT [--json]
     !! fortoffice docx render FILE DIR [DPI]         pages as DIR/page-K.png
     !! fortoffice mcp                              MCP server over stdio
     use fortstd, only: status_t
-    use fortui, only: ui_run, ui_shutdown
-    use fortui_backends, only: ui_init
-    use office_app, only: app_setup, app_open, app_frame
+    use office_app, only: office_run
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
     use office_mcp, only: office_mcp_serve
@@ -27,6 +25,9 @@ program fortoffice
         call get_command_argument(k, args(used + 1))
         if (trim(args(used + 1)) == "--json") then
             json = .true.
+        else if (index(args(used + 1), "-psn_") == 1) then
+            ! Ignore macOS LaunchServices process serial number flag.
+            cycle
         else
             used = used + 1
         end if
@@ -57,12 +58,8 @@ program fortoffice
             stop
         end select
     end if
-    call app_setup()
-    call ui_init("gui", 1100, 900, "fortoffice", stat=stat)
+    call office_run(args(1:used), stat)
     if (stat /= 0) error stop "fortoffice could not start its window"
-    if (used >= 1) call app_open(trim(args(1)))
-    call ui_run(app_frame)
-    call ui_shutdown()
 
 contains
 
@@ -89,7 +86,7 @@ contains
     subroutine usage(code)
         integer, intent(in) :: code
         write (merge(6, 0, code == 0), '(a)') &
-            "usage: fortoffice [FILE.docx]" // achar(10) // &
+            "usage: fortoffice [FILE.docx ...]" // achar(10) // &
             "       fortoffice docx read|outline|info|layout FILE [--json]" // achar(10) // &
             "       fortoffice docx find FILE TEXT [--json]" // achar(10) // &
             "       fortoffice docx render FILE DIR [DPI]" // achar(10) // &

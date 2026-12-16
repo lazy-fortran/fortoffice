@@ -69,6 +69,8 @@ module office_layout
         integer :: n_images = 0
         ! Lines as laid out: first item, top and bottom in the flow's units;
         ! a table row splits across pages between them.
+        ! the page each footnote is set on (0 for none), by note
+        integer, allocatable :: note_page(:)
         integer, allocatable :: line_first(:), line_para(:)
         real, allocatable :: line_top(:), line_bottom(:)
         integer :: n_lines = 0
@@ -120,6 +122,8 @@ module office_layout
         integer :: ncol = 1, col = 1, section = 1
         ! body top and bottom of the pages after a section's first page
         real :: rest_top = 72.0, rest_bottom = 770.0
+        ! height of the footnotes reserved on this page, with their separator
+        real :: notes_h = 0.0
         real :: col_w = 468.0, col_gap = 36.0, col_left = 72.0, col_top = 72.0
         character(len=64) :: last_style = ""
         real :: last_after = 0.0
@@ -129,6 +133,7 @@ module office_layout
     ! What page fields show while a page's header and footer are laid out.
     integer, save :: field_page = 1, field_pages = 1, field_section_pages = 1
     character(len=16), save :: field_format = "decimal"
+    real, parameter :: NOTE_SEPARATOR = 12.0     ! the footnote separator's paragraph
 
     public :: layout_document, text_family
 
@@ -142,6 +147,8 @@ contains
         integer :: s, first, last, p, n
         allocate (L%pages(1), L%items(1024), L%images(8))
         allocate (L%line_first(256), L%line_para(256), L%line_top(256), L%line_bottom(256))
+        allocate (L%note_page(max(1, d%n_notes)))
+        L%note_page = 0
         first = 1
         do s = 1, size(d%sections)
             if (s > 1 .and. trim(d%sections(s)%start) == "continuous") then
@@ -161,8 +168,10 @@ contains
             if (last >= first) call layout_blocks(d, m, L, f, d%body(first:last))
             first = last + 1
         end do
+        call endnotes(d, m, L, f)
         n = size(L%pages)
         call number_pages(d, L)
+        call place_footnotes(d, m, L)
         do p = 1, n
             field_page = L%pages(p)%number
             field_pages = n
@@ -172,6 +181,126 @@ contains
         end do
         field_format = "decimal"
     end subroutine layout_document
+
+    real function note_height(d, m, f, k) result(h)
+        !! Height of note k's blocks in the column of flow f.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(flow_t), intent(in) :: f
+        integer, intent(in) :: k
+        type(layout_t) :: scratch
+        type(flow_t) :: nf
+        h = 0.0
+        if (.not. allocated(d%notes(k)%blocks)) return
+        if (size(d%notes(k)%blocks) == 0) return
+        call scratch_layout(scratch)
+        allocate (scratch%note_page(1))
+        nf = f
+        nf%paging = .false.
+        nf%y = 0.0
+        nf%at_top = .true.
+        nf%last_after = 0.0
+        call layout_blocks(d, m, scratch, nf, d%notes(k)%blocks)
+        h = nf%y
+    end function note_height
+
+    recursive subroutine reserve_notes(d, m, L, f, pieces, first, last, line_h)
+        !! Footnotes referenced in a line take room at the bottom of its page;
+        !! the line goes to the next page when it and its notes do not fit.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        type(piece_t), intent(in) :: pieces(:)
+        integer, intent(in) :: first, last
+        real, intent(in) :: line_h
+        integer :: i, nt
+        real :: h
+        if (.not. f%paging .or. .not. allocated(L%note_page)) return
+        h = 0.0
+        do i = first, min(last, size(pieces))
+            if (pieces(i)%run < 1) cycle
+            nt = d%runs(pieces(i)%run)%note
+            if (nt < 1 .or. nt > size(L%note_page)) cycle
+            if (d%notes(nt)%endnote .or. L%note_page(nt) > 0) cycle
+            h = h + note_height(d, m, f, nt)
+        end do
+        if (h <= 0.0) return
+        if (f%notes_h <= 0.0) h = h + NOTE_SEPARATOR
+        if (f%y + line_h > f%bottom - h + 0.01 .and. .not. f%at_top) then
+            call new_page(L, f)
+            if (f%notes_h <= 0.0 .and. h > 0.0) continue
+        end if
+        do i = first, min(last, size(pieces))
+            if (pieces(i)%run < 1) cycle
+            nt = d%runs(pieces(i)%run)%note
+            if (nt < 1 .or. nt > size(L%note_page)) cycle
+            if (d%notes(nt)%endnote .or. L%note_page(nt) > 0) cycle
+            L%note_page(nt) = f%page
+        end do
+        f%notes_h = f%notes_h + h
+        f%bottom = f%bottom - h
+    end subroutine reserve_notes
+
+    recursive subroutine place_footnotes(d, m, L)
+        !! Each page's footnotes above its bottom margin, under a separator
+        !! line, in order of reference.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t) :: nf
+        integer :: p, k, first
+        real :: total
+        if (.not. allocated(L%note_page) .or. d%n_notes == 0) return
+        do p = 1, size(L%pages)
+            if (.not. any(L%note_page(1:d%n_notes) == p)) cycle
+            associate (sec => d%sections(L%pages(p)%section))
+                call section_flow(sec, nf)
+            end associate
+            nf%paging = .false.
+            nf%width = nf%col_w
+            total = NOTE_SEPARATOR
+            do k = 1, d%n_notes
+                if (L%note_page(k) == p) total = total + note_height(d, m, nf, k)
+            end do
+            nf%y = nf%bottom - total
+            call add_rect(L, p, nf%x0, nf%y + 0.5 * NOTE_SEPARATOR, 144.0, 0.5, 0)
+            nf%y = nf%y + NOTE_SEPARATOR
+            nf%at_top = .true.
+            nf%last_after = 0.0
+            do k = 1, d%n_notes
+                if (L%note_page(k) /= p) cycle
+                first = L%n_items + 1
+                call layout_blocks(d, m, L, nf, d%notes(k)%blocks)
+                call move_items(L, first, 0.0, 0.0, p)
+            end do
+        end do
+    end subroutine place_footnotes
+
+    recursive subroutine endnotes(d, m, L, f)
+        !! Endnotes after the document's text, under a separator line.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        integer :: k
+        logical :: any_note
+        any_note = .false.
+        do k = 1, d%n_notes
+            if (d%notes(k)%endnote .and. allocated(d%notes(k)%blocks)) then
+                if (size(d%notes(k)%blocks) > 0) any_note = .true.
+            end if
+        end do
+        if (.not. any_note) return
+        if (f%y + NOTE_SEPARATOR > f%bottom) call new_page(L, f)
+        call add_rect(L, f%page, f%x0, f%y + 0.5 * NOTE_SEPARATOR, 144.0, 0.5, 0)
+        f%y = f%y + NOTE_SEPARATOR
+        f%last_after = 0.0
+        do k = 1, d%n_notes
+            if (.not. d%notes(k)%endnote .or. .not. allocated(d%notes(k)%blocks)) cycle
+            call layout_blocks(d, m, L, f, d%notes(k)%blocks)
+        end do
+    end subroutine endnotes
 
     subroutine number_pages(d, L)
         !! Page numbers go on from page to page; a section's first page starts
@@ -729,6 +858,7 @@ contains
             integer, intent(in) :: j0, j1
             integer :: j
             do j = j0, j1
+                call reserve_notes(d, m, L, f, pieces, ln%first(j), ln%last(j), ln%h(j))
                 call add_line(L, f%y, f%y + ln%h(j), k)
                 call emit_line(d, m, L, f, k, pieces, ln%first(j), ln%last(j), ln%x(j), &
                     f%width - right, align, ln%hard(j) .or. ln%last(j) >= n, f%y + ln%asc(j), &
@@ -1585,6 +1715,7 @@ contains
         f%top = f%rest_top
         f%bottom = f%rest_bottom
         f%y = f%top
+        f%notes_h = 0.0
         f%col = 1
         f%x0 = f%col_left
         f%col_top = f%top

@@ -67,6 +67,7 @@ program test_office
     call check_columns_and_anchors()
     call check_word_defaults()
     call check_word_pages()
+    call check_footnotes()
     call check_selection()
     call check_table_pages()
     call check_cli()
@@ -450,6 +451,54 @@ contains
         call check(found, "search wraps around to the start")
         call check(selection_text(d, lay, a, b) == "alpha", "the wrapped match is selected")
     end subroutine check_selection
+    subroutine check_footnotes()
+        !! A footnote of one 12 pt line sits above the bottom margin (720 pt on
+        !! Letter) under a separator: its baseline at 720 - 12 + 8.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        integer(int8), allocatable :: bytes(:)
+        type(zip_writer_t) :: z
+        integer :: i
+        real :: y_note
+        logical :: rule
+        character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        character(*), parameter :: RT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default ' // &
+            'Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
+            '<Default Extension="xml" ContentType="application/xml"/><Override ' // &
+            'PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.' // &
+            'wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?><Relationships ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" ' // &
+            'Type="' // RT // 'officeDocument" Target="word/document.xml"/></Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="s1" Type="' // RT // 'styles" Target="styles.xml"/>' // &
+            '<Relationship Id="f1" Type="' // RT // 'footnotes" Target="footnotes.xml"/></Relationships>'))
+        call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // W // '>' // &
+            '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Mono" w:hAnsi="Mono"/><w:sz ' // &
+            'w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
+            'w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>'))
+        call zip_add(z, "word/footnotes.xml", str_to_bytes('<?xml version="1.0"?><w:footnotes ' // W // &
+            '><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> ' // &
+            'noted</w:t></w:r></w:p></w:footnote></w:footnotes>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
+            '><w:body><w:p><w:r><w:t>text</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r>' // &
+            '</w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" ' // &
+            'w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call layout(bytes, d, lay)
+        y_note = -1.0
+        rule = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "noted") y_note = lay%items(i)%y
+            if (lay%items(i)%kind == ITEM_RECT .and. abs(lay%items(i)%w - 144.0) < 1.0e-3) rule = .true.
+        end do
+        call check(abs(y_note - (720.0 - 12.0 + 8.0)) < 1.0e-3, "a footnote above the bottom margin")
+        call check(rule, "a separator line above the footnotes")
+    end subroutine check_footnotes
+
     function header_text(lay, page) result(t)
         !! The header's words on `page` (items above the top margin), joined by spaces.
         type(layout_t), intent(in) :: lay

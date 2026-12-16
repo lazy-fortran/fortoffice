@@ -3,7 +3,7 @@ module office_capi
     !! handles that are checked on every call, text as UTF-8 into caller
     !! buffers, status codes (0 success), the last error per thread of calls.
     use iso_c_binding, only: c_int, c_char, c_size_t, c_null_char
-    use fortstd, only: status_t
+    use fortstd, only: status_t, handle_table_t, c_string, c_copy_out
     use fortooxml, only: docx_t, docx_open_file, docx_para_text, docx_body_paras
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
@@ -13,12 +13,14 @@ module office_capi
     integer(c_int), parameter :: OK = 0, ERR_HANDLE = 1, ERR_OPEN = 2, ERR_RANGE = 3, ERR_COMMAND = 4
 
     type :: slot_t
-        logical :: used = .false.
         type(docx_t) :: doc
         integer, allocatable :: paras(:)
     end type slot_t
 
+    ! open documents: handles checked by the table, documents by its slots
+    type(handle_table_t), save :: handles
     type(slot_t), allocatable, save :: slots(:)
+    ! the error of a call without a handle (open, command)
     character(len=:), allocatable, save :: last_error
 
 contains
@@ -28,42 +30,49 @@ contains
         integer(c_int), intent(out) :: handle
         type(status_t) :: st
         type(slot_t), allocatable :: grown(:)
+        type(docx_t) :: doc
         integer :: k
         handle = 0
-        if (.not. allocated(slots)) allocate (slots(8))
-        k = findloc(slots%used, .false., dim=1)
-        if (k == 0) then
-            allocate (grown(2 * size(slots)))
-            grown(1:size(slots)) = slots
-            k = size(slots) + 1
-            call move_alloc(grown, slots)
-        end if
-        call docx_open_file(from_c(path), slots(k)%doc, st)
+        call docx_open_file(c_string(path), doc, st)
         if (.not. st%ok()) then
             last_error = st%message
             rc = ERR_OPEN
             return
         end if
+        handle = handles%open(k)
+        if (handle == 0) then
+            last_error = handles%error(0_c_int)
+            rc = ERR_OPEN
+            return
+        end if
+        if (.not. allocated(slots)) allocate (slots(8))
+        if (k > size(slots)) then
+            allocate (grown(max(2 * size(slots), k)))
+            grown(1:size(slots)) = slots
+            call move_alloc(grown, slots)
+        end if
+        slots(k)%doc = doc
         slots(k)%paras = docx_body_paras(slots(k)%doc)
-        slots(k)%used = .true.
-        handle = int(k, c_int)
         rc = OK
     end function c_open
 
     integer(c_int) function c_close(handle) bind(C, name="fortoffice_docx_close") result(rc)
         integer(c_int), value :: handle
-        rc = check(handle)
+        integer :: k
+        k = slot_of(handle, rc)
         if (rc /= OK) return
-        slots(handle) = slot_t()
+        slots(k) = slot_t()
+        if (handles%close(handle)) continue
     end function c_close
 
     integer(c_int) function c_count(handle, n) bind(C, name="fortoffice_docx_paragraph_count") result(rc)
         integer(c_int), value :: handle
         integer(c_int), intent(out) :: n
+        integer :: k
         n = 0
-        rc = check(handle)
+        k = slot_of(handle, rc)
         if (rc /= OK) return
-        n = int(size(slots(handle)%paras), c_int)
+        n = int(size(slots(k)%paras), c_int)
     end function c_count
 
     integer(c_int) function c_text(handle, index, out, cap, needed) &
@@ -74,15 +83,17 @@ contains
         character(kind=c_char), intent(out) :: out(*)
         integer(c_size_t), value :: cap
         integer(c_size_t), intent(out) :: needed
+        integer :: k
         needed = 0
-        rc = check(handle)
+        k = slot_of(handle, rc)
         if (rc /= OK) return
-        if (index < 0 .or. index >= size(slots(handle)%paras)) then
+        if (index < 0 .or. index >= size(slots(k)%paras)) then
+            call handles%fail(handle, "paragraph index out of range")
             last_error = "paragraph index out of range"
             rc = ERR_RANGE
             return
         end if
-        call to_c(docx_para_text(slots(handle)%doc, slots(handle)%paras(index + 1)), out, cap, needed)
+        call c_copy_out(docx_para_text(slots(k)%doc, slots(k)%paras(index + 1)), out, cap, needed)
     end function c_text
 
     integer(c_int) function c_command(verb, path, arg, json, out, cap, needed) &
@@ -97,13 +108,13 @@ contains
         type(ui_measurer_t) :: m
         type(status_t) :: st
         needed = 0
-        call docx_command(from_c(verb), from_c(path), from_c(arg), json /= 0, m, text, st)
+        call docx_command(c_string(verb), c_string(path), c_string(arg), json /= 0, m, text, st)
         if (.not. st%ok()) then
             last_error = st%message
             rc = ERR_COMMAND
             return
         end if
-        call to_c(text, out, cap, needed)
+        call c_copy_out(text, out, cap, needed)
         rc = OK
     end function c_command
 
@@ -111,44 +122,24 @@ contains
         character(kind=c_char), intent(out) :: out(*)
         integer(c_size_t), value :: cap
         if (.not. allocated(last_error)) last_error = ""
-        call to_c(last_error, out, cap, needed)
+        call c_copy_out(last_error, out, cap, needed)
     end function c_error
 
-    integer(c_int) function check(handle) result(rc)
+    integer function slot_of(handle, rc) result(k)
+        !! The slot of an open handle; ERR_HANDLE (and the last error) for a
+        !! closed, foreign or made-up one.
         integer(c_int), intent(in) :: handle
-        rc = ERR_HANDLE
-        last_error = "not an open document handle"
-        if (.not. allocated(slots)) return
-        if (handle < 1 .or. handle > size(slots)) return
-        if (.not. slots(handle)%used) return
+        integer(c_int), intent(out) :: rc
+        k = handles%slot(handle)
         rc = OK
-    end function check
-
-    function from_c(s) result(f)
-        character(kind=c_char), intent(in) :: s(*)
-        character(len=:), allocatable :: f
-        integer :: n
-        n = 0
-        do while (s(n + 1) /= c_null_char)
-            n = n + 1
-        end do
-        allocate (character(len=n) :: f)
-        f = transfer(s(1:n), f)
-    end function from_c
-
-    subroutine to_c(text, out, cap, needed)
-        character(*), intent(in) :: text
-        character(kind=c_char), intent(out) :: out(*)
-        integer(c_size_t), intent(in) :: cap
-        integer(c_size_t), intent(out) :: needed
-        integer :: k, n
-        needed = int(len(text) + 1, c_size_t)
-        if (cap <= 0) return
-        n = int(min(int(len(text), c_size_t), cap - 1))
-        do k = 1, n
-            out(k) = text(k:k)
-        end do
-        out(n + 1) = c_null_char
-    end subroutine to_c
+        if (k > 0) then
+            if (allocated(slots)) then
+                if (k <= size(slots)) return
+            end if
+        end if
+        k = 0
+        rc = ERR_HANDLE
+        last_error = "not an open document handle: " // handles%error(0_c_int)
+    end function slot_of
 
 end module office_capi

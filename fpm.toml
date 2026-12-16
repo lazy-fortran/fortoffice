@@ -20,10 +20,8 @@ fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "252583ec
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "e1d8effa5f4eb5acdd9d69e78cf1f3a03f392548" }
 fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "9f15928c302af0039658d0df455b81a7085b964b" }
 forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "57f70c24a797a2989fb891d9f47dc8be1ee9aadf" }
-fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "c0ba46ea0e3713794942e26c4674bd306ba1fd76" }
+fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "76111c55a6b587179a74a53ecd64eb1d9ff0c6f6" }
 fx = { git = "https://github.com/lazy-fortran/fx.git", rev = "31b1d47a966208cb7ddbdb7a521b5563613d05a9" }
-# newer than FortUI's pin: finds fonts by the family names Word uses
-fortfont = { git = "https://github.com/lazy-fortran/fortfont.git", rev = "0b0f8e4a978db96445e0e3e350dc4c481d8b1a4a" }
 fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "22716c3ed5424e1e463bde5e6bc0daf40d78cb2e" }
 
 [features]

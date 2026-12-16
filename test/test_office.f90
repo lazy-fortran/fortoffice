@@ -67,6 +67,7 @@ program test_office
     call check_columns_and_anchors()
     call check_word_defaults()
     call check_word_pages()
+    call check_selection()
     call check_table_pages()
     call check_cli()
     call check_pages_against_libreoffice()
@@ -392,6 +393,48 @@ contains
             '><w:body>' // para("body") // sect // '</w:body></w:document>'))
         call zip_finish(z, bytes)
     end function header_doc
+
+    subroutine check_selection()
+        !! 10 pt characters of 5 pt: a point on a line selects the nearest
+        !! character boundary; the text between two places comes from the runs
+        !! with line ends between paragraphs; boxes cover the selected text.
+        use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
+            selection_text, selection_boxes, find_next
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: fm
+        type(place_t) :: a, b, at
+        type(box_t), allocatable :: boxes(:)
+        integer :: n
+        logical :: found
+        call layout(docx(para("alpha beta") // para("gamma delta"), "Mono"), d, lay)
+        ! "beta" starts at 72 + 30; its second character ends at 112
+        a = hit_place(lay, fm, 1, 111.0, first_y(lay, 1) - 3.0)
+        call check(a%item > 0, "a point on a line hits a place")
+        if (a%item == 0) return
+        call check(lay%items(a%item)%text == "beta" .and. a%byte == 2, "the nearest character boundary")
+        b = hit_place(lay, fm, 1, 82.0, first_y(lay, 2) + 1.0)
+        call check(lay%items(b%item)%text == "gamma" .and. b%byte == 2, "a place in the next paragraph")
+        call check(selection_text(d, lay, a, b) == "ta" // achar(10) // "ga", &
+            "selected text across a paragraph end")
+        call check(selection_text(d, lay, b, a) == "ta" // achar(10) // "ga", "either direction")
+        at = a
+        call word_range(lay, at, a, b)
+        call check(selection_text(d, lay, a, b) == "beta", "a word")
+        at = b
+        call paragraph_range(lay, at, a, b)
+        call check(selection_text(d, lay, a, b) == "alpha beta", "a paragraph")
+        call selection_boxes(lay, fm, a, b, 1, boxes, n)
+        call check(n == 2 .and. abs(boxes(1)%x - 72.0) < 1.0e-3 .and. &
+            abs(boxes(1)%x + boxes(1)%w - boxes(2)%x) < 1.0e-3 .and. &
+            abs(boxes(2)%x + boxes(2)%w - (72.0 + 50.0)) < 1.0e-3, "boxes cover the selected words")
+        call check(find_next(d, lay, place_t(1, 0), "ELT", a, b), "a match is found ignoring case")
+        call check(selection_text(d, lay, a, b) == "elt", "the match is selected")
+        at = b
+        found = find_next(d, lay, at, "alpha", a, b)
+        call check(found, "search wraps around to the start")
+        call check(selection_text(d, lay, a, b) == "alpha", "the wrapped match is selected")
+    end subroutine check_selection
 
     subroutine check_columns_and_anchors()
         !! A title, then a continuous section of two columns of 9 pt gap:

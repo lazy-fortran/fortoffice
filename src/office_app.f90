@@ -9,7 +9,7 @@ module office_app
     use fortui
     use fortui_backends, only: ui_window_open
     use fortui_files, only: file_name
-    use office_docx, only: make_docx_kind
+    use office_docx, only: make_docx_kind, docx_kind_t
     implicit none
     private
 
@@ -17,7 +17,7 @@ module office_app
         type(ui_window_t) :: ui
         class(kind_t), allocatable :: doc
         type(file_dialog_t) :: chooser
-        character(len=:), allocatable :: message, title
+        character(len=:), allocatable :: message, title, find_text
     end type office_window_t
 
     type(office_window_t), save :: default_win
@@ -65,6 +65,25 @@ contains
         call ui_set_title(w%title)
     end subroutine window_open_doc
 
+    subroutine find_field(w)
+        !! Ctrl+F puts the caret into the search field; Enter selects the next match.
+        type(office_window_t), intent(inout) :: w
+        logical :: submitted
+        if (.not. allocated(w%find_text)) w%find_text = ""
+        if (ui_shortcut("mod+f", label="Find")) call ui_focus("find")
+        if (text_input("find", w%find_text, placeholder="Find", submitted=submitted, width=160.0) &
+            .or. submitted) then
+            select type (d => w%doc)
+            type is (docx_kind_t)
+                if (d%find(w%find_text)) then
+                    w%message = ""
+                else if (len(w%find_text) > 0) then
+                    w%message = "Not found: " // w%find_text
+                end if
+            end select
+        end if
+    end subroutine find_field
+
     subroutine window_frame(w, open_new_path, want_new)
         type(office_window_t), intent(inout) :: w
         character(len=:), allocatable, intent(out), optional :: open_new_path
@@ -105,6 +124,7 @@ contains
                 end if
             end do
             call text(page_label(w))
+            call find_field(w)
         end if
         call row_end()
         if (len(w%message) > 0) call text(w%message, tone=UI_TONE_NEGATIVE)

@@ -49,7 +49,8 @@ program test_office
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, str_to_bytes, write_file
     use fortzip, only: zip_writer_t, zip_add, zip_finish
-    use fortooxml, only: docx_t, docx_open, RUN_TEXT
+    use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT
+    use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret
     use ooxml_sample, only: docx_sample
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
@@ -69,6 +70,7 @@ program test_office
     call check_word_pages()
     call check_footnotes()
     call check_selection()
+    call check_editing()
     call check_markup()
     call check_table_pages()
     call check_cli()
@@ -499,6 +501,50 @@ contains
         call check(struck, "markup shows a deletion struck through in colour")
         call check(underlined, "markup shows an insertion underlined in colour")
     end subroutine check_markup
+
+    subroutine check_editing()
+        !! Typing, Backspace, Enter and joining paragraphs at the caret, typing
+        !! into an empty paragraph and over a selection, undo and redo, and
+        !! the saved file read back.
+        type(docx_kind_t) :: k
+        type(docx_t) :: e
+        type(status_t) :: st
+        call write_file(dir // "/edit.docx", docx(para("ab cd") // para(""), "Liberation Serif"), st)
+        call k%open(dir // "/edit.docx", st)
+        call check(st%ok(), "a document opens for editing")
+        if (.not. st%ok()) return
+        call docx_kind_caret(k, 1, 2)
+        call docx_kind_edit(k, "type", "X")
+        call check(docx_para_text(k%doc, 1) == "abX cd", "typing at the caret")
+        call docx_kind_edit(k, "type", "Y")
+        call check(docx_para_text(k%doc, 1) == "abXY cd", "the caret follows the typed text")
+        call docx_kind_edit(k, "back", "")
+        call docx_kind_edit(k, "back", "")
+        call check(docx_para_text(k%doc, 1) == "ab cd", "Backspace deletes before the caret")
+        call docx_kind_edit(k, "split", "")
+        call check(k%doc%n_paras == 3 .and. docx_para_text(k%doc, 1) == "ab" .and. &
+            docx_para_text(k%doc, 2) == " cd", "Enter splits the paragraph")
+        call docx_kind_edit(k, "back", "")
+        call check(k%doc%n_paras == 2 .and. docx_para_text(k%doc, 1) == "ab cd", &
+            "Backspace at a paragraph's start joins it to the one before")
+        call docx_kind_caret(k, 2, 0)
+        call docx_kind_edit(k, "type", "Z")
+        call check(docx_para_text(k%doc, 2) == "Z", "typing into an empty paragraph")
+        call k%run("edit.undo", st)
+        call check(docx_para_text(k%doc, 2) == "", "undo")
+        call k%run("edit.redo", st)
+        call check(docx_para_text(k%doc, 2) == "Z", "redo")
+        call docx_kind_caret(k, 1, 0)
+        call docx_kind_caret(k, 1, 2, extend=.true.)
+        call docx_kind_edit(k, "type", "Q")
+        call check(docx_para_text(k%doc, 1) == "Q cd", "typing replaces the selection")
+        call docx_kind_edit(k, "forward", "")
+        call check(docx_para_text(k%doc, 1) == "Qcd", "Delete removes the character after the caret")
+        call k%save(dir // "/edited.docx", st)
+        call docx_open_file(dir // "/edited.docx", e, st)
+        call check(st%ok() .and. docx_para_text(e, 1) == "Qcd" .and. docx_para_text(e, 2) == "Z", &
+            "the saved document holds the edits")
+    end subroutine check_editing
 
     subroutine check_selection()
         !! 10 pt characters of 5 pt: a point on a line selects the nearest

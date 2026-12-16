@@ -1549,6 +1549,12 @@ contains
                     text_family(d, m, lr), lr, d%paras(k)%label, k, 0, 0)
             end associate
         end if
+        ! a line without text (an empty paragraph) holds the caret in an empty
+        ! item in the formatting of the paragraph mark
+        if (.not. any(pieces(first:last)%kind == RUN_TEXT .or. pieces(first:last)%kind == RUN_MATH .or. &
+            pieces(first:last)%kind == RUN_IMAGE)) &
+            call add_text(L, f%page, x, base, 0.0, font_size(d%paras(k)%mark), &
+            text_family(d, m, d%paras(k)%mark), d%paras(k)%mark, "", k, 0, 0)
         do i = first, last
             associate (p => pieces(i))
                 select case (p%kind)

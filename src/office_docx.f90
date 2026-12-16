@@ -1,19 +1,24 @@
 module office_docx
     !! The Word document kind: a docx file read by fortooxml, laid out into
     !! pages and shown in FortUI's page view. It offers view and navigation
-    !! commands; editing commands come with fortooxml's edits.
+    !! commands, and typing at the caret with fortooxml's edits, each of
+    !! which the document is laid out again after.
     use iso_fortran_env, only: int8, int32, int64
-    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes
+    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode
     use forthost, only: kind_t, command_t
-    use fortooxml, only: docx_t, docx_open_file, package_part
+    use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
+        docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT
     use fortimg, only: image_t, image_decode, image_convert
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
-        page_view_zoom, canvas_run, canvas_rect, canvas_image, ui_rgba, ui_clipboard_set, ui_time, &
-        MOD_SHIFT
+        page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
+        ui_clipboard_text, ui_time, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
+        KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
+        KEY_ARROW_DOWN, KEY_HOME, KEY_END
+    use fortui_input, only: KEY_NONE
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
-        document_range, selection_text, selection_boxes, find_next
+        document_range, selection_text, selection_boxes, find_next, holds_caret, place_before
     implicit none
     private
 
@@ -21,6 +26,12 @@ module office_docx
         integer(int32), allocatable :: rgba(:, :)
         logical :: tried = .false., ok = .false.
     end type picture_t
+
+    type :: undo_t
+        !! A part's text before an edit and the caret then (paragraph, index).
+        character(len=:), allocatable :: part, text
+        integer :: para = 0, index = 0
+    end type undo_t
 
     type, extends(kind_t), public :: docx_kind_t
         character(len=:), allocatable :: path
@@ -37,15 +48,26 @@ module office_docx
         logical :: markup = .false.     ! tracked changes and comments shown
         ! Items in page order: order(start(p):start(p + 1) - 1) are on page p.
         integer, allocatable :: order(:), start(:)
+        ! Edits to undo and undone ones to redo, the newest last.
+        type(undo_t), allocatable :: undo(:), redo(:)
+        integer :: n_undo = 0, n_redo = 0
+        logical :: modified = .false.
+        character(len=:), allocatable :: message
+        ! The selection in the document's terms, paragraph and byte index,
+        ! for the places `synced_anchor` and `synced_focus`: places cannot
+        ! stand where the layout has no item (before a leading space).
+        integer :: anchor_para = 0, anchor_index = 0, focus_para = 0, focus_index = 0
+        type(place_t) :: synced_anchor, synced_focus
     contains
         procedure :: open => docx_kind_open
         procedure :: view => docx_kind_view
         procedure :: commands => docx_kind_commands
         procedure :: run => docx_kind_run
         procedure :: find => docx_kind_find
+        procedure :: save => docx_kind_save
     end type docx_kind_t
 
-    public :: make_docx_kind
+    public :: make_docx_kind, docx_kind_edit, docx_kind_caret
 
 contains
 
@@ -101,8 +123,9 @@ contains
         real :: x0, y0
         character(len=16) :: key
         type(box_t), allocatable :: boxes(:)
-        call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h)
+        call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, keyboard=.true.)
         call track_pointer(self)
+        call take_keys(self)
         do p = self%pv%first, self%pv%last
             call page_view_origin(self%pv, p, x0, y0)
             do j = self%start(p), self%start(p + 1) - 1
@@ -138,6 +161,7 @@ contains
                 call canvas_rect(x0 + boxes(j)%x, y0 + boxes(j)%y, boxes(j)%w, boxes(j)%h, &
                     ui_rgba(51, 136, 255, 90))
             end do
+            call draw_caret(self, p, x0, y0)
         end do
         call page_view_end(self%pv)
     end subroutine docx_kind_view
@@ -229,7 +253,7 @@ contains
     function docx_kind_commands(self) result(cmds)
         class(docx_kind_t), intent(in) :: self
         type(command_t), allocatable :: cmds(:)
-        allocate (cmds(9))
+        allocate (cmds(13))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -244,6 +268,13 @@ contains
         cmds(7)%enabled = self%anchor%item /= self%focus%item .or. self%anchor%byte /= self%focus%byte
         cmds(9) = command_t(id="view.markup", label="Show changes", icon="document-edit")
         cmds(9)%checked = self%markup
+        cmds(10) = command_t(id="edit.undo", label="Undo", icon="edit-undo", shortcut="mod+z")
+        cmds(10)%enabled = self%n_undo > 0
+        cmds(11) = command_t(id="edit.redo", label="Redo", icon="edit-redo", shortcut="mod+shift+z")
+        cmds(11)%enabled = self%n_redo > 0
+        cmds(12) = command_t(id="file.save", label="Save", icon="document-save", shortcut="mod+s")
+        cmds(12)%enabled = self%modified
+        cmds(13) = command_t(id="edit.paste", label="Paste", icon="edit-paste", shortcut="mod+v")
         cmds(3)%checked = self%pv%fit_width
         cmds(4)%enabled = self%pv%page > 1
         cmds(5)%enabled = self%pv%page < self%pv%count
@@ -273,18 +304,30 @@ contains
             call relayout(self)
         case ("edit.select_all")
             call document_range(self%lay, self%anchor, self%focus)
+        case ("edit.undo")
+            call undo_step(self, self%undo, self%n_undo, self%redo, self%n_redo)
+        case ("edit.redo")
+            call undo_step(self, self%redo, self%n_redo, self%undo, self%n_undo)
+        case ("edit.paste")
+            call edit(self, "type", ui_clipboard_text())
+        case ("file.save")
+            call self%save(self%path, st)
         case default
             st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
         end select
     end subroutine docx_kind_run
 
     subroutine relayout(self)
-        !! The pages again after a change of view; the selection is cleared.
+        !! The pages again after a change of view or text; the selection is cleared.
         class(docx_kind_t), intent(inout) :: self
         type(ui_measurer_t) :: m
         call layout_document(self%doc, m, self%lay, self%markup)
         if (allocated(self%order)) deallocate (self%order, self%start)
         call sort_items(self)
+        if (size(self%pictures) /= self%lay%n_images) then
+            deallocate (self%pictures)
+            allocate (self%pictures(self%lay%n_images))
+        end if
         self%anchor = place_t()
         self%focus = place_t()
     end subroutine relayout
@@ -303,5 +346,459 @@ contains
         self%focus = b
         call page_view_go(self%pv, self%lay%items(a%item)%page)
     end function docx_kind_find
+
+    ! --- editing -----------------------------------------------------------------
+
+    subroutine docx_kind_save(self, path, st)
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: path
+        type(status_t), intent(out) :: st
+        call docx_save(self%doc, path, st)
+        if (st%ok()) self%modified = .false.
+    end subroutine docx_kind_save
+
+    subroutine take_keys(self)
+        !! This frame's keys at the caret: typing, Tab, Enter (Shift for a line
+        !! break), Backspace, Delete, arrows, Home and End (Shift extends the
+        !! selection).
+        class(docx_kind_t), intent(inout) :: self
+        type(key_press_t), allocatable :: presses(:)
+        integer :: n, k
+        logical :: shift
+        call canvas_keys(presses, n)
+        do k = 1, n
+            associate (p => presses(k))
+                shift = iand(p%mods, MOD_SHIFT) /= 0
+                select case (p%key)
+                case (KEY_NONE)
+                    if (iand(p%mods, MOD_CTRL + MOD_META) == 0 .and. p%code >= 32 .and. p%code /= 127) &
+                        call edit(self, "type", utf8_encode(p%code))
+                case (KEY_SPACE)
+                    call edit(self, "type", " ")
+                case (KEY_TAB)
+                    call edit(self, "type", achar(9))
+                case (KEY_ENTER)
+                    if (shift) then
+                        call edit(self, "type", achar(10))
+                    else
+                        call edit(self, "split", "")
+                    end if
+                case (KEY_BACKSPACE)
+                    call edit(self, "back", "")
+                case (KEY_DELETE)
+                    call edit(self, "forward", "")
+                case (KEY_ARROW_LEFT)
+                    call step(self, -1, shift)
+                case (KEY_ARROW_RIGHT)
+                    call step(self, 1, shift)
+                case (KEY_ARROW_UP)
+                    call move_caret(self, line_place(self, self%focus, -1), shift)
+                case (KEY_ARROW_DOWN)
+                    call move_caret(self, line_place(self, self%focus, 1), shift)
+                case (KEY_HOME)
+                    call move_caret(self, line_end(self, self%focus, -1), shift)
+                case (KEY_END)
+                    call move_caret(self, line_end(self, self%focus, 1), shift)
+                end select
+            end associate
+        end do
+    end subroutine take_keys
+
+    subroutine docx_kind_edit(self, what, text)
+        !! An edit at the caret as a key would make it (see `edit`), for hosts
+        !! and tests without a keyboard.
+        type(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: what, text
+        call edit(self, what, text)
+    end subroutine docx_kind_edit
+
+    subroutine docx_kind_caret(self, para, index, extend)
+        !! The caret at byte `index` of paragraph `para`; with `extend` the
+        !! selection reaches there from its anchor.
+        type(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: para, index
+        logical, intent(in), optional :: extend
+        logical :: more
+        more = .false.
+        if (present(extend)) more = extend
+        call move_to(self, para, index, more)
+    end subroutine docx_kind_caret
+
+    subroutine move_caret(self, at, extend)
+        class(docx_kind_t), intent(inout) :: self
+        type(place_t), intent(in) :: at
+        logical, intent(in) :: extend
+        if (at%item == 0) return
+        call move_to(self, edit_of_para(self, at), edit_of_index(self, at), extend)
+    end subroutine move_caret
+
+    subroutine edit(self, what, text)
+        !! An edit at the caret: "type" replaces the selection by `text`, "split"
+        !! breaks the paragraph there, "back" and "forward" delete the
+        !! selection or the character before or after the caret (joining
+        !! paragraphs at their ends). The part's text before goes on the undo
+        !! stack and the caret follows the edit.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: what, text
+        type(edit_place_t) :: a, b
+        type(status_t) :: st
+        integer :: para, index, part
+        character(len=:), allocatable :: before
+        call sync(self)
+        if (self%focus_para == 0) return
+        a = docx_place_at(self%doc, self%anchor_para, self%anchor_index)
+        b = docx_place_at(self%doc, self%focus_para, self%focus_index)
+        if (self%focus_para < self%anchor_para .or. (self%focus_para == self%anchor_para .and. &
+            self%focus_index < self%anchor_index)) then
+            a = docx_place_at(self%doc, self%focus_para, self%focus_index)
+            b = docx_place_at(self%doc, self%anchor_para, self%anchor_index)
+        end if
+        if (a%para == 0) a = b
+        part = self%doc%paras(a%para)%part
+        before = self%doc%parts(part)%xml%text
+        para = a%para
+        index = docx_place_index(self%doc, a)
+        if (same_place(self, a, b)) then
+            ! no selection: Backspace and Delete take one character
+            if (what == "back") then
+                if (index > 0) then
+                    a = docx_place_at(self%doc, para, prior(self, para, index))
+                else if (para > 1) then
+                    a = docx_place_at(self%doc, para - 1, para_length(self, para - 1))
+                else
+                    return
+                end if
+                para = a%para
+                index = docx_place_index(self%doc, a)
+            else if (what == "forward") then
+                if (index < para_length(self, para)) then
+                    b = docx_place_at(self%doc, para, following(self, para, index))
+                else if (para < self%doc%n_paras) then
+                    b = edit_place_t(para + 1, 0, 0)
+                else
+                    return
+                end if
+            end if
+        end if
+        if (.not. same_place(self, a, b)) then
+            call docx_delete(self%doc, a, b, st)
+            if (.not. st%ok()) then
+                self%message = st%message
+                return
+            end if
+            a = docx_place_at(self%doc, para, index)
+        end if
+        select case (what)
+        case ("type")
+            if (len(text) > 0) then
+                call docx_insert(self%doc, a, text, st)
+                index = index + len(text)
+            end if
+        case ("split")
+            call docx_split(self%doc, a, st)
+            para = para + 1
+            index = 0
+        end select
+        if (.not. st%ok()) then
+            self%message = st%message
+            return
+        end if
+        call push_undo(self%undo, self%n_undo, self%doc%parts(part)%name, before, &
+            self%anchor_para, self%anchor_index)
+        self%n_redo = 0
+        self%modified = .true.
+        call relayout(self)
+        call set_caret(self, para, index)
+    end subroutine edit
+
+    subroutine undo_step(self, from, n_from, to, n_to)
+        !! The newest state on `from` restored; the current one goes on `to`.
+        class(docx_kind_t), intent(inout) :: self
+        type(undo_t), allocatable, intent(inout) :: from(:), to(:)
+        integer, intent(inout) :: n_from, n_to
+        type(undo_t) :: u
+        type(status_t) :: st
+        integer :: part
+        if (n_from == 0) return
+        u = from(n_from)
+        n_from = n_from - 1
+        do part = 1, self%doc%n_parts
+            if (self%doc%parts(part)%name == u%part) exit
+        end do
+        if (part > self%doc%n_parts) return
+        call sync(self)
+        call push_undo(to, n_to, u%part, self%doc%parts(part)%xml%text, self%focus_para, self%focus_index)
+        call docx_restore(self%doc, u%part, u%text, st)
+        self%modified = .true.
+        call relayout(self)
+        call set_caret(self, u%para, u%index)
+    end subroutine undo_step
+
+    subroutine push_undo(stack, n, part, text, para, index)
+        type(undo_t), allocatable, intent(inout) :: stack(:)
+        integer, intent(inout) :: n
+        character(*), intent(in) :: part, text
+        integer, intent(in) :: para, index
+        type(undo_t), allocatable :: grown(:)
+        integer :: k
+        if (.not. allocated(stack)) allocate (stack(16))
+        if (n == size(stack)) then
+            allocate (grown(2 * n))
+            do k = 1, n
+                call move_alloc(stack(k)%part, grown(k)%part)
+                call move_alloc(stack(k)%text, grown(k)%text)
+                grown(k)%para = stack(k)%para
+                grown(k)%index = stack(k)%index
+            end do
+            call move_alloc(grown, stack)
+        end if
+        n = n + 1
+        stack(n)%part = part
+        stack(n)%text = text
+        stack(n)%para = para
+        stack(n)%index = index
+    end subroutine push_undo
+
+    subroutine set_caret(self, para, index)
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: para, index
+        call move_to(self, para, index, .false.)
+        if (self%focus%item > 0) call page_view_go(self%pv, self%lay%items(self%focus%item)%page)
+    end subroutine set_caret
+
+    subroutine move_to(self, para, index, extend)
+        !! The caret at byte `index` of paragraph `para`, the anchor too unless
+        !! the selection is extended.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: para, index
+        logical, intent(in) :: extend
+        call sync(self)
+        self%focus_para = para
+        self%focus_index = index
+        self%focus = place_of(self, para, index)
+        if (.not. extend) then
+            self%anchor_para = para
+            self%anchor_index = index
+            self%anchor = self%focus
+        end if
+        self%synced_anchor = self%anchor
+        self%synced_focus = self%focus
+    end subroutine move_to
+
+    subroutine sync(self)
+        !! The document places of anchor and focus after the pointer, a find
+        !! or select all moved them.
+        class(docx_kind_t), intent(inout) :: self
+        if (.not. same(self%anchor, self%synced_anchor)) then
+            self%anchor_para = edit_of_para(self, self%anchor)
+            self%anchor_index = edit_of_index(self, self%anchor)
+        end if
+        if (.not. same(self%focus, self%synced_focus)) then
+            self%focus_para = edit_of_para(self, self%focus)
+            self%focus_index = edit_of_index(self, self%focus)
+        end if
+        self%synced_anchor = self%anchor
+        self%synced_focus = self%focus
+    contains
+        logical function same(a, b)
+            type(place_t), intent(in) :: a, b
+            same = a%item == b%item .and. a%byte == b%byte
+        end function same
+    end subroutine sync
+
+    type(edit_place_t) function edit_of(self, at) result(e)
+        !! The document place of a layout place.
+        class(docx_kind_t), intent(in) :: self
+        type(place_t), intent(in) :: at
+        e = edit_place_t()
+        if (at%item < 1 .or. at%item > self%lay%n_items) return
+        associate (it => self%lay%items(at%item))
+            if (it%run == 0) then
+                e = edit_place_t(it%para, 0, 0)
+            else
+                e = edit_place_t(it%para, it%run, it%offset + at%byte)
+            end if
+        end associate
+    end function edit_of
+
+    integer function edit_of_para(self, at) result(k)
+        class(docx_kind_t), intent(in) :: self
+        type(place_t), intent(in) :: at
+        type(edit_place_t) :: e
+        e = edit_of(self, at)
+        k = e%para
+    end function edit_of_para
+
+    integer function edit_of_index(self, at) result(k)
+        class(docx_kind_t), intent(in) :: self
+        type(place_t), intent(in) :: at
+        k = docx_place_index(self%doc, edit_of(self, at))
+    end function edit_of_index
+
+    logical function same_place(self, a, b)
+        class(docx_kind_t), intent(in) :: self
+        type(edit_place_t), intent(in) :: a, b
+        same_place = a%para == b%para .and. docx_place_index(self%doc, a) == docx_place_index(self%doc, b)
+    end function same_place
+
+    type(place_t) function place_of(self, para, index) result(at)
+        !! The layout place of byte `index` of a paragraph's text: the first
+        !! item that holds it, else the end of the last item before it.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: para, index
+        integer :: i, lo
+        at = place_t()
+        do i = 1, self%lay%n_items
+            if (.not. holds_caret(self%lay, i)) cycle
+            if (self%lay%items(i)%para /= para) cycle
+            if (self%lay%items(i)%run == 0) then
+                lo = 0
+            else
+                lo = docx_place_index(self%doc, edit_place_t(para, self%lay%items(i)%run, &
+                    self%lay%items(i)%offset))
+            end if
+            if (lo > index .and. at%item > 0) return
+            at = place_t(i, max(0, min(index - lo, len(self%lay%items(i)%text))))
+            if (index - lo <= len(self%lay%items(i)%text)) return
+        end do
+    end function place_of
+
+    function para_flat(self, para) result(s)
+        !! A paragraph's text with one byte for each tab, break or picture.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: para
+        character(len=:), allocatable :: s
+        integer :: j
+        s = ""
+        do j = self%doc%paras(para)%first_run, self%doc%paras(para)%first_run + self%doc%paras(para)%n_runs - 1
+            if (self%doc%runs(j)%kind == RUN_TEXT) then
+                s = s // self%doc%runs(j)%text
+            else
+                s = s // achar(9)
+            end if
+        end do
+    end function para_flat
+
+    integer function para_length(self, para) result(n)
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: para
+        n = len(para_flat(self, para))
+    end function para_length
+
+    integer function prior(self, para, index) result(k)
+        !! The character boundary before `index` in a paragraph.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: para, index
+        character(len=:), allocatable :: s
+        s = para_flat(self, para)
+        k = max(0, index - 1)
+        do while (k > 0)
+            if (iand(iachar(s(k + 1:k + 1)), 192) /= 128) exit
+            k = k - 1
+        end do
+    end function prior
+
+    integer function following(self, para, index) result(k)
+        !! The character boundary after `index` in a paragraph.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: para, index
+        character(len=:), allocatable :: s
+        s = para_flat(self, para)
+        k = min(len(s), index + 1)
+        do while (k < len(s))
+            if (iand(iachar(s(k + 1:k + 1)), 192) /= 128) exit
+            k = k + 1
+        end do
+    end function following
+
+    subroutine step(self, dir, extend)
+        !! The caret one character back (dir -1) or on (+1), across paragraphs.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: dir
+        logical, intent(in) :: extend
+        integer :: para, index
+        call sync(self)
+        para = self%focus_para
+        index = self%focus_index
+        if (para == 0) return
+        if (dir < 0) then
+            if (index > 0) then
+                index = prior(self, para, index)
+            else if (para > 1) then
+                para = para - 1
+                index = para_length(self, para)
+            end if
+        else
+            if (index < para_length(self, para)) then
+                index = following(self, para, index)
+            else if (para < self%doc%n_paras) then
+                para = para + 1
+                index = 0
+            end if
+        end if
+        call move_to(self, para, index, extend)
+    end subroutine step
+
+    type(place_t) function line_place(self, at, dir) result(to)
+        !! The place on the line above (dir -1) or below (+1) at the same x.
+        class(docx_kind_t), intent(inout) :: self
+        type(place_t), intent(in) :: at
+        integer, intent(in) :: dir
+        real :: x, y
+        to = at
+        if (at%item == 0) return
+        associate (it => self%lay%items(at%item))
+            x = it%x + caret_dx(self, at)
+            y = it%y - 0.35 * it%size + real(dir) * 1.2 * it%size
+            to = hit_place(self%lay, self%m, it%page, x, y)
+        end associate
+        if (to%item == 0) to = at
+    end function line_place
+
+    type(place_t) function line_end(self, at, dir) result(to)
+        !! The start (dir -1) or end (+1) of the line of a place.
+        class(docx_kind_t), intent(in) :: self
+        type(place_t), intent(in) :: at
+        integer, intent(in) :: dir
+        integer :: i
+        to = at
+        if (at%item == 0) return
+        associate (it => self%lay%items(at%item))
+            do i = 1, self%lay%n_items
+                if (.not. holds_caret(self%lay, i)) cycle
+                if (self%lay%items(i)%page /= it%page .or. abs(self%lay%items(i)%y - it%y) > 0.5) cycle
+                if (dir < 0 .and. self%lay%items(i)%x < self%lay%items(to%item)%x) to = place_t(i, 0)
+                if (dir > 0 .and. self%lay%items(i)%x >= self%lay%items(to%item)%x) &
+                    to = place_t(i, len(self%lay%items(i)%text))
+            end do
+        end associate
+        if (dir < 0) to%byte = 0
+        if (dir > 0) to%byte = len(self%lay%items(to%item)%text)
+    end function line_end
+
+    real function caret_dx(self, at) result(dx)
+        !! The caret's distance from the start of its item.
+        class(docx_kind_t), intent(inout) :: self
+        type(place_t), intent(in) :: at
+        dx = 0.0
+        if (at%byte <= 0) return
+        associate (it => self%lay%items(at%item))
+            dx = self%m%advance(trim(it%family), it%bold, it%italic, it%size, it%text(1:min(at%byte, len(it%text))))
+        end associate
+    end function caret_dx
+
+    subroutine draw_caret(self, page, x0, y0)
+        !! The caret as a thin bar where nothing is selected.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: page
+        real, intent(in) :: x0, y0
+        if (self%focus%item == 0) return
+        if (self%focus%item /= self%anchor%item .or. self%focus%byte /= self%anchor%byte) return
+        associate (it => self%lay%items(self%focus%item))
+            if (it%page /= page) return
+            call canvas_rect(x0 + it%x + caret_dx(self, self%focus), y0 + it%y - 0.95 * it%size, &
+                max(0.6, 1.0 / self%pv%zoom), 1.2 * it%size, ui_rgba(0, 0, 0))
+        end associate
+    end subroutine draw_caret
 
 end module office_docx

@@ -7,7 +7,7 @@ module office_layout
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortooxml, only: docx_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
-        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
+        RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, RUN_BOX, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
         BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font
@@ -559,8 +559,8 @@ contains
                             pieces(n)%hang = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(e - tail + 1:e))
                     end do
-                case (RUN_IMAGE)
-                    ! anchored pictures lie outside the lines
+                case (RUN_IMAGE, RUN_BOX)
+                    ! anchored pictures and shapes lie outside the lines
                     if (r%floating) cycle
                     call grow(pieces, n)
                     n = n + 1
@@ -647,7 +647,7 @@ contains
         end associate
         if (.not. (f%at_top .and. f%soft_top)) f%y = f%y + before
         call border_top(d%paras(k)%pp%border, f, L, box_top, box_page, joined)
-        call anchored_pictures(d, L, f, k)
+        call anchored_pictures(d, m, L, f, k)
         call pieces_of(d, m, k, pieces, n)
         size = font_size(d%paras(k)%mark)
         family = text_family(d, m, d%paras(k)%mark)
@@ -817,11 +817,56 @@ contains
         f%last_box_page = f%page
     end subroutine border_bottom
 
-    subroutine anchored_pictures(d, L, f, k)
-        !! The anchored pictures of paragraph k at their positions on the
-        !! current page. They take no room in the lines; a picture wrapped top
+    recursive subroutine draw_box(d, m, L, f, j, x, y)
+        !! Shape run j with its top left corner at (x, y): fill, outline and
+        !! its text box's blocks inside the insets.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(in) :: f
+        integer, intent(in) :: j
+        real, intent(in) :: x, y
+        type(flow_t) :: cf
+        type(border_t) :: edge
+        real :: w, h
+        associate (r => d%runs(j))
+            w = real(r%cx) / 12700.0
+            h = real(r%cy) / 12700.0
+            if (r%fill >= 0) then
+                call add_rect(L, f%page, x, y, w, h, r%fill)
+                if (r%behind) call to_front_of_page(L, L%n_items)
+            end if
+            if (r%line >= 0 .and. r%line_w > 0) then
+                edge = border_t(style=1, size=max(1, nint(8.0 * real(r%line_w) / 12700.0)), color=r%line)
+                call hline(L, f%page, x, x + w, y, edge)
+                call hline(L, f%page, x, x + w, y + h, edge)
+                call vline(L, f%page, x, y, y + h, edge)
+                call vline(L, f%page, x + w, y, y + h, edge)
+            end if
+            if (.not. allocated(r%blocks)) return
+            if (size(r%blocks) == 0) return
+            cf = f
+            cf%paging = .false.
+            cf%x0 = x + real(r%insets(1)) / 12700.0
+            cf%width = max(1.0, w - real(r%insets(1) + r%insets(3)) / 12700.0)
+            cf%y = y + real(r%insets(2)) / 12700.0
+            cf%at_top = .true.
+            cf%soft_top = .false.
+            cf%last_after = 0.0
+            cf%last_style = ""
+            cf%last_contextual = .false.
+            cf%last_bordered = .false.
+            cf%ncol = 1
+            call layout_blocks(d, m, L, cf, r%blocks)
+        end associate
+    end subroutine draw_box
+
+    recursive subroutine anchored_pictures(d, m, L, f, k)
+        !! The anchored pictures and shapes of paragraph k at their positions
+        !! on the current page. They take no room in the lines; one wrapped top
         !! and bottom moves the paragraph's text below it.
         type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
         integer, intent(in) :: k
@@ -829,7 +874,7 @@ contains
         real :: w, h, x, y, fx, fw, fy, fh
         do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
             associate (r => d%runs(j))
-                if (r%kind /= RUN_IMAGE .or. .not. r%floating) cycle
+                if ((r%kind /= RUN_IMAGE .and. r%kind /= RUN_BOX) .or. .not. r%floating) cycle
                 w = real(r%cx) / 12700.0
                 h = real(r%cy) / 12700.0
                 select case (trim(r%h_rel))
@@ -886,8 +931,12 @@ contains
                 case default
                     y = fy + real(r%v_off) / 12700.0
                 end select
-                call add_image(L, f%page, x, y, w, h, r%image, k, j)
-                if (r%behind) call to_front_of_page(L, L%n_items)
+                if (r%kind == RUN_BOX) then
+                    call draw_box(d, m, L, f, j, x, y)
+                else
+                    call add_image(L, f%page, x, y, w, h, r%image, k, j)
+                    if (r%behind) call to_front_of_page(L, L%n_items)
+                end if
                 if (trim(r%wrap) == "topAndBottom" .and. y + h > f%y) f%y = y + h
             end associate
         end do
@@ -1013,7 +1062,7 @@ contains
         end if
     end function line_height
 
-    subroutine emit_line(d, m, L, f, k, pieces, first, last, x_start, avail, align, final, base, &
+    recursive subroutine emit_line(d, m, L, f, k, pieces, first, last, x_start, avail, align, final, base, &
             first_line, label_w)
         !! Items of one line, aligned; justified lines spread the free space
         !! over the spaces between words.
@@ -1077,8 +1126,12 @@ contains
                     x = x + p%w + p%space
                     if (p%spaces > 0 .and. i < last) x = x + extra
                 case (RUN_IMAGE)
-                    call add_image(L, f%page, x, base - p%img_h, p%w, p%img_h, &
-                        d%runs(p%run)%image, k, p%run)
+                    if (d%runs(p%run)%kind == RUN_BOX) then
+                        call draw_box(d, m, L, f, p%run, x, base - p%img_h)
+                    else
+                        call add_image(L, f%page, x, base - p%img_h, p%w, p%img_h, &
+                            d%runs(p%run)%image, k, p%run)
+                    end if
                     x = x + p%w
                 end select
             end associate

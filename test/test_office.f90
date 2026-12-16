@@ -307,6 +307,20 @@ contains
             if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "c") fam = trim(lay%items(i)%family)
         end do
         call check(fam == "Times New Roman", "a missing font draws as its alternative")
+        ! small caps: "Ab" as "A" at 10 pt and "B" at 8 pt; spacing 2 pt after
+        ! each character of "xy"; a yellow shading behind "sh"
+        call layout(docx('<w:p><w:r><w:rPr><w:smallCaps/></w:rPr><w:t>Ab</w:t></w:r><w:r><w:rPr>' // &
+            '<w:spacing w:val="40"/></w:rPr><w:t xml:space="preserve"> xy</w:t></w:r><w:r><w:rPr>' // &
+            '<w:shd w:fill="FFFF00"/></w:rPr><w:t xml:space="preserve"> sh</w:t></w:r></w:p>', "Mono"), &
+            d, lay)
+        call check(item_size(lay, "A") == 10.0 .and. item_size(lay, "B") == 8.0, &
+            "small caps: lowercase as smaller capitals")
+        call check(abs(item_x(lay, "y") - item_x(lay, "x") - 7.0) < 1.0e-3, "letter spacing between characters")
+        fam = ""
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%color == int(z'FFFF00')) fam = "shaded"
+        end do
+        call check(fam == "shaded", "run shading behind the text")
     end subroutine check_word_defaults
 
     subroutine check_word_pages()
@@ -513,6 +527,26 @@ contains
         call check(abs(y_note - (720.0 - 12.0 + 8.0)) < 1.0e-3, "a footnote above the bottom margin")
         call check(rule, "a separator line above the footnotes")
     end subroutine check_footnotes
+
+    real function item_x(lay, text) result(x)
+        type(layout_t), intent(in) :: lay
+        character(*), intent(in) :: text
+        integer :: i
+        x = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == text) x = lay%items(i)%x
+        end do
+    end function item_x
+
+    real function item_size(lay, text) result(sz)
+        type(layout_t), intent(in) :: lay
+        character(*), intent(in) :: text
+        integer :: i
+        sz = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == text) sz = lay%items(i)%size
+        end do
+    end function item_size
 
     real function item_y(lay, text) result(y)
         type(layout_t), intent(in) :: lay

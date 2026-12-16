@@ -694,6 +694,11 @@ contains
                         if (r%rp%cjk_lang == 1 .and. r%rp%cjk_font == 1 .and. tail > 0) &
                             pieces(n)%hang = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(e - tail + 1:e))
+                        if (r%rp%small_caps == 1 .and. r%rp%caps /= 1) call small_caps(pieces, n, m, family, r%rp)
+                        if (r%rp%spacing /= UNSET .and. r%rp%spacing /= 0) then
+                            pieces(n)%w = pieces(n)%w + tw(r%rp%spacing) * code_points(pieces(n)%text)
+                            pieces(n)%space = pieces(n)%space + tw(r%rp%spacing) * pieces(n)%spaces
+                        end if
                     end do
                 case (RUN_IMAGE, RUN_BOX)
                     ! anchored pictures and shapes lie outside the lines
@@ -719,6 +724,66 @@ contains
             end associate
         end do
     end subroutine pieces_of
+
+    subroutine small_caps(pieces, n, m, family, rp)
+        !! Piece n in small capitals: its lowercase stretches as capitals at
+        !! 80 % size, each stretch a piece glued to the one before.
+        type(piece_t), allocatable, intent(inout) :: pieces(:)
+        integer, intent(inout) :: n
+        class(measurer_t), intent(inout) :: m
+        character(*), intent(in) :: family
+        type(rprops_t), intent(in) :: rp
+        type(piece_t) :: whole
+        integer :: pos, start, step
+        logical :: low, seg_low
+        whole = pieces(n)
+        n = n - 1
+        pos = 1
+        do while (pos <= len(whole%text))
+            start = pos
+            seg_low = is_lower(whole%text, pos)
+            do while (pos <= len(whole%text))
+                low = is_lower(whole%text, pos)
+                if (low .neqv. seg_low) exit
+                step = 1
+                if (iachar(whole%text(pos:pos)) >= 192) step = 2
+                pos = pos + step
+            end do
+            call grow(pieces, n)
+            n = n + 1
+            pieces(n) = whole
+            pieces(n)%text = upper(whole%text(start:pos - 1))
+            pieces(n)%offset = whole%offset + start - 1
+            if (seg_low) pieces(n)%size = 0.8 * whole%size
+            pieces(n)%glued = whole%glued .or. start > 1
+            pieces(n)%spaces = 0
+            pieces(n)%space = 0.0
+            pieces(n)%opens = .false.
+            pieces(n)%w = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(n)%size, pieces(n)%text)
+        end do
+        pieces(n)%spaces = whole%spaces
+        pieces(n)%space = whole%space
+        pieces(n)%opens = whole%opens
+    contains
+        logical function is_lower(t, i)
+            character(*), intent(in) :: t
+            integer, intent(in) :: i
+            integer :: c
+            c = iachar(t(i:i))
+            is_lower = c >= 97 .and. c <= 122
+            if (c == 195 .and. i < len(t)) is_lower = iachar(t(i + 1:i + 1)) >= 160 .and. &
+                iachar(t(i + 1:i + 1)) /= 159
+        end function is_lower
+    end subroutine small_caps
+
+    pure integer function code_points(t) result(nc)
+        character(*), intent(in) :: t
+        integer :: i
+        nc = 0
+        do i = 1, len(t)
+            if (iand(iachar(t(i:i)), 192) /= 128) nc = nc + 1
+        end do
+    end function code_points
 
     subroutine set_size(p, rp, size, asc, h)
         !! Super- and subscripts shrink and move off the baseline.
@@ -1257,6 +1322,35 @@ contains
         end if
     end function line_height
 
+    subroutine spaced_text(d, m, L, page, x, y, p, rp, k)
+        !! A piece with letter spacing, one item per character.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page, k
+        real, intent(in) :: x, y
+        type(piece_t), intent(in) :: p
+        type(rprops_t), intent(in) :: rp
+        character(len=:), allocatable :: family
+        integer :: i, next
+        real :: cx, w
+        family = text_family(d, m, rp)
+        cx = x
+        i = 1
+        do while (i <= len(p%text))
+            next = i + 1
+            do while (next <= len(p%text))
+                if (iand(iachar(p%text(next:next)), 192) /= 128) exit
+                next = next + 1
+            end do
+            w = m%advance(family, rp%bold == 1, rp%italic == 1, p%size, p%text(i:next - 1))
+            call add_text(L, page, cx, y, w, p%size, family, rp, p%text(i:next - 1), k, p%run, &
+                p%offset + i - 1)
+            cx = cx + w + tw(rp%spacing)
+            i = next
+        end do
+    end subroutine spaced_text
+
     recursive subroutine emit_line(d, m, L, f, k, pieces, first, last, x_start, avail, align, final, base, &
             first_line, label_w)
         !! Items of one line, aligned; justified lines spread the free space
@@ -1310,11 +1404,18 @@ contains
                 case (RUN_TEXT)
                     if (len(p%text) > 0) then
                         associate (r => d%runs(p%run))
+                            if (r%rp%shade /= UNSET .and. r%rp%shade >= 0) &
+                                call add_rect(L, f%page, x, base - p%ascent, p%w + p%space, &
+                                p%height, r%rp%shade, behind=.true.)
                             if (r%rp%highlight /= UNSET .and. r%rp%highlight >= 0) &
                                 call add_rect(L, f%page, x, base - p%ascent, p%w + p%space, &
                                 p%height, r%rp%highlight)
-                            call add_text(L, f%page, x, base + p%shift, p%w, p%size, &
-                                text_family(d, m, r%rp), r%rp, p%text, k, p%run, p%offset)
+                            if (r%rp%spacing /= UNSET .and. r%rp%spacing /= 0) then
+                                call spaced_text(d, m, L, f%page, x, base + p%shift, p, r%rp, k)
+                            else
+                                call add_text(L, f%page, x, base + p%shift, p%w, p%size, &
+                                    text_family(d, m, r%rp), r%rp, p%text, k, p%run, p%offset)
+                            end if
                         end associate
                     end if
                     x = x + p%w + p%space
@@ -2010,6 +2111,7 @@ contains
     end function segment
 
     pure function upper(s) result(t)
+        !! ASCII and Latin-1 letters (two-byte UTF-8 after C3) in capitals.
         character(*), intent(in) :: s
         character(len=len(s)) :: t
         integer :: k, c
@@ -2017,6 +2119,10 @@ contains
         do k = 1, len(s)
             c = iachar(s(k:k))
             if (c >= 97 .and. c <= 122) t(k:k) = achar(c - 32)
+            if (k > 1) then
+                if (iachar(s(k - 1:k - 1)) == 195 .and. c >= 160 .and. c <= 190 .and. c /= 183) &
+                    t(k:k) = achar(c - 32)
+            end if
         end do
     end function upper
 

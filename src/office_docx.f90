@@ -8,7 +8,7 @@ module office_docx
     use forthost, only: kind_t, command_t
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
-        docx_format, docx_para_style, rprops_t
+        docx_format, docx_para_style, docx_review, rprops_t
     use fortimg, only: image_t, image_decode, image_convert
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
@@ -58,6 +58,9 @@ module office_docx
         ! for the places `synced_anchor` and `synced_focus`: places cannot
         ! stand where the layout has no item (before a leading space).
         integer :: anchor_para = 0, anchor_index = 0, focus_para = 0, focus_index = 0
+        ! Edits recorded as tracked changes by `author`.
+        logical :: tracking = .false.
+        character(len=:), allocatable :: author
         type(place_t) :: synced_anchor, synced_focus
     contains
         procedure :: open => docx_kind_open
@@ -255,7 +258,7 @@ contains
         class(docx_kind_t), intent(in) :: self
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
-        allocate (cmds(20))
+        allocate (cmds(25))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -285,6 +288,13 @@ contains
         cmds(18) = command_t(id="format.style.heading1", label="Heading 1", shortcut="mod+alt+1")
         cmds(19) = command_t(id="format.style.heading2", label="Heading 2", shortcut="mod+alt+2")
         cmds(20) = command_t(id="format.style.heading3", label="Heading 3", shortcut="mod+alt+3")
+        cmds(21) = command_t(id="review.track", label="Track changes", icon="document-edit", &
+            shortcut="mod+shift+e")
+        cmds(21)%checked = self%tracking
+        cmds(22) = command_t(id="review.accept", label="Accept changes in the selection", icon="dialog-ok")
+        cmds(23) = command_t(id="review.reject", label="Reject changes in the selection", icon="dialog-cancel")
+        cmds(24) = command_t(id="review.accept_all", label="Accept all changes")
+        cmds(25) = command_t(id="review.reject_all", label="Reject all changes")
         cmds(14:16)%enabled = self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index
         rp = start_rp(self)
         cmds(14)%checked = rp%bold == 1
@@ -328,6 +338,15 @@ contains
             call edit(self, "type", ui_clipboard_text())
         case ("file.save")
             call self%save(self%path, st)
+        case ("review.track")
+            self%tracking = .not. self%tracking
+            ! tracked changes show while they are made
+            if (self%tracking .and. .not. self%markup) then
+                self%markup = .true.
+                call relayout_kept(self)
+            end if
+        case ("review.accept", "review.reject", "review.accept_all", "review.reject_all")
+            call review(self, index(id, "accept") > 0, index(id, "_all") > 0)
         case ("format.bold")
             rp = start_rp(self)
             call format(self, "b", merge("0", " ", rp%bold == 1))
@@ -471,10 +490,11 @@ contains
         character(*), intent(in) :: what, text
         type(edit_place_t) :: a, b
         type(status_t) :: st
-        integer :: para, index, part
+        integer :: para, index, part, para_b, index_b
         character(len=:), allocatable :: before
         call sync(self)
         if (self%focus_para == 0) return
+        if (.not. allocated(self%author)) self%author = author_name()
         a = docx_place_at(self%doc, self%anchor_para, self%anchor_index)
         b = docx_place_at(self%doc, self%focus_para, self%focus_index)
         if (self%focus_para < self%anchor_para .or. (self%focus_para == self%anchor_para .and. &
@@ -510,21 +530,40 @@ contains
             end if
         end if
         if (.not. same_place(self, a, b)) then
-            call docx_delete(self%doc, a, b, st)
+            para_b = b%para
+            index_b = docx_place_index(self%doc, b)
+            if (self%tracking) then
+                call docx_delete(self%doc, a, b, st, author=self%author)
+            else
+                call docx_delete(self%doc, a, b, st)
+            end if
             if (.not. st%ok()) then
                 self%message = st%message
                 return
+            end if
+            ! tracked, the deleted text stays: what follows goes after it
+            if (self%tracking .and. what /= "back") then
+                para = para_b
+                index = index_b
             end if
             a = docx_place_at(self%doc, para, index)
         end if
         select case (what)
         case ("type")
             if (len(text) > 0) then
-                call docx_insert(self%doc, a, text, st)
+                if (self%tracking) then
+                    call docx_insert(self%doc, a, text, st, author=self%author)
+                else
+                    call docx_insert(self%doc, a, text, st)
+                end if
                 index = index + len(text)
             end if
         case ("split")
-            call docx_split(self%doc, a, st)
+            if (self%tracking) then
+                call docx_split(self%doc, a, st, author=self%author)
+            else
+                call docx_split(self%doc, a, st)
+            end if
             para = para + 1
             index = 0
         end select
@@ -894,5 +933,62 @@ contains
         call move_to(self, pa, ia, .false.)
         call move_to(self, pb, ib, .true.)
     end subroutine format
+
+    subroutine review(self, accept, all)
+        !! Tracked changes accepted or rejected in the paragraphs of the
+        !! selection or everywhere, as one undo step.
+        class(docx_kind_t), intent(inout) :: self
+        logical, intent(in) :: accept, all
+        type(status_t) :: st
+        type(docx_t), allocatable :: old
+        integer :: pa, pb, k
+        call sync(self)
+        pa = min(self%anchor_para, self%focus_para)
+        pb = max(self%anchor_para, self%focus_para)
+        if (.not. all .and. pa == 0) return
+        allocate (old, source=self%doc)
+        if (all) then
+            call docx_review(self%doc, accept, 0, 0, st)
+        else
+            call docx_review(self%doc, accept, pa, pb, st)
+        end if
+        if (.not. st%ok()) then
+            self%message = st%message
+            return
+        end if
+        ! every part that changed is one entry; undo restores them in turn
+        do k = 1, old%n_parts
+            if (k > self%doc%n_parts) exit
+            if (old%parts(k)%xml%text == self%doc%parts(k)%xml%text) cycle
+            call push_undo(self%undo, self%n_undo, old%parts(k)%name, old%parts(k)%xml%text, &
+                self%focus_para, self%focus_index)
+        end do
+        self%n_redo = 0
+        self%modified = .true.
+        call relayout_kept(self)
+    end subroutine review
+
+    subroutine relayout_kept(self)
+        !! The pages again with the caret kept where it was in the document.
+        class(docx_kind_t), intent(inout) :: self
+        integer :: para, index
+        call sync(self)
+        para = min(self%focus_para, self%doc%n_paras)
+        index = self%focus_index
+        call relayout(self)
+        if (para > 0) call move_to(self, para, min(index, para_length(self, para)), .false.)
+    end subroutine relayout_kept
+
+    function author_name() result(s)
+        !! The author of tracked changes: FORTOFFICE_AUTHOR, else the login name.
+        character(len=:), allocatable :: s
+        character(len=128) :: v
+        integer :: n
+        call get_environment_variable("FORTOFFICE_AUTHOR", v, n)
+        if (n == 0) call get_environment_variable("USER", v, n)
+        if (n == 0) call get_environment_variable("USERNAME", v, n)
+        s = trim(v)
+        if (n == 0) s = "fortoffice"
+    end function author_name
 
 end module office_docx

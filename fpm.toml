@@ -22,7 +22,7 @@ fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "a17e
 forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "57f70c24a797a2989fb891d9f47dc8be1ee9aadf" }
 fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "8e86aed4850260c1859d21147dae1dd073ce0d6c" }
 fx = { git = "https://github.com/lazy-fortran/fx.git", rev = "31b1d47a966208cb7ddbdb7a521b5563613d05a9" }
-fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "22716c3ed5424e1e463bde5e6bc0daf40d78cb2e" }
+fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "f7f0bf3aec1aab28875ad722aeb350af1cc8bbe6" }
 
 [features]
 platform.macos.preprocess.cpp.macros = ["__APPLE__"]

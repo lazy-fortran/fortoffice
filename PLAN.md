@@ -49,17 +49,18 @@ U2 and U4.
       C interface on fortstd D4's handle tables.
 - [ ] Office font substitution and macOS discovery move from FortUI's
       measuring into fortfont F1.
-- [ ] `fortoffice docx pdf FILE -o OUT.pdf` and an export command in the
+- [x] `fortoffice docx pdf FILE -o OUT.pdf` and an export command in the
       window: the pages of the layout written by fortpdf, fonts embedded as
       subsets with `ToUnicode`, images passed through.
-- [ ] Cursor, selection and typing in the page view: edits of paragraphs,
-      runs and table cells through fortooxml X3, one undo history in FortUI
-      U2's command registry, shared later with fortedit.
-- [ ] Proposals as Word tracked changes.
+- [x] Cursor, selection and typing in the page view: edits of paragraphs,
+      runs and table cells through fortooxml X3, with undo and redo.
+- [ ] One undo history in FortUI U2's command registry, shared later with
+      fortedit.
+- [x] Proposals as Word tracked changes.
 - [ ] Icons, menu bar, toolbars and the application shell (FortUI U1, U2,
       U4).
-- [ ] Footnote and comment texts and floating images laid out, EMF and WMF
-      drawn or shown as marked boxes.
+- [x] Footnote texts and floating images laid out, EMF and WMF drawn.
+- [ ] Comment texts laid out in the margin.
 
 References are LibreOffice and OnlyOffice in headless mode, run on the same
 documents with the same fonts installed. Where both agree, fortoffice matches

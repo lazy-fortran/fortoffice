@@ -7,7 +7,8 @@ module office_docx
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode
     use forthost, only: kind_t, command_t
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
-        docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT
+        docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
+        docx_format, docx_para_style, rprops_t
     use fortimg, only: image_t, image_decode, image_convert
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
@@ -253,7 +254,8 @@ contains
     function docx_kind_commands(self) result(cmds)
         class(docx_kind_t), intent(in) :: self
         type(command_t), allocatable :: cmds(:)
-        allocate (cmds(13))
+        type(rprops_t) :: rp
+        allocate (cmds(20))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -275,6 +277,19 @@ contains
         cmds(12) = command_t(id="file.save", label="Save", icon="document-save", shortcut="mod+s")
         cmds(12)%enabled = self%modified
         cmds(13) = command_t(id="edit.paste", label="Paste", icon="edit-paste", shortcut="mod+v")
+        cmds(14) = command_t(id="format.bold", label="Bold", icon="format-text-bold", shortcut="mod+b")
+        cmds(15) = command_t(id="format.italic", label="Italic", icon="format-text-italic", shortcut="mod+i")
+        cmds(16) = command_t(id="format.underline", label="Underline", icon="format-text-underline", &
+            shortcut="mod+u")
+        cmds(17) = command_t(id="format.style.normal", label="Normal", shortcut="mod+shift+n")
+        cmds(18) = command_t(id="format.style.heading1", label="Heading 1", shortcut="mod+alt+1")
+        cmds(19) = command_t(id="format.style.heading2", label="Heading 2", shortcut="mod+alt+2")
+        cmds(20) = command_t(id="format.style.heading3", label="Heading 3", shortcut="mod+alt+3")
+        cmds(14:16)%enabled = self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index
+        rp = start_rp(self)
+        cmds(14)%checked = rp%bold == 1
+        cmds(15)%checked = rp%italic == 1
+        cmds(16)%checked = rp%underline > 0
         cmds(3)%checked = self%pv%fit_width
         cmds(4)%enabled = self%pv%page > 1
         cmds(5)%enabled = self%pv%page < self%pv%count
@@ -284,6 +299,7 @@ contains
         class(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: id
         type(status_t), intent(out) :: st
+        type(rprops_t) :: rp
         select case (id)
         case ("view.zoom_in")
             call page_view_zoom(self%pv, min(8.0, self%pv%zoom * 1.25))
@@ -312,6 +328,19 @@ contains
             call edit(self, "type", ui_clipboard_text())
         case ("file.save")
             call self%save(self%path, st)
+        case ("format.bold")
+            rp = start_rp(self)
+            call format(self, "b", merge("0", " ", rp%bold == 1))
+        case ("format.italic")
+            rp = start_rp(self)
+            call format(self, "i", merge("0", " ", rp%italic == 1))
+        case ("format.underline")
+            rp = start_rp(self)
+            call format(self, "u", merge("none  ", "single", rp%underline > 0))
+        case ("format.style.normal")
+            call format(self, "pStyle", "")
+        case ("format.style.heading1", "format.style.heading2", "format.style.heading3")
+            call format(self, "pStyle", "Heading" // id(len(id):len(id)))
         case default
             st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
         end select
@@ -800,5 +829,70 @@ contains
                 max(0.6, 1.0 / self%pv%zoom), 1.2 * it%size, ui_rgba(0, 0, 0))
         end associate
     end subroutine draw_caret
+
+    type(rprops_t) function start_rp(self) result(rp)
+        !! The properties of the run where the selection starts.
+        class(docx_kind_t), intent(in) :: self
+        type(edit_place_t) :: a
+        rp = rprops_t()
+        if (self%focus_para == 0) return
+        if (self%anchor_para < self%focus_para .or. (self%anchor_para == self%focus_para .and. &
+            self%anchor_index <= self%focus_index)) then
+            a = docx_place_at(self%doc, self%anchor_para, self%anchor_index + 1)
+        else
+            a = docx_place_at(self%doc, self%focus_para, self%focus_index + 1)
+        end if
+        if (a%run > 0) rp = self%doc%runs(a%run)%rp
+    end function start_rp
+
+    subroutine format(self, name, value)
+        !! Run property `name` set to `value` ("" or blank for on) on the
+        !! selection, or with name "pStyle" the paragraph style `value` on
+        !! the paragraphs of the selection, as one undo step.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: name, value
+        type(status_t) :: st
+        integer :: pa, pb, ia, ib, k, part
+        character(len=:), allocatable :: before
+        call sync(self)
+        if (self%focus_para == 0) return
+        pa = self%anchor_para
+        ia = self%anchor_index
+        pb = self%focus_para
+        ib = self%focus_index
+        if (pb < pa .or. (pb == pa .and. ib < ia)) then
+            pa = self%focus_para
+            ia = self%focus_index
+            pb = self%anchor_para
+            ib = self%anchor_index
+        end if
+        part = self%doc%paras(pa)%part
+        before = self%doc%parts(part)%xml%text
+        if (name == "pStyle") then
+            do k = pa, pb
+                if (self%doc%paras(k)%part == part) call docx_para_style(self%doc, k, value, st)
+                if (.not. st%ok()) exit
+            end do
+        else
+            call docx_format(self%doc, docx_place_at(self%doc, pa, ia), docx_place_at(self%doc, pb, ib), &
+                name, trim(value), st)
+        end if
+        if (.not. st%ok()) then
+            self%message = st%message
+            return
+        end if
+        if (self%doc%parts(part)%xml%text == before) return
+        call push_undo(self%undo, self%n_undo, self%doc%parts(part)%name, before, self%anchor_para, &
+            self%anchor_index)
+        self%n_redo = 0
+        self%modified = .true.
+        ia = self%anchor_index
+        ib = self%focus_index
+        pa = self%anchor_para
+        pb = self%focus_para
+        call relayout(self)
+        call move_to(self, pa, ia, .false.)
+        call move_to(self, pb, ib, .true.)
+    end subroutine format
 
 end module office_docx

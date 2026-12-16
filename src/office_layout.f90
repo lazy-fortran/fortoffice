@@ -203,8 +203,75 @@ contains
                 d%even_odd .and. mod(L%pages(p)%number, 2) == 0)
         end do
         field_format = "decimal"
+        if (markup .and. d%n_comments > 0) call comment_balloons(d, m, L)
         call clip_to_pages(L)
     end subroutine layout_document
+
+    recursive subroutine comment_balloons(d, m, L)
+        !! The markup view's comments in a pane right of each page: each in a
+        !! box at the height of the text it comments on (below the box before
+        !! it), with its author, and a line from that text to the pane.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        real, parameter :: PANE = 200.0, PAD = 6.0
+        integer, allocatable :: at(:)
+        real, allocatable :: page_w(:)
+        integer :: k, i, p, first
+        real :: y, bottom, top, x_end
+        type(flow_t) :: nf
+        type(rprops_t) :: rp
+        ! each comment's first item in the text
+        allocate (at(d%n_comments))
+        at = 0
+        do i = 1, L%n_items
+            if (L%items(i)%kind /= ITEM_TEXT .or. L%items(i)%run < 1) cycle
+            if (L%items(i)%run > d%n_runs) cycle
+            k = d%runs(L%items(i)%run)%comment
+            if (k < 1 .or. k > d%n_comments) cycle
+            if (at(k) == 0) at(k) = i
+        end do
+        if (all(at == 0)) return
+        page_w = L%pages(:)%w
+        do p = 1, size(L%pages)
+            call add_rect(L, p, page_w(p), 0.0, PANE, L%pages(p)%h, int(z'F3F3F3'), behind=.true.)
+            L%pages(p)%w = page_w(p) + PANE
+        end do
+        rp%size = 16
+        rp%bold = 1
+        rp%color = int(z'444444')
+        do p = 1, size(L%pages)
+            bottom = 0.0
+            do k = 1, d%n_comments
+                if (at(k) == 0) cycle
+                if (L%items(at(k))%page /= p) cycle
+                if (.not. allocated(d%comments(k)%blocks)) cycle
+                associate (it => L%items(at(k)))
+                    top = max(it%y - it%size, bottom + PAD)
+                    first = L%n_items + 1
+                    ! the author's name, then the comment's paragraphs
+                    call add_text(L, p, page_w(p) + PAD + 4.0, top + 4.0 + 8.0, 0.0, 8.0, &
+                        text_family(d, m, rp), rp, trim(d%comments(k)%author), 0, 0, 0)
+                    nf = flow_t()
+                    nf%paging = .false.
+                    nf%page = p
+                    nf%x0 = page_w(p) + PAD + 4.0
+                    nf%width = PANE - 2.0 * PAD - 8.0
+                    nf%y = top + 4.0 + 12.0
+                    nf%at_top = .true.
+                    call layout_blocks(d, m, L, nf, d%comments(k)%blocks)
+                    y = nf%y + 4.0
+                    call add_rect(L, p, page_w(p) + PAD, top, PANE - 2.0 * PAD, y - top, int(z'FFF2AB'), &
+                        behind=.true.)
+                    ! from the commented text to the box
+                    x_end = it%x + it%w
+                    call add_rect(L, p, x_end, it%y + 2.0, page_w(p) + PAD - x_end, 0.5, int(z'E0B000'))
+                    bottom = y
+                end associate
+                if (first > 0) continue
+            end do
+        end do
+    end subroutine comment_balloons
 
     subroutine clip_to_pages(L)
         !! Rectangles and pictures cut at their page's edges, as Word prints
@@ -670,13 +737,28 @@ contains
                 ! fits there together with the start of the paragraph after it
                 if (d%paras(d%blocks(blocks(k))%index)%pp%keep_next == 1 .and. f%paging .and. &
                     .not. f%at_top) then
-                    if (f%y + kept_height(d, m, f, blocks, k) > f%bottom + 0.01) call new_page(L, f)
+                    ! a chain of kept paragraphs taller than a page breaks
+                    ! where pages end, also in the middle of the chain
+                    if (kept_height(d, m, f, blocks, chain_start(k)) > 0.0) then
+                        if (f%y + kept_height(d, m, f, blocks, k) > f%bottom + 0.01) call new_page(L, f)
+                    end if
                 end if
                 call layout_paragraph(d, m, L, f, d%blocks(blocks(k))%index)
             case (BLOCK_TABLE)
                 call layout_table(d, m, L, f, d%blocks(blocks(k))%index)
             end select
         end do
+    contains
+        integer function chain_start(j) result(c)
+            !! The first paragraph of the kept chain that block j is in.
+            integer, intent(in) :: j
+            c = j
+            do while (c > 1)
+                if (d%blocks(blocks(c - 1))%kind /= BLOCK_PARA) exit
+                if (d%paras(d%blocks(blocks(c - 1))%index)%pp%keep_next /= 1) exit
+                c = c - 1
+            end do
+        end function chain_start
     end subroutine layout_blocks
 
     logical function hidden_paragraph(d, k)
@@ -1407,11 +1489,13 @@ contains
         type(lines_t), intent(out) :: ln
         logical, intent(in), optional :: wrap
         integer :: i, j, first, last
-        real :: avail, x, lw, asc, h, lw_tab, text_h, y_line, skip, full
+        real :: avail, x, lw, asc, h, lw_tab, text_h, y_line, skip, full, shrink, spaces_w
         logical :: hard_end, break_page, break_column, wrapping, hyphenate
         real, parameter :: MIN_SIDE = 36.0
         call alloc_lines(ln, 2 * n + 4)
         hyphenate = d%auto_hyphens .and. d%paras(k)%pp%no_hyphens /= 1
+        shrink = 0.0
+        if (d%paras(k)%pp%align == ALIGN_BOTH .and. d%compat >= 15) shrink = 0.2
         full = f%width - right
         wrapping = .false.
         if (present(wrap)) wrapping = wrap .and. f%paging .and. any(wrap_page(1:n_wraps) == f%page)
@@ -1422,6 +1506,7 @@ contains
             x = merge(text_x, left, first == 1)
             avail = full
             skip = 0.0
+            spaces_w = 0.0
             if (wrapping) call around_pictures(x, avail, skip)
             y_line = y_line + skip
             last = first - 1
@@ -1462,8 +1547,10 @@ contains
                         exit
                     end if
                 case default
-                    ! East Asian line breaking lets closing punctuation hang
-                    if (lw + pieces(i)%w - pieces(i)%hang > avail .and. last >= first) then
+                    ! East Asian line breaking lets closing punctuation hang;
+                    ! Word 2013 on fits a word into a justified line by
+                    ! shrinking its spaces by up to a fifth
+                    if (lw + pieces(i)%w - pieces(i)%hang - shrink * spaces_w > avail .and. last >= first) then
                         ! a word that leaves more than the hyphenation zone free
                         ! breaks with a hyphen where its language allows
                         if (hyphenate .and. avail - lw > d%hyphen_zone / 20.0) then
@@ -1481,6 +1568,7 @@ contains
                         exit
                     end if
                     lw = lw + pieces(i)%w + pieces(i)%space
+                    spaces_w = spaces_w + pieces(i)%space
                     last = i
                 end select
                 i = i + 1
@@ -1868,7 +1956,10 @@ contains
                 end if
             end select
         end do
-        free = max(0.0, avail - used)
+        free = avail - used
+        ! a justified line may have its spaces shrunk (Word 2013 on); others
+        ! have no negative free space
+        if (.not. (align == ALIGN_BOTH .and. free < 0.0)) free = max(0.0, free)
         x = f%x0 + x_start
         extra = 0.0
         line_align = align
@@ -1881,7 +1972,7 @@ contains
         case (ALIGN_RIGHT)
             x = x + free
         case (ALIGN_BOTH)
-            if (.not. final .and. gaps > 0) extra = free / real(gaps)
+            if ((.not. final .or. free < 0.0) .and. gaps > 0) extra = free / real(gaps)
         end select
         if (first_line .and. len(d%paras(k)%label) > 0 .and. &
             f%x0 + label_left(d, k, label_w) >= f%clip_left - 0.5) then

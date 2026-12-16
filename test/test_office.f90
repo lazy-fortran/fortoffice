@@ -52,10 +52,13 @@ program test_office
     use fortimg, only: image_t, png_encode
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
-    use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret
+    use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
+        docx_kind_spell
     use ooxml_sample, only: docx_sample
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
+    ! the C interface that c_client.c calls, linked through this use
+    use office_capi
     use office_measure, only: ui_measurer_t
     use fixed_measure_m, only: fixed_t
     implicit none
@@ -75,6 +78,8 @@ program test_office
     call check_selection()
     call check_editing()
     call check_table_editing()
+    call check_editor_commands()
+    call check_spelling()
     call check_markup()
     call check_table_pages()
     call check_cli()
@@ -479,7 +484,8 @@ contains
 
     subroutine check_markup()
         !! Final view: the deletion is gone. Markup view: it is struck through,
-        !! the insertion underlined, both in their authors' colours.
+        !! the insertion underlined, both in their authors' colours, and a
+        !! comment stands in a pane right of the page.
         type(docx_t) :: d
         type(layout_t) :: lay
         type(fixed_t) :: fm
@@ -505,6 +511,17 @@ contains
         end do
         call check(struck, "markup shows a deletion struck through in colour")
         call check(underlined, "markup shows an insertion underlined in colour")
+        ! a comment: in a pane right of the Letter page, level with its text
+        call docx_open(parts_docx('<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>noted</w:t></w:r>' // &
+            '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>', &
+            comments='<w:comment w:id="0" w:author="Ann"><w:p><w:r><w:t>why</w:t></w:r></w:p></w:comment>'), d, st)
+        call layout_document(d, fm, lay, show_markup=.true.)
+        call check(abs(lay%pages(1)%w - (612.0 + 200.0)) < 1.0e-3 .and. item_x(lay, "why") > 612.0 .and. &
+            item_x(lay, "Ann") > 612.0 .and. abs(item_y(lay, "why") - item_y(lay, "noted")) < 30.0, &
+            "a comment in the margin beside its text")
+        call layout_document(d, fm, lay)
+        call check(abs(lay%pages(1)%w - 612.0) < 1.0e-3 .and. item_x(lay, "why") < 0.0, &
+            "no comments in the final view")
     end subroutine check_markup
 
     subroutine check_editing()
@@ -629,6 +646,101 @@ contains
         call check(found, "a picture wider than the text is scaled to the text width")
     end subroutine check_table_editing
 
+    subroutine check_editor_commands()
+        !! The caret by words, paragraphs and to the document's ends; a
+        !! paragraph centred and indented; a word made larger and struck; a
+        !! page break; cut; find and replace; a new empty document.
+        use office_blank, only: blank_docx
+        use fortooxml, only: ALIGN_CENTER, RUN_PAGE_BREAK
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        integer :: pk, idx, n, j
+        logical :: found
+        call write_file(dir // "/commands.docx", docx(para("one two  three") // para("four five") // &
+            para("six"), "Liberation Serif"), st)
+        call k%open(dir // "/commands.docx", st)
+        if (.not. st%ok()) return
+        call docx_kind_caret(k, 1, 0)
+        call docx_kind_move(k, "word")
+        call docx_kind_where(k, pk, idx)
+        call check(pk == 1 .and. idx == 4, "Ctrl+Right to the next word")
+        call docx_kind_move(k, "word")
+        call docx_kind_move(k, "word")
+        call docx_kind_where(k, pk, idx)
+        call check(pk == 1 .and. idx == 14, "Ctrl+Right to the paragraph's end")
+        call docx_kind_move(k, "word_back")
+        call docx_kind_where(k, pk, idx)
+        call check(pk == 1 .and. idx == 9, "Ctrl+Left to the word's start")
+        call docx_kind_move(k, "paragraph")
+        call docx_kind_where(k, pk, idx)
+        call check(pk == 2 .and. idx == 0, "Ctrl+Down to the next paragraph")
+        call docx_kind_move(k, "end")
+        call docx_kind_where(k, pk, idx)
+        call check(pk == 3 .and. idx == 3, "Ctrl+End to the document's end")
+        call docx_kind_move(k, "start")
+        call docx_kind_where(k, pk, idx)
+        call check(pk == 1 .and. idx == 0, "Ctrl+Home to the document's start")
+        call k%run("format.align_center", st)
+        call check(k%doc%paras(1)%pp%align == ALIGN_CENTER, "a paragraph centred")
+        call k%run("format.indent", st)
+        call k%run("format.indent", st)
+        call k%run("format.outdent", st)
+        call check(k%doc%paras(1)%pp%ind_left == 720, "indents increased twice and decreased once")
+        call docx_kind_caret(k, 2, 0)
+        call docx_kind_caret(k, 2, 4, extend=.true.)
+        call k%run("format.grow", st)
+        call check(k%doc%runs(k%doc%paras(2)%first_run)%rp%size == 22, "10 pt text grows to 11 pt")
+        call k%run("edit.cut", st)
+        call check(docx_para_text(k%doc, 2) == " five", "cut removes the selection")
+        call docx_kind_caret(k, 3, 0)
+        call k%run("insert.page_break", st)
+        found = .false.
+        do j = k%doc%paras(3)%first_run, k%doc%paras(3)%first_run + k%doc%paras(3)%n_runs - 1
+            if (k%doc%runs(j)%kind == RUN_PAGE_BREAK) found = .true.
+        end do
+        call check(found, "a page break inserted")
+        call k%replace("five", "5", .true., n)
+        call check(n == 1 .and. docx_para_text(k%doc, 2) == " 5", "replace all")
+        call write_file(dir // "/blank.docx", blank_docx(), st)
+        call k%open(dir // "/blank.docx", st)
+        call check(st%ok() .and. k%doc%n_paras == 1 .and. abs(k%lay%pages(1)%w - 595.3) < 0.1, &
+            "a new document: one paragraph on an A4 page")
+    end subroutine check_editor_commands
+
+    subroutine check_spelling()
+        !! Where English and German Hunspell dictionaries are installed: "Thsi"
+        !! and "tset" are marked in English text, "Haustür" and "Häuser" are
+        !! not in German text, "Hasu" is; a word split over two runs counts whole.
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        logical :: en, de
+        inquire (file="/usr/share/hunspell/en_US.dic", exist=en)
+        inquire (file="/usr/share/hunspell/de_AT.dic", exist=de)
+        if (.not. (en .and. de)) return
+        call write_file(dir // "/spell.docx", docx('<w:p><w:r><w:rPr><w:lang w:val="en-US"/></w:rPr><w:t>' // &
+            'Thsi is a tset of spel</w:t></w:r><w:r><w:rPr><w:lang w:val="en-US"/></w:rPr><w:t>ling.' // &
+            '</w:t></w:r></w:p><w:p><w:r><w:rPr><w:lang w:val="de-AT"/></w:rPr><w:t>Die Haustür der ' // &
+            'Häuser, Hasu.</w:t></w:r></w:p>', "Mono"), st)
+        call k%open(dir // "/spell.docx", st)
+        if (.not. st%ok()) return
+        call docx_kind_spell(k, 1)
+        call check(marked(k, "Thsi") .and. marked(k, "tset") .and. .not. marked(k, "is") .and. &
+            .not. marked(k, "spel") .and. .not. marked(k, "ling."), &
+            "English misspellings marked, a word over two runs whole")
+        call check(.not. marked(k, "Haustür") .and. .not. marked(k, "Häuser,") .and. marked(k, "Hasu."), &
+            "German compounds and forms known, a misspelling marked")
+    end subroutine check_spelling
+
+    logical function marked(k, text)
+        type(docx_kind_t), intent(in) :: k
+        character(*), intent(in) :: text
+        integer :: i
+        marked = .false.
+        do i = 1, k%lay%n_items
+            if (k%lay%items(i)%kind == ITEM_TEXT .and. k%lay%items(i)%text == text) marked = k%wrong(i)
+        end do
+    end function marked
+
     subroutine check_pdf()
         !! The sample (heading, table, picture) exported as PDF: as many pages
         !! as laid out, and where the tools exist, qpdf finds no errors and
@@ -752,12 +864,12 @@ contains
         call check(rule, "a separator line above the footnotes")
     end subroutine check_footnotes
 
-    function parts_docx(body, footnotes, numbering, settings) result(bytes)
+    function parts_docx(body, footnotes, numbering, settings, comments) result(bytes)
         !! A package of 10 pt Mono text on a Letter page with `body`, the
         !! footnotes, numbering and settings parts given, and a picture under
         !! id "p1".
         character(*), intent(in) :: body
-        character(*), intent(in), optional :: footnotes, numbering, settings
+        character(*), intent(in), optional :: footnotes, numbering, settings, comments
         integer(int8), allocatable :: bytes(:), png(:)
         type(zip_writer_t) :: z
         type(image_t) :: img
@@ -781,6 +893,8 @@ contains
             'numbering" Target="numbering.xml"/>'
         if (present(settings)) rels = rels // '<Relationship Id="t1" Type="' // RT // &
             'settings" Target="settings.xml"/>'
+        if (present(comments)) rels = rels // '<Relationship Id="c1" Type="' // RT // &
+            'comments" Target="comments.xml"/>'
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
             'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default ' // &
             'Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' // &
@@ -803,6 +917,8 @@ contains
             '<w:numbering ' // W // '>' // numbering // '</w:numbering>'))
         if (present(settings)) call zip_add(z, "word/settings.xml", str_to_bytes('<?xml version="1.0"?>' // &
             '<w:settings ' // W // '>' // settings // '</w:settings>'))
+        if (present(comments)) call zip_add(z, "word/comments.xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<w:comments ' // W // '>' // comments // '</w:comments>'))
         call zip_add(z, "word/media/p1.png", png)
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // W // &
             ' ' // NS // '><w:body>' // body // '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar ' // &
@@ -820,12 +936,15 @@ contains
         !! of its cell is not drawn; a VML picture takes its style's size, and
         !! one past the page's edge is cut there; a floating table stands at
         !! its place beside the text; a line of spaces is as high as the mark;
-        !! a word that does not fit breaks at a hyphenation point.
+        !! a word that does not fit breaks at a hyphenation point; a justified
+        !! line shrinks its spaces by up to a fifth to take another word; a
+        !! chain of paragraphs kept together that is taller than a page breaks.
         type(docx_t) :: d
         type(layout_t) :: lay
         integer :: i, labels
         real :: x_pic, w_pic, crop_l, y1, y2
         logical :: there
+        character(len=:), allocatable :: chain
         character(len=:), allocatable :: cell, tbl
         call layout(docx('<w:p><w:pPr><w:rPr><w:del w:id="1" w:author="a"/></w:rPr></w:pPr><w:r>' // &
             '<w:t>ab</w:t></w:r></w:p>' // para("cd"), "Mono"), d, lay)
@@ -904,6 +1023,23 @@ contains
         call layout(docx('<w:p><w:pPr><w:rPr><w:sz w:val="6"/></w:rPr></w:pPr><w:r><w:t xml:space=' // &
             '"preserve"> </w:t></w:r></w:p>' // para("next"), "Mono"), d, lay)
         call check(abs(item_y(lay, "next") - (72.0 + 3.6 + 8.0)) < 1.0e-3, "a line of spaces")
+        ! 19 words of 20 pt with 5 pt spaces need 470 pt, 2 pt more than the
+        ! line has: a justified line takes them all by shrinking its spaces
+        call layout(parts_docx('<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>' // words19() // &
+            ' last</w:t></w:r></w:p>', settings='<w:compat><w:compatSetting w:name="compatibilityMode" ' // &
+            'w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>'), d, lay)
+        call check(abs(item_y(lay, "w19a") - item_y(lay, "w01a")) < 1.0e-3 .and. item_y(lay, "last") > &
+            item_y(lay, "w01a") .and. item_x(lay, "w19a") + 20.0 <= 72.0 + 468.0 + 1.0e-3, &
+            "a justified line shrinks its spaces to take another word")
+        ! 60 paragraphs kept with the next, more than a page of 54 lines,
+        ! break where the page ends
+        chain = ""
+        do i = 1, 60
+            chain = chain // para("k" // itoa_t(i), '<w:keepNext/>')
+        end do
+        call layout(docx(chain // para("end"), "Mono"), d, lay)
+        call check(item_page(lay, "k8") == 1 .and. item_page(lay, "k54") == 1 .and. item_page(lay, "k55") == 2, &
+            "a chain of kept paragraphs taller than a page breaks at the page's end")
         ! 17 words of 25 pt leave 43 pt for "hyphenation", which breaks as
         ! "hyphen-" where an English hyphenation dictionary is installed
         inquire (file="/usr/share/hyphen/hyph_en_US.dic", exist=there)
@@ -915,6 +1051,37 @@ contains
                 < 1.0e-3 .and. item_y(lay, "ation") > item_y(lay, "hyphen"), "a word hyphenated at the line's end")
         end if
     end subroutine check_word_quirks
+
+    integer function item_page(lay, text) result(p)
+        type(layout_t), intent(in) :: lay
+        character(*), intent(in) :: text
+        integer :: i
+        p = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == text) p = lay%items(i)%page
+        end do
+    end function item_page
+
+    function itoa_t(v) result(s)
+        integer, intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=12) :: buf
+        write (buf, '(i0)') v
+        s = trim(buf)
+    end function itoa_t
+
+    function words19() result(s)
+        !! "w01a w02a ... w19a".
+        character(len=:), allocatable :: s
+        character(len=4) :: w
+        integer :: k
+        s = ""
+        do k = 1, 19
+            write (w, '(a, i2.2, a)') "w", k, "a"
+            if (k > 1) s = s // " "
+            s = s // w
+        end do
+    end function words19
 
     real function item_x(lay, text) result(x)
         type(layout_t), intent(in) :: lay
@@ -1239,6 +1406,10 @@ contains
         end do
         call check(white > w * h / 4, "a white page fills much of the window")
         call check(dark > 500, "text is drawn on the page")
+        call check(count(all(iand(int(px(1:3, 1:w, h - 24:h)), 255) < 100, dim=1)) > 50, &
+            "a status bar at the window's bottom")
+        call check(count(all(iand(int(px(1:3, 1:w, 1:24)), 255) < 100, dim=1)) > 50, &
+            "a menu bar at the window's top")
         call dump(px, w, h, dir // "/window.ppm")
     end subroutine check_window
 

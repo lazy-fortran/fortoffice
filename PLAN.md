@@ -19,10 +19,9 @@ fortfont F1 follow the first readable version.
       footnotes, comments, floating and EMF/WMF images first show as marked
       boxes.
 - [x] The docx kind on forthost's interface, shown in FortUI's `page_view`.
-- [ ] `fortoffice FILE`: a window with the page view, opened through the
-      native file dialog, later with menu bar, toolbar and status bar from
-      the kind's commands and the application shell. Delivered: the window
-      with a toolbar of the kind's commands and the page view.
+- [x] `fortoffice FILE`: a window with the page view, opened through the
+      native file dialog, with menu bar, toolbar and status bar from the
+      kind's commands.
 - [x] `fortoffice docx info|read|outline|find FILE [--json]`, and
       `fortoffice docx render FILE DIR [DPI]` with the pages as PNG files,
       drawn offscreen as the window draws them.
@@ -58,9 +57,14 @@ U2 and U4.
       fortedit.
 - [x] Proposals as Word tracked changes.
 - [ ] Icons, menu bar, toolbars and the application shell (FortUI U1, U2,
-      U4).
+      U4). Delivered: FortUI's editing icons, a menu bar, an icon toolbar
+      and a status bar built from the kind's commands, New, Save as and a
+      question before closing with unsaved changes. Left: native menus on
+      macOS and the shared shell.
 - [x] Footnote texts and floating images laid out, EMF and WMF drawn.
-- [ ] Comment texts laid out in the margin.
+- [x] Comment texts laid out in the margin.
+- [x] Spelling marked by the installed Hunspell dictionaries of each run's
+      language, compounds of German, Dutch and the Nordic languages included.
 
 References are LibreOffice and OnlyOffice in headless mode, run on the same
 documents with the same fonts installed. Where both agree, fortoffice matches

@@ -18,9 +18,9 @@ source-form = "free"
 [dependencies]
 fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "166d825700f49ca543cc30bc838ec3b07b583c7a" }
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "e1d8effa5f4eb5acdd9d69e78cf1f3a03f392548" }
-fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "ee1489c8049214232f7de4de0a1d051bd8a97ca4" }
+fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "87ed7fcc1dd529133842c84d815dc6f74a911084" }
 forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "57f70c24a797a2989fb891d9f47dc8be1ee9aadf" }
-fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "d0b9e7fd6ec52eb9b122adff03486709e35fc861" }
+fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "6f04054b4f843f0bcbffa49cef919b73e73558c1" }
 fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "03494fa9b7eab68fc4136bae0293c5dbeab33960" }
 fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "0dc044f044da8aa194ab9fa12a409343150752c5" }
 fortpdf = { git = "https://github.com/lazy-fortran/fortpdf.git", rev = "d338036b8117da364fa6fc6c8048f6fd61ede16a" }

@@ -13,7 +13,7 @@ module office_cli
 contains
 
     subroutine docx_command(verb, path, arg, json, m, out, st)
-        !! The output of one verb: read, outline, find, info.
+        !! The output of one verb: read, outline, find, info, layout.
         character(*), intent(in) :: verb, path, arg
         logical, intent(in) :: json
         class(measurer_t), intent(inout) :: m
@@ -34,12 +34,78 @@ contains
             out = find(d, arg, json)
         case ("info")
             out = info(d, path, json, m)
+        case ("layout")
+            out = layout_report(d, m)
         case default
             out = ""
             st%code = 5
-            st%message = "unknown verb " // verb // " (read, outline, find, info)"
+            st%message = "unknown verb " // verb // " (read, outline, find, info, layout)"
         end select
     end subroutine docx_command
+
+    function layout_report(d, m) result(out)
+        !! Where each paragraph of the main document lies, in document order
+        !! with table cells, one line per paragraph: index, first page,
+        !! baseline of its first line in points from the page top, number of
+        !! lines, last page, and the number of ASCII letters and digits, which
+        !! matches paragraphs to another renderer's. Paragraphs without text
+        !! give page 0.
+        use office_layout, only: ITEM_TEXT
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        character(len=:), allocatable :: out
+        type(layout_t) :: lay
+        type(builder_t) :: b
+        integer, allocatable :: first_page(:), last_page(:), lines(:)
+        real, allocatable :: first_y(:)
+        integer :: i, p, n, k
+        character(len=32) :: y
+        call layout_document(d, m, lay)
+        n = d%n_paras
+        allocate (first_page(n), last_page(n), lines(n), first_y(n))
+        first_page = 0
+        last_page = 0
+        lines = 0
+        first_y = 0.0
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                if (it%kind /= ITEM_TEXT .or. it%para < 1 .or. it%run == 0) cycle
+                p = it%para
+                if (first_page(p) == 0 .or. it%page < first_page(p) .or. &
+                    (it%page == first_page(p) .and. it%y < first_y(p))) then
+                    first_page(p) = it%page
+                    first_y(p) = it%y
+                end if
+                last_page(p) = max(last_page(p), it%page)
+            end associate
+        end do
+        do i = 1, lay%n_lines
+            p = lay%line_para(i)
+            if (p >= 1 .and. p <= n) lines(p) = lines(p) + 1
+        end do
+        k = 0
+        do p = 1, n
+            if (d%paras(p)%part /= 1) cycle
+            k = k + 1
+            write (y, '(f0.2)') first_y(p)
+            call b%add(itoa(k) // achar(9) // itoa(first_page(p)) // achar(9) // trim(y) // &
+                achar(9) // itoa(lines(p)) // achar(9) // itoa(last_page(p)) // achar(9) // &
+                itoa(alnum(docx_para_text(d, p))) // achar(10))
+        end do
+        out = b%str()
+    end function layout_report
+
+    pure integer function alnum(s) result(c)
+        character(*), intent(in) :: s
+        integer :: i
+        c = 0
+        do i = 1, len(s)
+            select case (s(i:i))
+            case ('A':'Z', 'a':'z', '0':'9')
+                c = c + 1
+            end select
+        end do
+    end function alnum
 
     function read_text(d, path, json) result(out)
         !! Body paragraphs: one per line, or helpy's JSON with id, index, style, text.

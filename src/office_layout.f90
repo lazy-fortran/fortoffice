@@ -761,6 +761,24 @@ contains
         end function chain_start
     end subroutine layout_blocks
 
+    real function space_before(d, pp) result(sp)
+        !! The space above a paragraph: HTML's automatic 14 pt where the
+        !! paragraph asks for it and the settings allow it, else its own.
+        use fortooxml, only: pprops_t
+        type(docx_t), intent(in) :: d
+        type(pprops_t), intent(in) :: pp
+        sp = tw(pp%space_before)
+        if (pp%auto_before == 1 .and. .not. d%no_html_spacing) sp = 14.0
+    end function space_before
+
+    real function space_after(d, pp) result(sp)
+        use fortooxml, only: pprops_t
+        type(docx_t), intent(in) :: d
+        type(pprops_t), intent(in) :: pp
+        sp = tw(pp%space_after)
+        if (pp%auto_after == 1 .and. .not. d%no_html_spacing) sp = 14.0
+    end function space_after
+
     logical function hidden_paragraph(d, k)
         !! An empty paragraph whose mark is hidden (w:vanish).
         type(docx_t), intent(in) :: d
@@ -788,7 +806,7 @@ contains
             if (d%blocks(blocks(j))%kind /= BLOCK_PARA) exit
             p = d%blocks(blocks(j))%index
             call para_lines(d, m, f, p, ln)
-            if (j > k) total = total + max(0.0, tw(d%paras(p)%pp%space_before) - prev_after)
+            if (j > k) total = total + max(0.0, space_before(d, d%paras(p)%pp) - prev_after)
             upto = ln%n
             if (j > k .and. d%paras(p)%pp%keep_next /= 1) then
                 upto = 1
@@ -800,7 +818,7 @@ contains
                 return
             end if
             if (j > k .and. d%paras(p)%pp%keep_next /= 1) exit
-            prev_after = tw(d%paras(p)%pp%space_after)
+            prev_after = space_after(d, d%paras(p)%pp)
             total = total + prev_after
         end do
     end function kept_height
@@ -1141,8 +1159,8 @@ contains
             left = tw(pp%ind_left)
             right = tw(pp%ind_right)
             firstln = tw(pp%ind_first)
-            before = tw(pp%space_before)
-            after = tw(pp%space_after)
+            before = space_before(d, pp)
+            after = space_after(d, pp)
             align = pp%align
             if (pp%page_break_before == 1 .and. f%paging .and. .not. f%at_top) &
                 call new_page(L, f, hard=.true.)
@@ -1157,7 +1175,7 @@ contains
             end if
         end associate
         ! HTML's automatic space before is not there at a page's or cell's top
-        if (f%at_top .and. d%paras(k)%pp%auto_before == 1) before = 0.0
+        if (f%at_top .and. d%paras(k)%pp%auto_before == 1 .and. .not. d%no_html_spacing) before = 0.0
         if (.not. (f%at_top .and. f%soft_top)) f%y = f%y + before
         call border_top(d%paras(k)%pp%border, f, L, box_top, box_page, joined)
         call anchored_pictures(d, m, L, f, k)
@@ -2107,6 +2125,8 @@ contains
             if (tb%align == 2) x = f%x0 + f%width - colx(ncol + 1)
             ! a floating table at its own place, out of the flow of text
             floating = tb%floating .and. f%paging
+            ! a table in the flow goes below the floating tables and pictures it meets
+            if (.not. floating .and. f%paging) call below_wraps(x, x + colx(ncol + 1))
             if (floating) then
                 y_flow = f%y
                 page0 = f%page
@@ -2140,6 +2160,23 @@ contains
         f%last_style = ""
         f%last_contextual = .false.
     contains
+        subroutine below_wraps(x0, x1)
+            real, intent(in) :: x0, x1
+            integer :: q, guard
+            logical :: moved
+            do guard = 1, 32
+                moved = .false.
+                do q = 1, n_wraps
+                    if (wrap_page(q) /= f%page) cycle
+                    if (wrap_box(1, q) >= x1 .or. wrap_box(2, q) <= x0) cycle
+                    if (wrap_box(3, q) > f%y + 1.0 .or. wrap_box(4, q) <= f%y) cycle
+                    f%y = wrap_box(4, q)
+                    moved = .true.
+                end do
+                if (.not. moved) exit
+            end do
+        end subroutine below_wraps
+
         subroutine float_place(w, xt, yt)
             !! The floating table's left edge and top from w:tblpPr.
             real, intent(in) :: w

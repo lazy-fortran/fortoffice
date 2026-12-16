@@ -92,7 +92,7 @@ module office_docx
     end type docx_kind_t
 
     public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
-        docx_kind_rp, docx_kind_suggestions
+        docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x
 
 contains
 
@@ -1187,14 +1187,56 @@ contains
         if (dir > 0) to%byte = len(self%lay%items(to%item)%text)
     end function line_end
 
+    real function docx_kind_caret_x(self) result(x)
+        !! The caret's horizontal position on its page in points, or -1 when there is none.
+        type(docx_kind_t), intent(inout) :: self
+        x = -1.0
+        if (self%focus%item < 1 .or. self%focus%item > self%lay%n_items) return
+        associate (it => self%lay%items(self%focus%item))
+            x = it%x + caret_dx(self, self%focus)
+        end associate
+    end function docx_kind_caret_x
+
     real function caret_dx(self, at) result(dx)
-        !! The caret's distance from the start of its item.
+        !! The caret's distance from the start of its item, including spaces
+        !! before or after the item when `focus_index` stands in them.
         class(docx_kind_t), intent(inout) :: self
         type(place_t), intent(in) :: at
+        integer :: base, lo, hi, k
+        character(len=:), allocatable :: flat, span
+        logical :: all_spaces
         dx = 0.0
-        if (at%byte <= 0) return
+        if (at%item < 1 .or. at%item > self%lay%n_items) return
         associate (it => self%lay%items(at%item))
-            dx = self%m%advance(trim(it%family), it%bold, it%italic, it%size, it%text(1:min(at%byte, len(it%text))))
+            if (at%byte > 0) &
+                dx = self%m%advance(trim(it%family), it%bold, it%italic, it%size, &
+                    it%text(1:min(at%byte, len(it%text))))
+            if (at%item == self%focus%item .and. at%byte == self%focus%byte .and. &
+                self%focus_para == it%para .and. self%focus_para > 0) then
+                base = edit_of_index(self, at)
+                if (self%focus_index /= base) then
+                    flat = para_flat(self, self%focus_para)
+                    lo = min(base, self%focus_index) + 1
+                    hi = max(base, self%focus_index)
+                    if (lo >= 1 .and. hi <= len(flat)) then
+                        span = flat(lo:hi)
+                        all_spaces = .true.
+                        do k = 1, len(span)
+                            if (span(k:k) /= " ") then
+                                all_spaces = .false.
+                                exit
+                            end if
+                        end do
+                        if (all_spaces) then
+                            if (self%focus_index > base) then
+                                dx = dx + self%m%advance(trim(it%family), it%bold, it%italic, it%size, span)
+                            else
+                                dx = dx - self%m%advance(trim(it%family), it%bold, it%italic, it%size, span)
+                            end if
+                        end if
+                    end if
+                end if
+            end if
         end associate
     end function caret_dx
 
@@ -1380,11 +1422,14 @@ contains
         class(docx_kind_t), intent(inout) :: self
         integer, intent(in) :: page
         real, intent(in) :: x0, y0
+        real :: cx
         if (self%focus%item == 0) return
         if (self%focus%item /= self%anchor%item .or. self%focus%byte /= self%anchor%byte) return
+        if (self%focus_para /= self%anchor_para .or. self%focus_index /= self%anchor_index) return
         associate (it => self%lay%items(self%focus%item))
             if (it%page /= page) return
-            call canvas_rect(x0 + it%x + caret_dx(self, self%focus), y0 + it%y - 0.95 * it%size, &
+            cx = min(max(it%x + caret_dx(self, self%focus), 0.0), self%lay%pages(page)%w - 2.0)
+            call canvas_rect(x0 + cx, y0 + it%y - 0.95 * it%size, &
                 max(0.6, 1.0 / self%pv%zoom), 1.2 * it%size, ui_rgba(0, 0, 0))
         end associate
     end subroutine draw_caret

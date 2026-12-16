@@ -540,6 +540,21 @@ contains
         call check(docx_para_text(k%doc, 1) == "Q cd", "typing replaces the selection")
         call docx_kind_edit(k, "forward", "")
         call check(docx_para_text(k%doc, 1) == "Qcd", "Delete removes the character after the caret")
+        call docx_kind_caret(k, 1, 0)
+        call docx_kind_caret(k, 1, 2, extend=.true.)
+        call k%run("format.bold", st)
+        call check(k%doc%runs(k%doc%paras(1)%first_run)%text == "Qc" .and. &
+            k%doc%runs(k%doc%paras(1)%first_run)%rp%bold == 1 .and. &
+            k%doc%runs(k%doc%paras(1)%first_run + 1)%rp%bold /= 1, "Bold on the selection")
+        call k%run("format.bold", st)
+        call check(k%doc%runs(k%doc%paras(1)%first_run)%rp%bold == 0, "Bold again switches it off")
+        call k%run("edit.undo", st)
+        call check(k%doc%runs(k%doc%paras(1)%first_run)%rp%bold == 1, "formatting is undone")
+        call k%run("format.style.heading1", st)
+        call check(index(k%doc%parts(1)%xml%text, '<w:pStyle w:val="Heading1"/>') > 0, &
+            "a heading style on the selected paragraph")
+        call k%run("edit.undo", st)
+        call k%run("edit.undo", st)
         call k%save(dir // "/edited.docx", st)
         call docx_open_file(dir // "/edited.docx", e, st)
         call check(st%ok() .and. docx_para_text(e, 1) == "Qcd" .and. docx_para_text(e, 2) == "Z", &

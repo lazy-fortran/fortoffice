@@ -51,6 +51,8 @@ module office_layout
         integer :: color = 0          ! 0xRRGGBB
         character(len=:), allocatable :: text
         integer :: para = 0, run = 0, offset = 0, image = 0
+        ! images: the cropped share of each edge, left, top, right, bottom
+        real :: crop(4) = 0.0
     end type item_t
 
     type, public :: page_t
@@ -947,6 +949,22 @@ contains
         f%last_box_page = f%page
     end subroutine border_bottom
 
+    subroutine picture_outline(L, page, r, x, y, w, h)
+        !! A picture's outline around its frame.
+        use fortooxml, only: run_t
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page
+        type(run_t), intent(in) :: r
+        real, intent(in) :: x, y, w, h
+        type(border_t) :: edge
+        if (r%line < 0 .or. r%line_w <= 0) return
+        edge = border_t(style=1, size=max(1, nint(8.0 * real(r%line_w) / 12700.0)), color=r%line)
+        call hline(L, page, x, x + w, y, edge)
+        call hline(L, page, x, x + w, y + h, edge)
+        call vline(L, page, x, y, y + h, edge)
+        call vline(L, page, x + w, y, y + h, edge)
+    end subroutine picture_outline
+
     recursive subroutine draw_box(d, m, L, f, j, x, y)
         !! Shape run j with its top left corner at (x, y): fill, outline and
         !! its text box's blocks inside the insets.
@@ -1065,7 +1083,9 @@ contains
                     call draw_box(d, m, L, f, j, x, y)
                 else
                     call add_image(L, f%page, x, y, w, h, r%image, k, j)
+                    L%items(L%n_items)%crop = real(r%crop) / 100000.0
                     if (r%behind) call to_front_of_page(L, L%n_items)
+                    call picture_outline(L, f%page, r, x, y, w, h)
                 end if
                 if (trim(r%wrap) == "topAndBottom" .and. y + h > f%y) f%y = y + h
             end associate
@@ -1261,6 +1281,8 @@ contains
                     else
                         call add_image(L, f%page, x, base - p%img_h, p%w, p%img_h, &
                             d%runs(p%run)%image, k, p%run)
+                        L%items(L%n_items)%crop = real(d%runs(p%run)%crop) / 100000.0
+                        call picture_outline(L, f%page, d%runs(p%run), x, base - p%img_h, p%w, p%img_h)
                     end if
                     x = x + p%w
                 end select

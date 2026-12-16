@@ -557,15 +557,22 @@ contains
             '</wp:posOffset></wp:positionV><wp:extent cx="1270000" cy="635000"/><wp:wrapTopAndBottom/>' // &
             '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
             '<a:blip r:embed="rId9" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/' // &
-            'relationships"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>' // &
+            'relationships"/><a:srcRect l="50000"/><a:spPr><a:ln w="12700"><a:solidFill><a:srgbClr ' // &
+            'val="FF0000"/></a:solidFill></a:ln></a:spPr></a:graphicData></a:graphic></wp:anchor>' // &
+            '</w:drawing></w:r>' // &
             '<w:r><w:t>below</w:t></w:r></w:p>', "Mono"), d, lay)
         xpic = -1.0
         ytext = -1.0
+        k = 0
         do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_IMAGE) call check(abs(lay%items(i)%crop(1) - 0.5) < 1.0e-6, &
+                "a picture keeps its crop")
+            if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%color == int(z'FF0000')) k = k + 1
             if (lay%items(i)%kind == ITEM_IMAGE) xpic = lay%items(i)%x
             if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "below") ytext = lay%items(i)%y
         end do
         call check(abs(xpic - (612.0 - 100.0)) < 1.0e-3, "an anchored picture aligned right on the page")
+        call check(k == 4, "a picture's outline on its four edges")
         call check(abs(ytext - (72.0 + 50.0 + 8.0)) < 1.0e-3, "text below a picture wrapped top and bottom")
         ! a text box 100 by 50 pt at the margin plus 10 pt, green, insets 0 and 7.2/3.6 pt
         call layout(docx('<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/' // &

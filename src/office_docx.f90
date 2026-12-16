@@ -119,8 +119,13 @@ contains
                         call ensure_picture(self, it%image)
                         if (self%pictures(it%image)%ok) then
                             write (key, '(a, i0)') "img", i
-                            call canvas_image(trim(key), 1, self%pictures(it%image)%rgba, &
-                                x0 + it%x, y0 + it%y, it%w, it%h)
+                            if (any(it%crop > 0.0)) then
+                                call canvas_image(trim(key), 1, cropped(self%pictures(it%image)%rgba, &
+                                    it%crop), x0 + it%x, y0 + it%y, it%w, it%h)
+                            else
+                                call canvas_image(trim(key), 1, self%pictures(it%image)%rgba, &
+                                    x0 + it%x, y0 + it%y, it%w, it%h)
+                            end if
                         else
                             call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, ui_rgba(220, 220, 220))
                         end if
@@ -192,6 +197,23 @@ contains
         end do
         self%pictures(k)%ok = .true.
     end subroutine ensure_picture
+
+    function cropped(rgba, crop) result(part)
+        !! The pixels left after cropping each edge by its share.
+        integer(int32), intent(in) :: rgba(:, :)
+        real, intent(in) :: crop(4)
+        integer(int32), allocatable :: part(:, :)
+        integer :: x0, y0, x1, y1
+        x0 = 1 + nint(crop(1) * size(rgba, 1))
+        y0 = 1 + nint(crop(2) * size(rgba, 2))
+        x1 = size(rgba, 1) - nint(crop(3) * size(rgba, 1))
+        y1 = size(rgba, 2) - nint(crop(4) * size(rgba, 2))
+        x0 = max(1, min(x0, size(rgba, 1)))
+        y0 = max(1, min(y0, size(rgba, 2)))
+        x1 = max(x0, min(x1, size(rgba, 1)))
+        y1 = max(y0, min(y1, size(rgba, 2)))
+        part = rgba(x0:x1, y0:y1)
+    end function cropped
 
     elemental integer function b(v)
         integer(int8), intent(in) :: v

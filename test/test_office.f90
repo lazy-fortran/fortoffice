@@ -57,6 +57,7 @@ program test_office
     use ooxml_sample, only: docx_sample
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
+    use office_prefs, only: prefs_use_dir
     use office_measure, only: ui_measurer_t
     use fixed_measure_m, only: fixed_t
     implicit none
@@ -64,6 +65,8 @@ program test_office
     character(len=:), allocatable :: dir
 
     dir = scratch_dir()
+    ! the tests' recent documents and recovery copies stay in their folder
+    call prefs_use_dir(dir // "/prefs")
     call check_lines()
     call check_lists_tables_breaks()
     call check_spacing()
@@ -78,6 +81,7 @@ program test_office
     call check_table_editing()
     call check_editor_commands()
     call check_spelling()
+    call check_prefs()
     call check_markup()
     call check_table_pages()
     call check_cli()
@@ -765,6 +769,32 @@ contains
             if (k%lay%items(i)%kind == ITEM_TEXT .and. k%lay%items(i)%text == text) marked = k%wrong(i)
         end do
     end function marked
+
+    subroutine check_prefs()
+        !! The documents opened last, newest first and each once, and a
+        !! recovery copy written, found and removed.
+        use office_prefs, only: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, &
+            recovery_ready
+        character(len=1024) :: paths(10)
+        integer :: n, u, ios
+        type(status_t) :: st
+        call prefs_use_dir(dir // "/prefs-check")
+        open (newunit=u, file=dir // "/prefs-check/recent", status="old", iostat=ios)
+        if (ios == 0) close (u, status="delete")
+        call recent_add("/a/one.docx")
+        call recent_add("/b/two.docx")
+        call recent_add("/a/one.docx")
+        call recent_list(paths, n)
+        call check(n == 2 .and. trim(paths(1)) == "/a/one.docx" .and. trim(paths(2)) == "/b/two.docx", &
+            "recent documents newest first, each once")
+        call check(recovery_ready(), "a folder for recovery copies")
+        call write_file(recovery_path("/a/one.docx"), str_to_bytes("x"), st)
+        call check(recovery_exists("/a/one.docx") .and. .not. recovery_exists("/b/two.docx"), &
+            "a recovery copy found for its document")
+        call recovery_drop("/a/one.docx")
+        call check(.not. recovery_exists("/a/one.docx"), "a recovery copy removed")
+        call prefs_use_dir(dir // "/prefs")
+    end subroutine check_prefs
 
     subroutine check_pdf()
         !! The sample (heading, table, picture) exported as PDF: as many pages

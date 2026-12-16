@@ -321,6 +321,36 @@ contains
             if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%color == int(z'FFFF00')) fam = "shaded"
         end do
         call check(fam == "shaded", "run shading behind the text")
+        ! a display fraction: a line of its own, centred on the text width,
+        ! numerator above the bar, denominator below
+        call layout(docx(para("before") // '<w:p><m:oMathPara xmlns:m="http://schemas.openxmlformats.' // &
+            'org/officeDocument/2006/math"><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den>' // &
+            '<m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara></w:p>', "Mono"), d, lay)
+        block
+            real :: bar_x, bar_w, bar_y, ya, yb
+            bar_w = -1.0
+            ya = -1.0
+            yb = -1.0
+            do i = 1, lay%n_items
+                if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%page == 1) then
+                    bar_x = lay%items(i)%x
+                    bar_w = lay%items(i)%w
+                    bar_y = lay%items(i)%y
+                end if
+                if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%para == 2) then
+                    if (ya < 0.0) then
+                        ya = lay%items(i)%y
+                    else
+                        yb = lay%items(i)%y
+                    end if
+                end if
+            end do
+            call check(bar_w > 0.0, "a fraction bar")
+            if (bar_w > 0.0) then
+                call check(abs(bar_x + 0.5 * bar_w - 306.0) < 1.0, "a display equation is centred")
+                call check(ya < bar_y .and. yb > bar_y, "numerator above the bar, denominator below")
+            end if
+        end block
     end subroutine check_word_defaults
 
     subroutine check_word_pages()

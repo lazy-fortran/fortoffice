@@ -47,7 +47,7 @@ program test_office
     !! - a C program reads the same text through the C interface, and an MCP
     !!   client the same outline through `fortoffice mcp`.
     use iso_fortran_env, only: int8
-    use fortstd, only: status_t, str_to_bytes, write_file
+    use fortstd, only: status_t, str_to_bytes, write_file, read_file
     use fortzip, only: zip_writer_t, zip_add, zip_finish
     use fortimg, only: image_t, png_encode
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
@@ -77,6 +77,7 @@ program test_office
     call check_markup()
     call check_table_pages()
     call check_cli()
+    call check_pdf()
     call check_pages_against_libreoffice()
     call check_window()
     call check_c_interface()
@@ -626,6 +627,40 @@ contains
         if (.not. found .and. allocated(k%message)) print '(a)', "insert picture: " // k%message
         call check(found, "a picture wider than the text is scaled to the text width")
     end subroutine check_table_editing
+
+    subroutine check_pdf()
+        !! The sample (heading, table, picture) exported as PDF: as many pages
+        !! as laid out, and where the tools exist, qpdf finds no errors and
+        !! pdftotext gives the text back.
+        use office_pdf, only: export_pdf
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        type(ui_measurer_t) :: m
+        type(status_t) :: st
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: pdf, text
+        character(len=16) :: count
+        call docx_sample(bytes)
+        call docx_open(bytes, d, st)
+        call layout_document(d, m, lay)
+        call export_pdf(d, lay, dir // "/sample.pdf", st)
+        call check(st%ok(), "the sample exports as PDF")
+        call read_file(dir // "/sample.pdf", bytes, st)
+        pdf = transfer(bytes, repeat(" ", size(bytes)))
+        write (count, '("/Count ", i0, " ")') size(lay%pages)
+        call check(index(pdf, trim(count) // " ") > 0, "a PDF page for every laid-out page")
+        call check(index(pdf, "/FontFile2") > 0 .and. index(pdf, "/ToUnicode") > 0 .and. &
+            index(pdf, "/Subtype /Image") > 0, "embedded fonts with ToUnicode, and the picture")
+        if (run("command -v qpdf > /dev/null")) &
+            call check(run("qpdf --check " // dir // "/sample.pdf > /dev/null 2>&1"), "qpdf --check passes")
+        if (run("command -v pdftotext > /dev/null")) then
+            call check(run("pdftotext " // dir // "/sample.pdf " // dir // "/sample-pdf.txt"), "pdftotext reads it")
+            call read_file(dir // "/sample-pdf.txt", bytes, st)
+            text = transfer(bytes, repeat(" ", size(bytes)))
+            call check(index(text, "Coil design review") > 0 .and. index(text, "Quantity") > 0, &
+                "text and table text can be extracted")
+        end if
+    end subroutine check_pdf
 
     subroutine check_selection()
         !! 10 pt characters of 5 pt: a point on a line selects the nearest

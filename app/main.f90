@@ -3,6 +3,7 @@ program fortoffice
     !! fortoffice docx read|outline|info|layout FILE [--json]
     !! fortoffice docx find FILE TEXT [--json]
     !! fortoffice docx render FILE DIR [DPI]         pages as DIR/page-K.png
+    !! fortoffice docx pdf FILE [-o] [OUT.pdf]       pages as PDF (default FILE.pdf)
     !! fortoffice mcp                              MCP server over stdio
     use fortstd, only: status_t
     use office_app, only: office_run
@@ -49,6 +50,7 @@ program fortoffice
             extra = ""
             if (used >= 4) extra = trim(args(4))
             if (verb == "render") call render(path, extra, used)
+            if (verb == "pdf") call pdf(path, used)
             call docx_command(verb, path, extra, json, m, out, st)
             if (.not. st%ok()) then
                 write (0, '(a)') "fortoffice: " // st%message
@@ -83,6 +85,46 @@ contains
         stop
     end subroutine render
 
+    subroutine pdf(path, used)
+        use fortooxml, only: docx_t, docx_open_file
+        use office_layout, only: layout_t, layout_document
+        use office_pdf, only: export_pdf
+        character(*), intent(in) :: path
+        integer, intent(in) :: used
+        character(len=:), allocatable :: out
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        integer :: k
+        out = pdf_name(path)
+        do k = 4, used
+            if (trim(args(k)) /= "-o") out = trim(args(k))
+        end do
+        call docx_open_file(path, d, st)
+        if (st%ok()) then
+            call layout_document(d, m, lay)
+            call export_pdf(d, lay, out, st)
+        end if
+        if (.not. st%ok()) then
+            write (0, '(a)') "fortoffice: " // st%message
+            error stop 1
+        end if
+        print '(i0, a)', size(lay%pages), " pages to " // out
+        stop
+    end subroutine pdf
+
+    function pdf_name(path) result(out)
+        !! FILE.docx as FILE.pdf.
+        character(*), intent(in) :: path
+        character(len=:), allocatable :: out
+        integer :: dot
+        dot = index(path, ".", back=.true.)
+        if (dot > index(path, "/", back=.true.)) then
+            out = path(1:dot) // "pdf"
+        else
+            out = path // ".pdf"
+        end if
+    end function pdf_name
+
     subroutine usage(code)
         integer, intent(in) :: code
         write (merge(6, 0, code == 0), '(a)') &
@@ -90,6 +132,7 @@ contains
             "       fortoffice docx read|outline|info|layout FILE [--json]" // achar(10) // &
             "       fortoffice docx find FILE TEXT [--json]" // achar(10) // &
             "       fortoffice docx render FILE DIR [DPI]" // achar(10) // &
+            "       fortoffice docx pdf FILE [-o OUT.pdf]" // achar(10) // &
             "       fortoffice mcp"
         if (code /= 0) error stop 2
         stop

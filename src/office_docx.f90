@@ -21,6 +21,7 @@ module office_docx
         FILE_IDLE, FILE_ACCEPTED
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
+    use office_pdf, only: export_pdf
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
         document_range, selection_text, selection_boxes, find_next, holds_caret, place_before
     implicit none
@@ -268,7 +269,7 @@ contains
         class(docx_kind_t), intent(in) :: self
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
-        allocate (cmds(29))
+        allocate (cmds(30))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -311,6 +312,7 @@ contains
         cmds(26:28)%enabled = in_table(self)
         cmds(29) = command_t(id="insert.picture", label="Insert picture", icon="insert-image")
         cmds(29)%enabled = self%focus_para > 0
+        cmds(30) = command_t(id="file.export_pdf", label="Export PDF", icon="document-export")
         cmds(14:16)%enabled = self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index
         rp = start_rp(self)
         cmds(14)%checked = rp%bold == 1
@@ -326,6 +328,8 @@ contains
         character(*), intent(in) :: id
         type(status_t), intent(out) :: st
         type(rprops_t) :: rp
+        character(len=:), allocatable :: out
+        integer :: k
         select case (id)
         case ("view.zoom_in")
             call page_view_zoom(self%pv, min(8.0, self%pv%zoom * 1.25))
@@ -354,6 +358,13 @@ contains
             call edit(self, "type", ui_clipboard_text())
         case ("file.save")
             call self%save(self%path, st)
+        case ("file.export_pdf")
+            ! next to the document, as FILE.pdf
+            out = self%path
+            k = index(out, ".", back=.true.)
+            if (k > index(out, "/", back=.true.)) out = out(1:k - 1)
+            call export_pdf(self%doc, self%lay, out // ".pdf", st)
+            self%message = merge("exported " // out // ".pdf", "export failed: " // st%message, st%ok())
         case ("review.track")
             self%tracking = .not. self%tracking
             ! tracked changes show while they are made

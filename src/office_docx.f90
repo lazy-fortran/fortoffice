@@ -8,9 +8,12 @@ module office_docx
     use fortooxml, only: docx_t, docx_open_file, package_part
     use fortimg, only: image_t, image_decode, image_convert
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
-        page_view_zoom, canvas_run, canvas_rect, canvas_image, ui_rgba
+        page_view_zoom, canvas_run, canvas_rect, canvas_image, ui_rgba, ui_clipboard_set, ui_time, &
+        MOD_SHIFT
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
+    use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
+        document_range, selection_text, selection_boxes, find_next
     implicit none
     private
 
@@ -25,6 +28,12 @@ module office_docx
         type(layout_t) :: lay
         type(page_view_t) :: pv
         type(picture_t), allocatable :: pictures(:)
+        ! The selection from `anchor` to `focus`; a drag that started on a page
+        ! moves the focus, a double click selects a word, a third a paragraph.
+        type(place_t) :: anchor, focus
+        logical :: dragging = .false.
+        real :: double_time = -10.0
+        type(ui_measurer_t) :: m
         ! Items in page order: order(start(p):start(p + 1) - 1) are on page p.
         integer, allocatable :: order(:), start(:)
     contains
@@ -32,6 +41,7 @@ module office_docx
         procedure :: view => docx_kind_view
         procedure :: commands => docx_kind_commands
         procedure :: run => docx_kind_run
+        procedure :: find => docx_kind_find
     end type docx_kind_t
 
     public :: make_docx_kind
@@ -86,10 +96,12 @@ contains
     subroutine docx_kind_view(self, id)
         class(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: id
-        integer :: p, j, i
+        integer :: p, j, i, nb
         real :: x0, y0
         character(len=16) :: key
+        type(box_t), allocatable :: boxes(:)
         call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h)
+        call track_pointer(self)
         do p = self%pv%first, self%pv%last
             call page_view_origin(self%pv, p, x0, y0)
             do j = self%start(p), self%start(p + 1) - 1
@@ -115,9 +127,46 @@ contains
                     end select
                 end associate
             end do
+            call selection_boxes(self%lay, self%m, self%anchor, self%focus, p, boxes, nb)
+            do j = 1, nb
+                call canvas_rect(x0 + boxes(j)%x, y0 + boxes(j)%y, boxes(j)%w, boxes(j)%h, &
+                    ui_rgba(51, 136, 255, 90))
+            end do
         end do
         call page_view_end(self%pv)
     end subroutine docx_kind_view
+
+    subroutine track_pointer(self)
+        !! Press, drag, double and triple click on the pages into the selection;
+        !! Shift with a press extends it.
+        class(docx_kind_t), intent(inout) :: self
+        type(place_t) :: at
+        associate (ev => self%pv%events)
+            if (self%pv%pointer_page == 0) return
+            if (.not. (ev%pressed .or. ev%double_clicked .or. (self%dragging .and. &
+                (ev%dragging .or. ev%released)))) return
+            at = hit_place(self%lay, self%m, self%pv%pointer_page, self%pv%pointer_x, &
+                self%pv%pointer_y)
+            if (at%item == 0) return
+            if (ev%double_clicked) then
+                call word_range(self%lay, at, self%anchor, self%focus)
+                self%double_time = ui_time()
+                self%dragging = .false.
+            else if (ev%pressed) then
+                if (ui_time() - self%double_time < 0.5) then
+                    call paragraph_range(self%lay, at, self%anchor, self%focus)
+                    self%dragging = .false.
+                else
+                    if (iand(ev%mods, MOD_SHIFT) == 0) self%anchor = at
+                    self%focus = at
+                    self%dragging = .true.
+                end if
+            else if (self%dragging) then
+                self%focus = at
+                if (ev%released) self%dragging = .false.
+            end if
+        end associate
+    end subroutine track_pointer
 
     subroutine ensure_picture(self, k)
         !! Image k decoded once (PNG or JPEG through fortimg).
@@ -157,7 +206,7 @@ contains
     function docx_kind_commands(self) result(cmds)
         class(docx_kind_t), intent(in) :: self
         type(command_t), allocatable :: cmds(:)
-        allocate (cmds(6))
+        allocate (cmds(8))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -166,6 +215,10 @@ contains
             shortcut="PageUp")
         cmds(5) = command_t(id="go.next_page", label="Next page", icon="go-down", shortcut="PageDown")
         cmds(6) = command_t(id="go.first_page", label="First page", icon="go-top", shortcut="mod+Home")
+        cmds(7) = command_t(id="edit.copy", label="Copy", icon="edit-copy", shortcut="mod+c")
+        cmds(8) = command_t(id="edit.select_all", label="Select all", icon="edit-select-all", &
+            shortcut="mod+a")
+        cmds(7)%enabled = self%anchor%item /= self%focus%item .or. self%anchor%byte /= self%focus%byte
         cmds(3)%checked = self%pv%fit_width
         cmds(4)%enabled = self%pv%page > 1
         cmds(5)%enabled = self%pv%page < self%pv%count
@@ -188,9 +241,28 @@ contains
             call page_view_go(self%pv, min(self%pv%count, self%pv%page + 1))
         case ("go.first_page")
             call page_view_go(self%pv, 1)
+        case ("edit.copy")
+            call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus))
+        case ("edit.select_all")
+            call document_range(self%lay, self%anchor, self%focus)
         case default
             st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
         end select
     end subroutine docx_kind_run
+
+    logical function docx_kind_find(self, needle) result(found)
+        !! Selects the next match of `needle` after the selection and shows its page.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: needle
+        type(place_t) :: a, b, from
+        from = self%focus
+        if (from%item > 0 .and. from%byte == 0 .and. from%item == self%anchor%item .and. &
+            self%anchor%byte == 0) from%byte = 1
+        found = find_next(self%doc, self%lay, from, needle, a, b)
+        if (.not. found) return
+        self%anchor = a
+        self%focus = b
+        call page_view_go(self%pv, self%lay%items(a%item)%page)
+    end function docx_kind_find
 
 end module office_docx

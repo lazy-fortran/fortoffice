@@ -362,6 +362,21 @@ contains
             para("two")), d, lay)
         call check(header_text(lay, 1) == "iii of 2" .and. header_text(lay, 2) == "iv of 2", &
             "page fields show each page's number and the page count")
+        ! a cell merged over two rows with three lines: the rows keep one line
+        ! each, the second grows to hold the third line
+        call layout(docx('<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' // &
+            '<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>' // para("m1") // para("m2") // &
+            para("m3") // '</w:tc><w:tc>' // para("r1") // '</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/>' // &
+            '</w:tcPr><w:p/></w:tc><w:tc>' // para("r2") // '</w:tc></w:tr></w:tbl>' // para("after"), &
+            "Mono"), d, lay)
+        call check(abs(item_y(lay, "r2") - item_y(lay, "r1") - 12.0) < 1.0e-3, &
+            "a vertically merged cell's text does not stretch its first row")
+        call check(abs(item_y(lay, "after") - item_y(lay, "m1") - 36.0) < 1.0e-3, &
+            "the last merged row grows to hold the merged text")
+        call layout(docx(para("a") // '<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr></w:p>' // para("b"), &
+            "Mono"), d, lay)
+        call check(abs(item_y(lay, "b") - item_y(lay, "a") - 12.0) < 1.0e-3, &
+            "an empty paragraph with a hidden mark takes no room")
         pages_before = 0
     end subroutine check_word_pages
 
@@ -498,6 +513,16 @@ contains
         call check(abs(y_note - (720.0 - 12.0 + 8.0)) < 1.0e-3, "a footnote above the bottom margin")
         call check(rule, "a separator line above the footnotes")
     end subroutine check_footnotes
+
+    real function item_y(lay, text) result(y)
+        type(layout_t), intent(in) :: lay
+        character(*), intent(in) :: text
+        integer :: i
+        y = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == text) y = lay%items(i)%y
+        end do
+    end function item_y
 
     function header_text(lay, page) result(t)
         !! The header's words on `page` (items above the top margin), joined by spaces.

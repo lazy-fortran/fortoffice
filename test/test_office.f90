@@ -1470,6 +1470,14 @@ contains
             '</w:rPr><w:t>efgh</w:t></w:r></w:p>', "Mono"), d, lay)
         call check(abs(lay%items(item_index(lay, "efgh"))%w - 0.5 * lay%items(item_index(lay, "abcd"))%w) < 1.0e-3 &
             .and. abs(lay%items(item_index(lay, "efgh"))%scale - 0.5) < 1.0e-6, "characters at half their width")
+        ! contextual spacing drops the space at a cell's top and bottom (Word
+        ! 2024: a row of one such paragraph with 8 pt before and after is one
+        ! line high)
+        call layout(docx('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' // &
+            para("c1", '<w:contextualSpacing/><w:spacing w:before="160" w:after="160"/>') // '</w:tc></w:tr>' // &
+            '<w:tr><w:tc>' // para("c2") // '</w:tc></w:tr></w:tbl>', "Mono"), d, lay)
+        call check(abs(item_y(lay, "c2") - item_y(lay, "c1") - 12.0) < 1.0e-3, &
+            "contextual spacing at a cell's top and bottom")
         ! a line breaks after a hyphen that ends a run (Word 2024)
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("xxxx ", 17) // 'yab</w:t></w:r><w:r>' // &
             '<w:t>c-</w:t></w:r><w:r><w:t>rest</w:t></w:r></w:p>', "Mono"), d, lay)

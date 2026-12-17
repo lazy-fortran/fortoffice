@@ -1500,6 +1500,14 @@ contains
             if (lay%items(i)%text == "line") labels = labels + 1
         end do
         call check(labels == 22, "a multiple's leading past the bottom margin")
+        ! before Word 2013 a 100 % table's cell text spans the text width, its
+        ! cell margins outside (Word 2024: 464.3 pt wide on 453.5 pt of text)
+        call layout(docx('<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblCellMar><w:left w:w="108" ' // &
+            'w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol ' // &
+            'w:w="9000"/></w:tblGrid><w:tr><w:tc>' // para("right", '<w:jc w:val="right"/>') // '</w:tc></w:tr>' // &
+            '</w:tbl>', "Mono"), d, lay)
+        i = item_index(lay, "right")
+        call check(abs(lay%items(i)%x + lay%items(i)%w - 540.0) < 0.01, "a 100 % table's text spans the margins")
         ! a line breaks after a hyphen that ends a run (Word 2024)
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("xxxx ", 17) // 'yab</w:t></w:r><w:r>' // &
             '<w:t>c-</w:t></w:r><w:r><w:t>rest</w:t></w:r></w:p>', "Mono"), d, lay)
@@ -1799,7 +1807,9 @@ contains
                 end if
             end associate
         end do
-        call check(abs(rule - 468.0) < 1.0e-3, "the header's line spans the text width")
+        ! the 100 % table spans the text width and its 5.4 pt cell margins
+        ! before Word 2013 (Word 2024: 464.3 pt on 453.5 pt of text)
+        call check(abs(rule - 478.8) < 1.0e-3, "the header's line spans the text width and the cell margins")
         call check(all(head_pages == 1), "the header row repeats on the second page")
         call check(all(long_pages == 1) .and. lines == 80, "the long row splits between lines")
     end subroutine check_table_pages

@@ -1793,9 +1793,11 @@ contains
             first = last + 1
             if (first > n) then
                 ! a line break that ends the paragraph leaves its mark on a line of
-                ! its own; after a page break the mark stays beside the break
+                ! its own, and so does a column break, in the next column (Word);
+                ! after a page break the mark stays beside the break
                 if (hard_end .and. n > 0) then
-                    if (pieces(n)%kind == RUN_BREAK) then
+                    if (pieces(n)%kind == RUN_BREAK .or. (pieces(n)%kind == RUN_COLUMN_BREAK .and. &
+                        f%paging .and. f%ncol > 1)) then
                         ln%n = ln%n + 1
                         ln%first(ln%n) = n + 1
                         ln%last(ln%n) = n

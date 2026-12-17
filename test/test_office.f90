@@ -1092,6 +1092,14 @@ contains
             'w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>' // &
             '<w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>'), d, lay)
         call check(abs(item_y(lay, "b") - item_y(lay, "a") - 18.0) < 1.0e-3, "lines snap to the document grid")
+        ! a column break that ends a paragraph leaves the paragraph's mark on a
+        ! line of the next column, as Word sets it: x one line (12 pt) below
+        ! the column's top
+        call layout(docx('<w:p><w:r><w:t>a</w:t><w:br w:type="column"/></w:r></w:p>' // para("x"), "Mono", &
+            sect='<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" ' // &
+            'w:bottom="1440" w:left="1440"/><w:cols w:num="2" w:space="720"/></w:sectPr>'), d, lay)
+        call check(item_x(lay, "x") > 300.0 .and. abs(item_y(lay, "x") - item_y(lay, "a") - 12.0) < 1.0e-3, &
+            "a column break's paragraph mark on a line of the next column")
         bdr = '<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="0"/></w:pBdr>'
         call layout(header_doc(.false., header='<w:p><w:pPr>' // bdr // '</w:pPr></w:p>', &
             footer='<w:p><w:r><w:rPr><w:shd w:fill="FFFF00"/></w:rPr><w:t>f</w:t></w:r></w:p>'), d, lay)

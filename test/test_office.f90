@@ -1461,6 +1461,13 @@ contains
             abs(item_y(lay, "r3") - item_y(lay, "r2") - 20.0) < 1.0e-3 .and. &
             abs(item_y(lay, "end") - item_y(lay, "r3") - 15.0) < 1.0e-3, &
             "rows of at least and of exactly a height with their lines, the last line below")
+        ! a page break in a table cell is ignored, the text after it goes on
+        ! in the same line (Word 2024)
+        call layout(docx('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r>' // &
+            '<w:t xml:space="preserve">a </w:t><w:br w:type="page"/><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' // &
+            para("end"), "Mono"), d, lay)
+        call check(abs(item_y(lay, "b") - item_y(lay, "a")) < 1.0e-3 .and. size(lay%pages) == 1, &
+            "a page break in a table cell is ignored")
         ! spaces after a full line stand past its end and open no line
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("a", 93) // ' </w:t></w:r><w:r>' // &
             '<w:t xml:space="preserve">  </w:t></w:r></w:p>' // para("after"), "Mono"), d, lay)

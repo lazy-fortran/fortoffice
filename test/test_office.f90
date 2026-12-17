@@ -59,7 +59,7 @@ program test_office
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
         docx_kind_spell, docx_kind_suggestions, docx_kind_caret_x
     use ooxml_sample, only: docx_sample
-    use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
+    use office_layout, only: layout_t, layout_document, layout_slides, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
     use office_prefs, only: prefs_use_dir
     use office_measure, only: ui_measurer_t
@@ -90,6 +90,7 @@ program test_office
     call check_empty_file()
     call check_top_figure()
     call check_math_spacing()
+    call check_slides()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1128,6 +1129,48 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_slides()
+        !! A slide of 720 by 540 pt with a red box of 144 by 72 pt at (72, 36)
+        !! whose text is anchored in the middle: one page of the slide's size,
+        !! the box's fill, and the text's line centred in the box.
+        use fortooxml, only: pptx_t, pptx_open
+        use fortdoc, only: shape_t, SHAPE_RECT, ANCHOR_MIDDLE, BLOCK_PARA, slide_t, doc_add_shape, doc_add_para, &
+            doc_add_run, doc_add_block, pprops_t, rprops_t
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        type(shape_t) :: s
+        integer :: sh, p, r, i
+        real :: y_text, red_y, red_h
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        s = shape_t(kind=SHAPE_RECT, x=914400_8, y=457200_8, cx=1828800_8, cy=914400_8, fill=int(z'FF0000'), &
+            anchor=ANCHOR_MIDDLE, insets=0_8)
+        sh = doc_add_shape(d, s)
+        p = doc_add_para(d, pprops_t(space_before=0, space_after=0, line=240, line_rule=0), rprops_t(size=20))
+        r = doc_add_run(d, RUN_TEXT, "mid", rprops_t(size=20))
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        allocate (d%slides(1))
+        d%slides(1)%shapes = [sh]
+        allocate (d%sections(0), d%body(0))
+        call layout_slides(d, m, lay)
+        call check(size(lay%pages) == 1 .and. abs(lay%pages(1)%w - 720.0) < 1.0e-3 .and. &
+            abs(lay%pages(1)%h - 540.0) < 1.0e-3, "a slide is a page of its size")
+        red_y = -1.0
+        y_text = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%color == int(z'FF0000')) then
+                red_y = lay%items(i)%y
+                red_h = lay%items(i)%h
+            end if
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "mid") y_text = lay%items(i)%y
+        end do
+        call check(abs(red_y - 36.0) < 1.0e-3 .and. abs(red_h - 72.0) < 1.0e-3, "a shape's fill at its frame")
+        ! a 10 pt line 12 pt high centred in 72 pt: top at 30, baseline 8 below
+        call check(abs(y_text - (36.0 + 30.0 + 8.0)) < 1.0e-2, "text anchored in the middle of its shape")
+    end subroutine check_slides
 
     subroutine check_math_spacing()
         !! In the math font at 10 pt: "a=b" takes 5/18 em of space on either

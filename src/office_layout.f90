@@ -6,6 +6,7 @@ module office_layout
     !! serves the desktop (fortfont), a browser host and tests. Every text item
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
+    use fortdoc, only: SHAPE_PICTURE, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
         CHANGE_DELETE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
@@ -157,7 +158,7 @@ module office_layout
     ! markup view: deletions shown struck, insertions underlined, comments marked
     logical, save :: markup = .false.     ! the footnote separator's paragraph
 
-    public :: layout_document, text_family, picture_size
+    public :: layout_document, layout_slides, text_family, picture_size
 
 contains
 
@@ -1490,6 +1491,111 @@ contains
         call vline(L, page, x, y, y + h, edge)
         call vline(L, page, x + w, y, y + h, edge)
     end subroutine picture_outline
+
+    subroutine layout_slides(d, m, L)
+        !! A presentation's slides as pages: each slide's background, then
+        !! its shapes in order (fill, outline, picture, and text laid out in
+        !! the frame less its insets, anchored at the top, middle or bottom).
+        class(document_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(out) :: L
+        type(flow_t) :: f
+        integer :: k, j
+        real :: w, h
+        markup = .false.
+        n_wraps = 0
+        allocate (L%pages(0), L%items(1024), L%images(8))
+        allocate (L%line_first(256), L%line_para(256), L%line_top(256), L%line_bottom(256))
+        allocate (L%note_page(1))
+        L%note_page = 0
+        w = real(d%slide_w) / 12700.0
+        h = real(d%slide_h) / 12700.0
+        if (allocated(d%slides)) then
+            do k = 1, size(d%slides)
+                if (d%slides(k)%hidden) cycle
+                L%pages = [L%pages, page_t(w=w, h=h, section=1, first=.true., number=size(L%pages) + 1)]
+                f%page = size(L%pages)
+                f%page_w = w
+                f%page_h = h
+                f%paging = .false.
+                if (d%slides(k)%background >= 0 .and. d%slides(k)%background /= int(z'FFFFFF')) &
+                    call add_rect(L, f%page, 0.0, 0.0, w, h, d%slides(k)%background)
+                do j = 1, size(d%slides(k)%shapes)
+                    call draw_shape(d, m, L, f, d%slides(k)%shapes(j))
+                end do
+            end do
+        end if
+        if (size(L%pages) == 0) L%pages = [page_t(w=w, h=h)]
+        call put_behind(L)
+    end subroutine layout_slides
+
+    recursive subroutine draw_shape(d, m, L, f, k)
+        !! Shape k of the document on page f%page.
+        class(document_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(in) :: f
+        integer, intent(in) :: k
+        type(flow_t) :: cf
+        type(border_t) :: edge
+        real :: x, y, w, h, top, used, room, dy
+        integer :: first, j
+        associate (s => d%shapes(k))
+            x = real(s%x) / 12700.0
+            y = real(s%y) / 12700.0
+            w = real(s%cx) / 12700.0
+            h = real(s%cy) / 12700.0
+            if (s%kind == SHAPE_PICTURE) then
+                if (len(s%image) > 0) call add_image(L, f%page, x, y, w, h, s%image, 0, 0)
+                return
+            end if
+            if (s%fill >= 0) call add_rect(L, f%page, x, y, w, h, s%fill)
+            if (s%line >= 0 .and. s%line_w > 0) then
+                edge = border_t(style=1, size=max(1, nint(8.0 * real(s%line_w) / 12700.0)), color=s%line)
+                if (s%kind == SHAPE_LINE) then
+                    if (h < 0.5) then
+                        call hline(L, f%page, x, x + w, y, edge)
+                    else if (w < 0.5) then
+                        call vline(L, f%page, x, y, y + h, edge)
+                    end if
+                else
+                    call hline(L, f%page, x, x + w, y, edge)
+                    call hline(L, f%page, x, x + w, y + h, edge)
+                    call vline(L, f%page, x, y, y + h, edge)
+                    call vline(L, f%page, x + w, y, y + h, edge)
+                end if
+            end if
+            do j = 1, size(s%children)
+                call draw_shape(d, m, L, f, s%children(j))
+            end do
+            if (size(s%blocks) == 0) return
+            cf = f
+            cf%paging = .false.
+            cf%x0 = x + real(s%insets(1)) / 12700.0
+            cf%width = max(1.0, w - real(s%insets(1) + s%insets(3)) / 12700.0)
+            if (.not. s%wrap) cf%width = 10000.0
+            top = y + real(s%insets(2)) / 12700.0
+            cf%y = top
+            cf%top = top
+            cf%at_top = .true.
+            cf%soft_top = .true.
+            cf%last_after = 0.0
+            cf%last_style = ""
+            cf%last_contextual = .false.
+            cf%last_bordered = .false.
+            cf%ncol = 1
+            first = L%n_items + 1
+            call layout_blocks(d, m, L, cf, s%blocks)
+            used = cf%y - top
+            room = h - real(s%insets(2) + s%insets(4)) / 12700.0
+            dy = 0.0
+            select case (s%anchor)
+            case (ANCHOR_MIDDLE); dy = (room - used) / 2
+            case (ANCHOR_BOTTOM); dy = room - used
+            end select
+            if (dy /= 0.0 .and. L%n_items >= first) call move_items(L, first, 0.0, dy, f%page)
+        end associate
+    end subroutine draw_shape
 
     recursive subroutine draw_box(d, m, L, f, j, x, y)
         !! Shape run j with its top left corner at (x, y): fill, outline and

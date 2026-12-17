@@ -8,6 +8,7 @@ module office_docx
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
     use fortodf, only: odt_t, odt_open_file
+    use fortooxml, only: pptx_t, pptx_open_file
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
         docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
@@ -27,7 +28,7 @@ module office_docx
     use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
-    use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
+    use office_layout, only: layout_t, layout_document, layout_slides, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
@@ -55,6 +56,9 @@ module office_docx
         ! an OpenDocument text, shown and printed but not edited yet
         type(odt_t) :: odt
         logical :: odf = .false.
+        ! a PowerPoint presentation, its slides shown and printed as pages
+        type(pptx_t) :: pptx
+        logical :: slides = .false.
         type(layout_t) :: lay
         type(page_view_t) :: pv
         type(picture_t), allocatable :: pictures(:)
@@ -119,7 +123,13 @@ contains
         type(ui_measurer_t) :: m
         self%path = path
         self%odf = ends_with(path, ".odt")
-        if (self%odf) then
+        self%slides = ends_with(path, ".pptx")
+        if (self%slides) then
+            call pptx_open_file(path, self%pptx, st)
+            if (.not. st%ok()) return
+            call layout_slides(self%pptx, m, self%lay)
+            self%words = 0
+        else if (self%odf) then
             call odt_open_file(path, self%odt, st)
             if (.not. st%ok()) return
             call layout_document(self%odt, m, self%lay)
@@ -322,14 +332,18 @@ contains
         real :: w, h
         if (self%pictures(k)%tried) return
         self%pictures(k)%tried = .true.
-        if (self%odf) then
+        if (self%slides) then
+            call self%pptx%image(trim(self%lay%images(k)), data, st)
+        else if (self%odf) then
             call self%odt%image(trim(self%lay%images(k)), data, st)
         else
             call package_part(self%doc%pkg, trim(self%lay%images(k)), data, st)
         end if
         if (.not. st%ok()) return
         call picture_size(self%lay, k, w, h)
-        if (self%odf) then
+        if (self%slides) then
+            call picture_decode(self%pptx, data, w, h, img, status)
+        else if (self%odf) then
             call picture_decode(self%odt, data, w, h, img, status)
         else
             call picture_decode(self%doc, data, w, h, img, status)

@@ -84,6 +84,7 @@ program test_office
     call check_leaders()
     call check_form_blanks()
     call check_empty_file()
+    call check_top_figure()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1103,6 +1104,24 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_top_figure()
+        !! A picture 50 pt high at the top of the margin, wrapped top and
+        !! bottom, anchored in the second paragraph: the first paragraph's
+        !! text, laid out before it, moves below it as in Word.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        call layout(docx(para("first") // '<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:positionH relativeFrom="margin">' // &
+            '<wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="margin"><wp:align>top' // &
+            '</wp:align></wp:positionV><wp:extent cx="1270000" cy="635000"/><wp:wrapTopAndBottom/>' // &
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
+            '<a:blip r:embed="rId9" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>' // &
+            '<w:r><w:t>second</w:t></w:r></w:p>', "Mono"), d, lay)
+        call check(item_y(lay, "first") > 72.0 + 50.0 .and. item_y(lay, "second") > item_y(lay, "first"), &
+            "text laid out before a figure at the top of the page moves below it")
+    end subroutine check_top_figure
 
     subroutine check_empty_file()
         !! An empty .docx file opens as a new document of one page.

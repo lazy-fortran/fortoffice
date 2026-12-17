@@ -1556,6 +1556,14 @@ contains
                     if (r%behind) call to_front_of_page(L, L%n_items)
                     call picture_outline(L, f%page, r, x, y, w, h)
                 end if
+                ! a picture on its own lines above where the text has got to on
+                ! the page (placed at the top of the page or margin): the text
+                ! below its top moves down under it, as Word lays the page again
+                if (trim(r%wrap) == "topAndBottom" .and. f%paging .and. .not. r%behind .and. &
+                    (trim(r%v_rel) == "page" .or. trim(r%v_rel) == "margin") .and. &
+                    y < f%y - 0.01 .and. y >= f%top - 0.01) &
+                    call push_below(L, f, y + real(r%dy - r%dist(2)) / 12700.0, &
+                    h + real(r%dist(2) + r%dist(4)) / 12700.0, L%n_items)
                 if (trim(r%wrap) == "topAndBottom" .and. y + h > f%y) f%y = y + h
                 if (f%paging .and. n_wraps < MAX_WRAPS .and. .not. r%behind .and. &
                     (trim(r%wrap) == "square" .or. trim(r%wrap) == "tight" .or. &
@@ -1571,6 +1579,22 @@ contains
             end associate
         end do
     end subroutine anchored_pictures
+
+    subroutine push_below(L, f, top, room, picture)
+        !! The items of the flow's page from `top` down, except the picture,
+        !! moved down by `room`, and the flow with them.
+        type(layout_t), intent(inout) :: L
+        type(flow_t), intent(inout) :: f
+        real, intent(in) :: top, room
+        integer, intent(in) :: picture
+        integer :: i
+        do i = L%n_items, 1, -1
+            if (L%items(i)%page /= f%page) exit
+            if (i == picture) cycle
+            if (L%items(i)%y + 0.01 >= top) L%items(i)%y = L%items(i)%y + room
+        end do
+        f%y = f%y + room
+    end subroutine push_below
 
     subroutine break_lines(d, m, f, k, pieces, n, text_x, left, right, mark_asc, mark_h, ln, wrap)
         !! The lines of paragraph k, filled greedily word by word. With

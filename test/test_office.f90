@@ -1019,8 +1019,8 @@ contains
         !! widths keeps them past the margin; a multiple of line spacing adds
         !! its share of the text's line, not of a picture's; a footnote
         !! referenced in a table cell goes to the cell's page; a list label left
-        !! of its cell is not drawn; a VML picture takes its style's size, and
-        !! one past the page's edge is cut there; a floating table stands at
+        !! of its cell is not drawn; a VML picture takes its style's size,
+        !! w:position lowers it, and one past the page's edge is cut there; a floating table stands at
         !! its place beside the text; a line of spaces is as high as the mark;
         !! a word that does not fit breaks at a hyphenation point; a justified
         !! line shrinks its spaces by up to a fifth to take another word; a
@@ -1029,7 +1029,7 @@ contains
         !! 14 pt, none at a page's top.
         type(docx_t) :: d
         type(layout_t) :: lay
-        integer :: i, labels
+        integer :: i, k, labels
         real :: x_pic, w_pic, crop_l, y1, y2
         logical :: there
         character(len=:), allocatable :: chain
@@ -1065,6 +1065,18 @@ contains
         y2 = item_y(lay, "after")
         call check(abs(y2 - (72.0 + 50.0 + 4.0 + 6.0 + 8.0)) < 1.0e-3, &
             "line spacing scales the text's line, not the picture")
+        ! lowered by 6 pt (w:position -12): the picture 6 pt further below the
+        ! text before it than without
+        do k = 1, 2
+            call layout(parts_docx('<w:p><w:r><w:t>a</w:t></w:r><w:r><w:rPr><w:position w:val="' // &
+                trim(merge("0  ", "-12", k == 1)) // '"/></w:rPr><w:pict><v:shape style="width:100pt;' // &
+                'height:50pt"><v:imagedata r:id="p1"/></v:shape></w:pict></w:r></w:p>'), d, lay)
+            do i = 1, lay%n_items
+                if (lay%items(i)%kind == ITEM_IMAGE) y1 = lay%items(i)%y + lay%items(i)%h
+            end do
+            if (k == 1) y2 = y1 - item_y(lay, "a")
+        end do
+        call check(abs(y1 - item_y(lay, "a") - y2 - 6.0) < 1.0e-3, "w:position lowers an inline picture")
         call layout(parts_docx('<w:p><w:r><w:pict><v:shape style="position:absolute;margin-left:-20pt;' // &
             'margin-top:0;width:100pt;height:50pt;mso-position-horizontal-relative:page"><v:imagedata ' // &
             'r:id="p1"/></v:shape></w:pict></w:r></w:p>'), d, lay)

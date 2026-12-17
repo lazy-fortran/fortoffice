@@ -7,10 +7,12 @@ module office_measurer
 
     type, abstract, public :: measurer_t
     contains
+
         procedure(advance_i), deferred :: advance
         procedure(metrics_i), deferred :: metrics
         procedure :: has_family => any_family
         procedure :: installed => any_family
+        procedure :: covers => any_char
     end type measurer_t
 
     abstract interface
@@ -41,5 +43,15 @@ contains
         character(*), intent(in) :: family
         any_family = .true.
     end function any_family
+
+    logical function any_char(self, family, codepoint)
+        !! Whether the font that draws `family` has a glyph for `codepoint`;
+        !! measurers without fonts have them all.
+        class(measurer_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        integer, intent(in) :: codepoint
+        any_char = .true.
+        if (len(family) < 0 .or. codepoint < 0) any_char = .false.
+    end function any_char
 
 end module office_measurer

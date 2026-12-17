@@ -77,6 +77,7 @@ program test_office
     call check_word_pages()
     call check_footnotes()
     call check_word_quirks()
+    call check_east_asian()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1011,6 +1012,53 @@ contains
             'w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'))
         call zip_finish(z, bytes)
     end function parts_docx
+
+    subroutine check_east_asian()
+        !! Chinese text of 10 pt Mono characters 15 pt wide (three bytes of
+        !! 5 pt), 31 to the 468 pt line: lines break between any two
+        !! characters but not before a full stop, which goes to the next line
+        !! with the character before it; the characters are in the East Asian
+        !! font (SimSun for a document without one), "ab" in the run's.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: han, stop_mark
+        integer :: i, first_line, second_line
+        real :: y0
+        han = achar(228) // achar(184) // achar(173)          ! U+4E2D
+        stop_mark = achar(227) // achar(128) // achar(130)    ! U+3002
+        call layout(docx(para("ab" // repeat(han, 40)), "Mono"), d, lay)
+        y0 = item_y(lay, "ab")
+        first_line = 0
+        second_line = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT .or. lay%items(i)%text /= han) cycle
+            if (abs(lay%items(i)%y - y0) < 1.0e-3) then
+                first_line = first_line + 1
+            else
+                second_line = second_line + 1
+            end if
+        end do
+        call check(first_line == 30 .and. second_line == 10, "Chinese lines break between characters")
+        call check(trim(lay%items(item_index(lay, han))%family) == "SimSun" .and. &
+            trim(lay%items(item_index(lay, "ab"))%family) == "Mono", "Chinese characters in the East Asian font")
+        call layout(docx(para("ab" // repeat(han, 30) // stop_mark // repeat(han, 5)), "Mono"), d, lay)
+        first_line = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT .or. lay%items(i)%text /= han) cycle
+            if (abs(lay%items(i)%y - item_y(lay, "ab")) < 1.0e-3) first_line = first_line + 1
+        end do
+        call check(first_line == 29 .and. item_y(lay, han // stop_mark) > item_y(lay, "ab") + 1.0, &
+            "a full stop does not begin a line: it takes the character before along")
+    end subroutine check_east_asian
+
+    integer function item_index(lay, text) result(k)
+        type(layout_t), intent(in) :: lay
+        character(*), intent(in) :: text
+        do k = 1, lay%n_items
+            if (lay%items(k)%kind == ITEM_TEXT .and. lay%items(k)%text == text) return
+        end do
+        k = 1
+    end function item_index
 
     subroutine check_word_quirks()
         !! Word's rules, with 10 pt Mono text of 5 pt characters and 12 pt lines:

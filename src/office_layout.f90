@@ -1277,7 +1277,8 @@ contains
         character(len=:), allocatable :: family
         real :: box_top
         integer :: box_page
-        logical :: joined
+        logical :: joined, page_broke
+        page_broke = .false.
         associate (pp => d%paras(k)%pp)
             left = tw(pp%ind_left)
             right = tw(pp%ind_right)
@@ -1319,7 +1320,7 @@ contains
         call place_lines()
         call border_bottom(d%paras(k)%pp%border, f, L, box_top, box_page, joined, &
             f%x0 + left - 0.0, f%x0 + f%width - right)
-        if (f%at_top .and. f%soft_top) then
+        if (f%at_top .and. page_broke) then
             ! the paragraph ended with a page break: its space after stays
             ! on the page before (Word)
             after = 0.0
@@ -1395,6 +1396,7 @@ contains
                     ! before is dropped (Word 2024, all compatibility modes)
                     call new_page(L, f, hard=.true.)
                     f%soft_top = .true.
+                    page_broke = .true.
                 end if
                 if (ln%col(j) .and. f%paging) call new_page(L, f)
             end do

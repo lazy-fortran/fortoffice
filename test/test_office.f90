@@ -85,6 +85,7 @@ program test_office
     call check_form_blanks()
     call check_empty_file()
     call check_top_figure()
+    call check_math_spacing()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1104,6 +1105,35 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_math_spacing()
+        !! In 10 pt Mono, where a math italic letter (four bytes) is 20 pt
+        !! and "=" 5 pt: "a=b" takes 5/18 em of space on either side of the
+        !! relation, so "z" after it starts at 72 + 45 + 5.56 pt; two display
+        !! equations of one m:oMathPara start at the same place, the wider
+        !! centred.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(*), parameter :: M = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        integer :: i
+        real :: x1, x2
+        call layout(docx('<w:p><m:oMath ' // M // '><m:r><m:t>a=b</m:t></m:r></m:oMath><w:r><w:t>z</w:t>' // &
+            '</w:r></w:p>', "Mono"), d, lay)
+        call check(abs(item_x(lay, "z") - (72.0 + 45.0 + 2.0 * 50.0 / 18.0)) < 1.0e-2, &
+            "thick spaces around a relation")
+        call layout(docx('<w:p><m:oMathPara ' // M // '><m:oMath><m:r><m:t>a</m:t></m:r></m:oMath>' // &
+            '<m:oMath><m:r><m:t>bbb</m:t></m:r></m:oMath></m:oMathPara></w:p>', "Mono"), d, lay)
+        x1 = -1.0
+        x2 = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT) cycle
+            if (index(lay%items(i)%text, achar(240)) /= 1) cycle
+            if (len(lay%items(i)%text) == 4) x1 = lay%items(i)%x
+            if (len(lay%items(i)%text) == 12) x2 = lay%items(i)%x
+        end do
+        call check(x1 > 0.0 .and. abs(x1 - x2) < 1.0e-3 .and. abs(x2 - (72.0 + 0.5 * (468.0 - 60.0))) < 1.0e-2, &
+            "display equations of a group left-aligned, the group centred")
+    end subroutine check_math_spacing
 
     subroutine check_top_figure()
         !! A picture 50 pt high at the top of the margin, wrapped top and

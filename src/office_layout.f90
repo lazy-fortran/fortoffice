@@ -14,7 +14,7 @@ module office_layout
         BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font, docx_font_ea, docx_font_ea_default, docx_font_cs
     use office_measurer, only: measurer_t
     use office_bidi, only: is_rtl_char, is_strong_ltr, rtl_visual
-    use office_math, only: mbox_t, math_box, math_family, MOP_TEXT, MOP_RULE
+    use office_math, only: mbox_t, math_equation, math_family, MOP_TEXT, MOP_RULE
     implicit none
     private
 
@@ -993,7 +993,7 @@ contains
                 case (RUN_MATH)
                     block
                         type(mbox_t) :: mb
-                        call math_box(d%math, m, math_family(m), r%math, size, r%display, mb)
+                        call math_equation(d%math, m, math_family(m), r%math, size, r%display, mb)
                         call grow(pieces, n)
                         n = n + 1
                         pieces(n)%kind = RUN_MATH
@@ -2032,7 +2032,7 @@ contains
         character(len=:), allocatable :: fam
         integer :: i, colour
         fam = math_family(m)
-        call math_box(d%math, m, fam, d%runs(p%run)%math, p%size, d%runs(p%run)%display, mb)
+        call math_equation(d%math, m, fam, d%runs(p%run)%math, p%size, d%runs(p%run)%display, mb)
         rp = d%runs(p%run)%rp
         rp%italic = 0
         rp%underline = 0
@@ -2092,8 +2092,9 @@ contains
         type(piece_t), intent(in) :: pieces(:)
         real, intent(in) :: x_start, avail, base, label_w
         logical, intent(in) :: final, first_line
-        real :: used, free, extra, x, x_tab
+        real :: used, free, extra, x, x_tab, widest
         integer :: i, gaps, line_align, caret_run, n0, leader
+        logical :: group
         logical :: has_visible
         type(rprops_t) :: shown, anchor_rp
         n0 = L%n_items
@@ -2118,9 +2119,21 @@ contains
         x = f%x0 + x_start
         extra = 0.0
         line_align = align
+        group = .false.
         do i = first, last
-            if (pieces(i)%display) line_align = ALIGN_CENTER
+            if (pieces(i)%display) group = .true.
         end do
+        if (group) then
+            ! Word's centred group (m:defJc centerGroup): the paragraph's
+            ! display equations stand left-aligned under each other, the
+            ! widest one centred
+            widest = 0.0
+            do i = first, last
+                if (pieces(i)%display) widest = max(widest, group_width(pieces, i))
+            end do
+            x = x + max(0.0, 0.5 * (avail - x_start - widest))
+            line_align = 0
+        end if
         select case (line_align)
         case (ALIGN_CENTER)
             x = x + 0.5 * free
@@ -2218,6 +2231,34 @@ contains
         end do
         call visual_order(L, n0 + 1, f%x0 + x_start, f%x0 + avail, d%paras(k)%pp%bidi == 1)
     end subroutine emit_line
+
+    real function group_width(pieces, i) result(w)
+        !! The widest display equation of those next to piece i with nothing
+        !! but line breaks and empty text between them: one m:oMathPara.
+        type(piece_t), intent(in) :: pieces(:)
+        integer, intent(in) :: i
+        integer :: j
+        w = pieces(i)%w
+        do j = i - 1, 1, -1
+            if (pieces(j)%display) then
+                w = max(w, pieces(j)%w)
+            else if (.not. between(pieces(j))) then
+                exit
+            end if
+        end do
+        do j = i + 1, size(pieces)
+            if (pieces(j)%display) then
+                w = max(w, pieces(j)%w)
+            else if (.not. between(pieces(j))) then
+                exit
+            end if
+        end do
+    contains
+        logical function between(p)
+            type(piece_t), intent(in) :: p
+            between = p%kind == RUN_BREAK .or. (p%kind == RUN_TEXT .and. len_trim(p%text) == 0)
+        end function between
+    end function group_width
 
     subroutine tab_leader(d, m, L, page, x0, x1, base, rp, leader, para)
         !! The leader's characters from x0 to the stop at x1, as many as fit

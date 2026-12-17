@@ -95,8 +95,10 @@ contains
         if (len(family) == 0 .or. root < 1) return
         call math_arena_init(a)
         head = row(mt, a, root)
-        ! Word sets capital Greek letters italic, as ISO 80000 does
+        ! Word sets capital Greek letters italic, as ISO 80000 does, and
+        ! spaces delimited formulas as ordinary atoms
         opt%italic_capital_greek = .true.
+        opt%inner_fences = .false.
         call math_layout(font, a, head, real(size, dp), display, box, opt)
         b%w = real(box%w)
         b%asc = real(box%asc)

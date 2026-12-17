@@ -2065,8 +2065,8 @@ contains
         type(piece_t), intent(in) :: pieces(:)
         real, intent(in) :: x_start, avail, base, label_w
         logical, intent(in) :: final, first_line
-        real :: used, free, extra, x
-        integer :: i, gaps, line_align, caret_run, n0
+        real :: used, free, extra, x, x_tab
+        integer :: i, gaps, line_align, caret_run, n0, leader
         logical :: has_visible
         type(rprops_t) :: shown, anchor_rp
         n0 = L%n_items
@@ -2135,7 +2135,10 @@ contains
             associate (p => pieces(i))
                 select case (p%kind)
                 case (RUN_TAB)
-                    x = f%x0 + tab_stop(d, d%paras(k)%pp, x - f%x0, segment(pieces, i, last))
+                    x_tab = f%x0 + tab_stop(d, d%paras(k)%pp, x - f%x0, segment(pieces, i, last), leader)
+                    if (leader > 0 .and. p%run > 0) call tab_leader(d, m, L, f%page, x, x_tab, base, &
+                        d%runs(p%run)%rp, leader, owner(p, k))
+                    x = x_tab
                 case (RUN_TEXT)
                     if (len(p%text) > 0) then
                         associate (r => d%runs(p%run))
@@ -2179,6 +2182,34 @@ contains
         end do
         call visual_order(L, n0 + 1, f%x0 + x_start, f%x0 + avail, d%paras(k)%pp%bidi == 1)
     end subroutine emit_line
+
+    subroutine tab_leader(d, m, L, page, x0, x1, base, rp, leader, para)
+        !! The leader's characters from x0 to the stop at x1, as many as fit
+        !! with a space at either end, in the tab's font.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page, leader, para
+        real, intent(in) :: x0, x1, base
+        type(rprops_t), intent(in) :: rp
+        character(len=:), allocatable :: family, ch
+        real :: cw, size
+        integer :: n
+        if (leader == 183) then
+            ch = achar(194) // achar(183)
+        else
+            ch = achar(leader)
+        end if
+        family = text_family(d, m, rp)
+        size = font_size(rp)
+        cw = m%advance(family, rp%bold == 1, rp%italic == 1, size, ch)
+        if (cw <= 0.0) return
+        ! dots on a grid of their width, as Word aligns them from line to line
+        n = floor((x1 - 0.5 * cw) / cw) - ceiling((x0 + 0.5 * cw) / cw)
+        if (n < 1) return
+        call add_text(L, page, cw * ceiling((x0 + 0.5 * cw) / cw), base, n * cw, size, family, rp, &
+            repeat(ch, n), para, 0, 0)
+    end subroutine tab_leader
 
     subroutine visual_order(L, first, a, b, rtl_para)
         !! Items first.. of a line laid out left to right in logical order,
@@ -3226,7 +3257,7 @@ contains
         if (v /= UNSET) tw = v / 20.0
     end function tw
 
-    real function tab_stop(d, pp, x, seg) result(nx)
+    real function tab_stop(d, pp, x, seg, leader) result(nx)
         !! Where a tab at x goes: the next custom stop after x, with the text
         !! of width `seg` after the tab ending at a right or decimal stop and
         !! centred on a center stop; the left indent of a hanging indent; else
@@ -3235,8 +3266,10 @@ contains
         type(docx_t), intent(in) :: d
         type(pprops_t), intent(in) :: pp
         real, intent(in) :: x, seg
+        integer, intent(out), optional :: leader
         real :: pos, step, hang
         integer :: j
+        if (present(leader)) leader = 0
         hang = huge(1.0)
         if (tw(pp%ind_first) < 0.0 .and. tw(pp%ind_left) > x + 0.01) hang = tw(pp%ind_left)
         do j = 1, pp%n_tabs
@@ -3252,6 +3285,7 @@ contains
             case default
                 nx = pos
             end select
+            if (present(leader)) leader = pp%tab_leader(j)
             return
         end do
         step = max(1.0, d%default_tab / 20.0)

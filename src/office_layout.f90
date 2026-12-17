@@ -136,6 +136,10 @@ module office_layout
         character(len=64) :: last_style = ""
         real :: last_after = 0.0
         logical :: last_contextual = .false.
+        ! the abstract list of the last paragraph (-1 none) and whether its
+        ! space after was HTML's automatic one
+        integer :: last_list = -1
+        logical :: last_auto_after = .false.
         logical :: cell = .false.          ! a table cell's
     end type flow_t
 
@@ -1293,6 +1297,17 @@ contains
                 trim(f%last_style) == trim(pp%style)) then
                 f%y = f%y - f%last_after
                 before = 0.0
+            else if (.not. d%no_html_spacing .and. len(d%paras(k)%label) > 0 .and. &
+                d%paras(k)%list >= 0 .and. d%paras(k)%list == f%last_list .and. &
+                (pp%auto_before == 1 .or. f%last_auto_after)) then
+                ! HTML's automatic spacing is not there between items of one
+                ! list (Word 2024, measured)
+                if (f%last_auto_after) f%y = f%y - f%last_after
+                if (pp%auto_before == 1) then
+                    before = 0.0
+                else if (.not. f%last_auto_after .and. d%para_space_max) then
+                    before = max(0.0, before - f%last_after)
+                end if
             else if (d%para_space_max) then
                 before = max(0.0, before - f%last_after)
             end if
@@ -1325,6 +1340,9 @@ contains
         f%last_after = after
         f%last_style = d%paras(k)%pp%style
         f%last_contextual = d%paras(k)%pp%contextual == 1
+        f%last_list = -1
+        if (len(d%paras(k)%label) > 0) f%last_list = d%paras(k)%list
+        f%last_auto_after = d%paras(k)%pp%auto_after == 1
     contains
         subroutine place_lines()
             !! The lines on pages: a paragraph kept together moves whole to the

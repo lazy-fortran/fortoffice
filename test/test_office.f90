@@ -1465,6 +1465,11 @@ contains
             abs(item_y(lay, "r3") - item_y(lay, "r2") - 20.0) < 1.0e-3 .and. &
             abs(item_y(lay, "end") - item_y(lay, "r3") - 15.0) < 1.0e-3, &
             "rows of at least and of exactly a height with their lines, the last line below")
+        ! characters at half their width (w:w 50) take half the room
+        call layout(docx('<w:p><w:r><w:t xml:space="preserve">abcd </w:t></w:r><w:r><w:rPr><w:w w:val="50"/>' // &
+            '</w:rPr><w:t>efgh</w:t></w:r></w:p>', "Mono"), d, lay)
+        call check(abs(lay%items(item_index(lay, "efgh"))%w - 0.5 * lay%items(item_index(lay, "abcd"))%w) < 1.0e-3 &
+            .and. abs(lay%items(item_index(lay, "efgh"))%scale - 0.5) < 1.0e-6, "characters at half their width")
         ! a line breaks after a hyphen that ends a run (Word 2024)
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("xxxx ", 17) // 'yab</w:t></w:r><w:r>' // &
             '<w:t>c-</w:t></w:r><w:r><w:t>rest</w:t></w:r></w:p>', "Mono"), d, lay)

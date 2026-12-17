@@ -27,13 +27,27 @@ module office_math
         real :: w = 0.0, asc = 0.0, desc = 0.0
         type(mop_t), allocatable :: ops(:)
         integer :: n = 0
+        ! text: the class of its first and last character (OP_REL relation,
+        ! OP_BIN binary operator, OP_PUNCT punctuation, 0 other), whose
+        ! space to the neighbouring boxes the row adds
+        integer :: lead = 0, trail = 0
+        ! text: its last character takes part as a binary operator
+        logical :: trail_binary = .false.
     end type mbox_t
+
+    integer, parameter :: OP_REL = 1, OP_BIN = 2, OP_PUNCT = 3
+    ! spaces around operators in ems: thin after punctuation, medium around
+    ! binary operators, thick around relations, as TeX and Word set them
+    real, parameter :: THIN = 3.0 / 18.0, MEDIUM = 4.0 / 18.0, THICK = 5.0 / 18.0
+    ! the size of the equation being laid out (math_equation): scripts,
+    ! smaller than it, set their operators without spaces
+    real, save :: equation_size = 0.0
 
     character(*), parameter :: CANDIDATES(4) = [character(24) :: "Cambria Math", "STIX Two Math", &
         "DejaVu Math TeX Gyre", "Noto Sans Math"]
     real, parameter :: SCRIPT = 0.7       ! script size factor
 
-    public :: math_box, math_family
+    public :: math_box, math_family, math_equation
 
 contains
 
@@ -113,6 +127,101 @@ contains
         call push(b, op)
     end subroutine glyphs
 
+    subroutine spaced_glyphs(m, fam, t, size, bold, b)
+        !! A run of math text with the spaces around its operators: thick
+        !! around relations, medium around binary operators that stand between
+        !! operands, thin after punctuation. Its edges' classes are left for
+        !! the row to space against its neighbours.
+        class(measurer_t), intent(inout) :: m
+        character(*), intent(in) :: fam, t
+        real, intent(in) :: size
+        logical, intent(in) :: bold
+        type(mbox_t), intent(out) :: b
+        type(mbox_t) :: piece
+        integer :: k, next, cp, cls, prev_cls, first, n
+        real :: x
+        logical :: operand_before
+        real :: sp
+        b%asc = 0.75 * size
+        b%desc = 0.25 * size
+        if (len(t) == 0) return
+        ! scripts without spaces around their operators
+        sp = size
+        if (size < 0.9 * equation_size) sp = 0.0
+        x = 0.0
+        k = 1
+        n = 0
+        prev_cls = -1
+        operand_before = .false.
+        first = 1
+        do while (k <= len(t))
+            next = k
+            call utf8_next(t, next, cp)
+            cls = op_class(cp)
+            n = n + 1
+            if (cls /= 0 .or. prev_cls > 0) then
+                ! close the operand text before an operator, or the operator itself
+                if (k > first) call put(t(first:k - 1))
+                first = k
+            end if
+            if (cls /= 0) then
+                if (n == 1) b%lead = cls
+                if (n > 1) then
+                    if (cls == OP_REL) x = x + THICK * sp
+                    if (cls == OP_BIN .and. operand_before) x = x + MEDIUM * sp
+                end if
+                call put(t(k:next - 1))
+                first = next
+                if (next <= len(t)) then
+                    if (cls == OP_REL) x = x + THICK * sp
+                    if (cls == OP_BIN .and. operand_before) x = x + MEDIUM * sp
+                    if (cls == OP_PUNCT) x = x + THIN * sp
+                end if
+                b%trail_binary = cls == OP_BIN .and. operand_before
+                operand_before = .false.
+            else
+                operand_before = .true.
+            end if
+            prev_cls = cls
+            k = next
+        end do
+        if (first <= len(t)) call put(t(first:))
+        b%trail = max(prev_cls, 0)
+        if (b%trail /= OP_BIN) b%trail_binary = .false.
+        b%w = x
+    contains
+        subroutine put(s)
+            character(*), intent(in) :: s
+            call glyphs(m, fam, s, size, bold, piece)
+            call place(b, piece, x, 0.0)
+            x = x + piece%w
+        end subroutine put
+    end subroutine spaced_glyphs
+
+    pure integer function op_class(cp) result(c)
+        !! Relations, binary operators and punctuation of math text.
+        integer, intent(in) :: cp
+        integer, parameter :: RELS(*) = [61, 60, 62, int(z'2264'), int(z'2265'), int(z'2260'), &
+            int(z'2248'), int(z'2261'), int(z'2245'), int(z'223C'), int(z'2243'), int(z'221D'), &
+            int(z'2208'), int(z'2209'), int(z'220B'), int(z'2282'), int(z'2283'), int(z'2286'), &
+            int(z'2287'), int(z'2284'), int(z'2192'), int(z'2190'), int(z'2194'), int(z'21D2'), &
+            int(z'21D0'), int(z'21D4'), int(z'21A6'), int(z'2223'), int(z'22A5'), int(z'2225'), &
+            int(z'227A'), int(z'227B'), int(z'2AAF'), int(z'2AB0'), int(z'226A'), int(z'226B'), &
+            int(z'2254')]
+        integer, parameter :: BINS(*) = [43, 45, int(z'2212'), int(z'00B1'), int(z'2213'), &
+            int(z'00D7'), int(z'00F7'), int(z'00B7'), int(z'22C5'), int(z'2218'), int(z'2217'), &
+            int(z'222A'), int(z'2229'), int(z'2227'), int(z'2228'), int(z'2295'), int(z'2297'), &
+            int(z'2216'), int(z'228E'), 42]
+        c = 0
+        if (any(RELS == cp)) then
+            c = OP_REL
+        else if (any(BINS == cp)) then
+            c = OP_BIN
+        else if (cp == 44 .or. cp == 59) then
+            c = OP_PUNCT
+        end if
+    end function op_class
+
     function italic(t) result(s)
         !! Latin letters as mathematical italic (h is U+210E).
         character(*), intent(in) :: t
@@ -133,6 +242,19 @@ contains
         end do
     end function italic
 
+    subroutine math_equation(mt, m, fam, k, size, display, b)
+        !! The box of the equation with root node k at font size `size`.
+        type(math_t), intent(in) :: mt
+        class(measurer_t), intent(inout) :: m
+        character(*), intent(in) :: fam
+        integer, intent(in) :: k
+        real, intent(in) :: size
+        logical, intent(in) :: display
+        type(mbox_t), intent(out) :: b
+        equation_size = size
+        call math_box(mt, m, fam, k, size, display, b)
+    end subroutine math_equation
+
     recursive subroutine math_box(mt, m, fam, k, size, display, b)
         !! The box of node k at font size `size`; `display` for display style.
         type(math_t), intent(in) :: mt
@@ -144,7 +266,8 @@ contains
         type(mbox_t), intent(out) :: b
         type(mbox_t) :: c1, c2, c3, part
         real :: axis, gap, s, x, y, w, rt, hd, top
-        integer :: j, r, cidx, nk
+        integer :: j, r, cidx, nk, prev_trail
+        logical :: prev_binary
         real, allocatable :: colw(:), rowa(:), rowd(:)
         axis = 0.25 * size
         gap = 0.15 * size
@@ -154,9 +277,9 @@ contains
             select case (node%kind)
             case (M_TEXT)
                 if (node%plain) then
-                    call glyphs(m, fam, node%text, size, node%bold, b)
+                    call spaced_glyphs(m, fam, node%text, size, node%bold, b)
                 else
-                    call glyphs(m, fam, italic(node%text), size, node%bold, b)
+                    call spaced_glyphs(m, fam, italic(node%text), size, node%bold, b)
                 end if
             case (M_ROW, M_BOX, M_EQARR)
                 if (node%kind == M_EQARR) then
@@ -173,8 +296,29 @@ contains
                     end do
                     call shift_to_axis(b, axis)
                 else
+                    prev_trail = 0
+                    prev_binary = .false.
                     do j = 1, nk
                         call math_box(mt, m, fam, node%kids(j), size, display, c1)
+                        ! spaces where operators meet the boxes beside them
+                        if (j > 1 .and. size >= 0.9 * equation_size) then
+                            if (c1%lead == OP_REL .or. prev_trail == OP_REL) then
+                                b%w = b%w + THICK * size
+                            else if (c1%lead == OP_BIN .and. prev_trail == 0) then
+                                b%w = b%w + MEDIUM * size
+                            else if (prev_trail == OP_BIN .and. prev_binary) then
+                                b%w = b%w + MEDIUM * size
+                            else if (prev_trail == OP_PUNCT) then
+                                b%w = b%w + THIN * size
+                            end if
+                        end if
+                        prev_trail = c1%trail
+                        prev_binary = c1%trail_binary
+                        if (j == 1) b%lead = c1%lead
+                        if (j == nk) then
+                            b%trail = c1%trail
+                            b%trail_binary = c1%trail_binary
+                        end if
                         call place(b, c1, b%w, 0.0)
                         b%w = b%w + c1%w
                         b%asc = max(b%asc, c1%asc)
@@ -293,7 +437,8 @@ contains
                 call math_box(mt, m, fam, node%kids(3), SCRIPT * size, .false., c2)
                 call math_box(mt, m, fam, node%kids(1), size, display, part)
                 y = -axis + 0.25 * s
-                if (node%below) then
+                ! Word's default places the limits beside the operator in text
+                if (node%below .and. (display .or. .not. node%lim_auto)) then
                     w = max(c3%w, c1%w, c2%w)
                     call place(b, c3, 0.5 * (w - c3%w), y)
                     call place(b, c2, 0.5 * (w - c2%w), y - 0.75 * s - gap - c2%desc)

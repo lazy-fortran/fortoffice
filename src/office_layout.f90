@@ -2505,7 +2505,16 @@ contains
             end do
             total = colx(ncol + 1)
             target = total
-            if (tb%width_type == WIDTH_PCT) target = f%width * tb%width / 5000.0
+            if (tb%width_type == WIDTH_PCT) then
+                target = f%width * tb%width / 5000.0
+                ! before Word 2013 the share is of the text width, which the cells'
+                ! text then spans, their margins outside it (Word 2024: a 100 %
+                ! table on 453.5 pt of text with 5.4 pt margins, 464.3 pt wide)
+                if (d%compat < 15 .and. size(tb%rows) > 0) then
+                    if (size(tb%rows(1)%cells) > 0) target = target + (tb%rows(1)%cells(1)%tc%margin(EDGE_LEFT) &
+                        + tb%rows(1)%cells(size(tb%rows(1)%cells))%tc%margin(EDGE_RIGHT)) / 20.0
+                end if
+            end if
             if (tb%width_type == WIDTH_TWIPS) target = tb%width / 20.0
             ! an autofit table shrinks to the text width where cells leave their
             ! width to the content, else it keeps the cells' widths and

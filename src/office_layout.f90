@@ -39,6 +39,8 @@ module office_layout
         real :: crop(4) = 0.0
         ! drawn before the other items of its page (shading, pictures behind text)
         logical :: behind = .false.
+        ! text: a glyph of the font by its index, drawn for `text` (math)
+        integer :: glyph = 0
     end type item_t
 
     type, public :: page_t
@@ -2114,7 +2116,7 @@ contains
                 if (op%kind == MOP_TEXT) then
                     rp%bold = merge(1, 0, op%bold)
                     call add_text(L, page, x + op%x, base + op%y, op%w, op%size, fam, rp, op%text, k, &
-                        p%run, 0)
+                        p%run, 0, op%glyph)
                 else
                     call add_rect(L, page, x + op%x, base + op%y, op%w, op%h, colour)
                 end if
@@ -3393,12 +3395,13 @@ contains
         if (rp%kern /= UNSET .and. rp%kern > 0) kerned = 2.0 * size >= real(rp%kern) - 0.01
     end function kerned
 
-    subroutine add_text(L, page, x, y, w, size, family, rp, text, para, run, offset)
+    subroutine add_text(L, page, x, y, w, size, family, rp, text, para, run, offset, glyph)
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: page, para, run, offset
         real, intent(in) :: x, y, w, size
         character(*), intent(in) :: family, text
         type(rprops_t), intent(in) :: rp
+        integer, intent(in), optional :: glyph
         integer :: i
         i = new_item(L)
         associate (it => L%items(i))
@@ -3421,6 +3424,7 @@ contains
             it%para = para
             it%run = run
             it%offset = offset
+            if (present(glyph)) it%glyph = glyph
         end associate
     end subroutine add_text
 

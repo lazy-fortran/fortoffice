@@ -82,6 +82,7 @@ program test_office
     call check_right_to_left()
     call check_chart()
     call check_leaders()
+    call check_form_blanks()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1101,6 +1102,31 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_form_blanks()
+        !! A form field's four en spaces between "a" and "b" are half an em
+        !! each whatever the font gives them, drawn as plain spaces; an
+        !! underlined tab draws its underline to the stop at 3 in.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: en
+        integer :: k, i
+        logical :: line
+        en = achar(226) // achar(128) // achar(130)
+        call layout(docx(para("a" // repeat(en, 4) // "b"), "Mono"), d, lay)
+        k = item_index(lay, "a" // repeat(" ", 12) // "b")
+        call check(lay%items(k)%text == "a" // repeat(" ", 12) // "b" .and. abs(lay%items(k)%w - 30.0) < 1.0e-3, &
+            "en spaces half an em wide, drawn blank")
+        call layout(docx('<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="4320"/></w:tabs></w:pPr>' // &
+            '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>a</w:t><w:tab/></w:r>' // &
+            '<w:r><w:t>b</w:t></w:r></w:p>', "Mono"), d, lay)
+        line = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_RECT .and. abs(lay%items(i)%x - 77.0) < 1.0e-3 .and. &
+                abs(lay%items(i)%x + lay%items(i)%w - 288.0) < 1.0e-3) line = .true.
+        end do
+        call check(line, "an underlined tab underlines the gap to its stop")
+    end subroutine check_form_blanks
 
     subroutine check_leaders()
         !! A right tab stop at 6 in with a dot leader: the dots fill the line

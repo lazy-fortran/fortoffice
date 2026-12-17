@@ -81,6 +81,7 @@ program test_office
     call check_grid_and_layers()
     call check_right_to_left()
     call check_chart()
+    call check_leaders()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1100,6 +1101,26 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_leaders()
+        !! A right tab stop at 6 in with a dot leader: the dots fill the line
+        !! from after "a" to before "9", on a grid of their 5 pt width.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        integer :: k
+        call layout(docx('<w:p><w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8640"/>' // &
+            '</w:tabs></w:pPr><w:r><w:t>a</w:t></w:r><w:r><w:tab/><w:t>9</w:t></w:r></w:p>', "Mono"), d, lay)
+        k = 0
+        do k = 1, lay%n_items
+            if (lay%items(k)%kind == ITEM_TEXT .and. index(lay%items(k)%text, "..") == 1) exit
+        end do
+        call check(k <= lay%n_items, "a dot leader is drawn")
+        if (k > lay%n_items) return
+        call check(lay%items(k)%x >= item_x(lay, "a") + 5.0 .and. &
+            lay%items(k)%x + lay%items(k)%w <= item_x(lay, "9") + 1.0e-3 .and. &
+            abs(mod(lay%items(k)%x, 5.0)) < 1.0e-3 .and. len(lay%items(k)%text) > 80, &
+            "dots from after the text to the stop on their grid")
+    end subroutine check_leaders
 
     subroutine check_chart()
         !! A line chart of one red series rising over two points, drawn 200

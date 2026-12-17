@@ -132,7 +132,7 @@ contains
         if (bytes <= 0) return
         associate (it => L%items(i))
             w = m%advance(trim(it%family), it%bold, it%italic, it%size, &
-                it%text(1:min(bytes, len(it%text))))
+                it%text(1:min(bytes, len(it%text))), it%kern)
         end associate
     end function advance_of
 

@@ -30,6 +30,7 @@ module office_layout
         real :: x = 0.0, y = 0.0, w = 0.0, h = 0.0, size = 0.0
         character(len=64) :: family = ""
         logical :: bold = .false., italic = .false., underline = .false., strike = .false.
+        logical :: kern = .false.     ! with the font's pair kerning
         integer :: color = 0          ! 0xRRGGBB
         character(len=:), allocatable :: text
         integer :: para = 0, run = 0, offset = 0, image = 0
@@ -974,7 +975,7 @@ contains
                         end if
                         call set_size(pieces(n), r%rp, merge(cs_size, size, rtl), a2, h2)
                         pieces(n)%w = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
-                            pieces(n)%size, pieces(n)%text) + typographic_spaces(m, fam, r%rp%bold == 1, &
+                            pieces(n)%size, pieces(n)%text, kerned(r%rp, pieces(n)%size)) + typographic_spaces(m, fam, r%rp%bold == 1, &
                             r%rp%italic == 1, pieces(n)%size, pieces(n)%text)
                         ! fonts without their glyphs would draw boxes
                         call blank_typographic(pieces(n)%text)
@@ -1097,7 +1098,8 @@ contains
             pieces(n)%spaces = 0
             pieces(n)%space = 0.0
             pieces(n)%opens = .false.
-            pieces(n)%w = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(n)%size, pieces(n)%text)
+            pieces(n)%w = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(n)%size, pieces(n)%text, &
+                kerned(rp, pieces(n)%size))
         end do
         pieces(n)%spaces = whole%spaces
         pieces(n)%space = whole%space
@@ -1779,7 +1781,8 @@ contains
                 wh = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, "-")
                 do q = np, 1, -1
                     b = pts(q)
-                    wp = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, word(1:b))
+                    wp = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, word(1:b), &
+                        kerned(rp, pieces(ip)%size))
                     if (wp + wh > room + 0.01) cycle
                     if (n == size(pieces)) then
                         allocate (grown(2 * size(pieces)))
@@ -3216,6 +3219,15 @@ contains
         L%items(i) = item_t()
     end function new_item
 
+    logical function kerned(rp, size)
+        !! Whether Word kerns the run's characters at `size` points (w:kern,
+        !! from a size in half points on).
+        type(rprops_t), intent(in) :: rp
+        real, intent(in) :: size
+        kerned = .false.
+        if (rp%kern /= UNSET .and. rp%kern > 0) kerned = 2.0 * size >= real(rp%kern) - 0.01
+    end function kerned
+
     subroutine add_text(L, page, x, y, w, size, family, rp, text, para, run, offset)
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: page, para, run, offset
@@ -3236,6 +3248,7 @@ contains
             it%italic = rp%italic == 1
             it%underline = rp%underline == 1
             it%strike = rp%strike == 1
+            it%kern = kerned(rp, size)
             it%color = 0
             if (rp%color /= UNSET .and. rp%color >= 0) it%color = rp%color
             it%text = text

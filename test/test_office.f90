@@ -10,11 +10,12 @@ module fixed_measure_m
         procedure :: has_family => fixed_has
     end type fixed_t
 contains
-    real function fixed_advance(self, family, bold, italic, size, text) result(w)
+    real function fixed_advance(self, family, bold, italic, size, text, kern) result(w)
         class(fixed_t), intent(inout) :: self
         character(*), intent(in) :: family, text
         logical, intent(in) :: bold, italic
         real, intent(in) :: size
+        logical, intent(in), optional :: kern
         w = 0.5 * size * len(text)
     end function fixed_advance
     logical function fixed_has(self, family)
@@ -1364,6 +1365,17 @@ contains
             if (k == 1) y2 = y1 - item_y(lay, "a")
         end do
         call check(abs(y1 - item_y(lay, "a") - y2 - 6.0) < 1.0e-3, "w:position lowers an inline picture")
+        ! w:kern 24: kerned from 12 pt on
+        call layout(parts_docx('<w:p><w:r><w:rPr><w:kern w:val="24"/><w:sz w:val="24"/></w:rPr><w:t>big ' // &
+            '</w:t></w:r><w:r><w:rPr><w:kern w:val="24"/><w:sz w:val="20"/></w:rPr><w:t>small</w:t></w:r></w:p>'), &
+            d, lay)
+        k = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT) cycle
+            if (lay%items(i)%text == "big" .and. lay%items(i)%kern) k = k + 1
+            if (lay%items(i)%text == "small" .and. .not. lay%items(i)%kern) k = k + 1
+        end do
+        call check(k == 2, "w:kern kerns a run from its size on")
         call layout(parts_docx('<w:p><w:r><w:pict><v:shape style="position:absolute;margin-left:-20pt;' // &
             'margin-top:0;width:100pt;height:50pt;mso-position-horizontal-relative:page"><v:imagedata ' // &
             'r:id="p1"/></v:shape></w:pict></w:r></w:p>'), d, lay)

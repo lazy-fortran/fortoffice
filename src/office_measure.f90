@@ -34,12 +34,13 @@ module office_measure
 
 contains
 
-    real function ui_advance(self, family, bold, italic, size, text) result(w)
+    real function ui_advance(self, family, bold, italic, size, text, kern) result(w)
         class(ui_measurer_t), intent(inout) :: self
         character(*), intent(in) :: family, text
         logical, intent(in) :: bold, italic
         real, intent(in) :: size
-        w = ui_text_advance(family, bold, italic, size, text)
+        logical, intent(in), optional :: kern
+        w = ui_text_advance(family, bold, italic, size, text, kern)
     end function ui_advance
 
     subroutine ui_metrics(self, family, bold, italic, size, ascent, descent, height)

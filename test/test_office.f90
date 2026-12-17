@@ -32,6 +32,8 @@ contains
         ascent = 0.8 * size
         descent = 0.2 * size
         height = 1.2 * size
+        ! Symbol rises above the others, as on Windows
+        if (family == "Symbol") ascent = 1.1 * size
     end subroutine fixed_metrics
 end module fixed_measure_m
 
@@ -1453,6 +1455,23 @@ contains
                 labels = labels + 1
         end do
         call check(labels == 1, "a list label left of its cell is not drawn")
+        ! a Symbol bullet makes its line taller by Symbol's ascent above the
+        ! text's top (1.1 against 1.2 - 0.2 of 10 pt), unscaled by the spacing
+        call layout(parts_docx('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>' // &
+            '<w:spacing w:after="0"/></w:pPr><w:r><w:t>first</w:t></w:r></w:p>' // &
+            '<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>second</w:t></w:r></w:p>', &
+            numbering='<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/>' // &
+            '<w:lvlText w:val="' // achar(239) // achar(130) // achar(183) // '"/><w:rPr><w:rFonts ' // &
+            'w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1">' // &
+            '<w:abstractNumId w:val="0"/></w:num>'), d, lay)
+        block
+            real :: plain
+            plain = item_y(lay, "second")
+            call layout(parts_docx('<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>first</w:t></w:r>' // &
+                '</w:p><w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>second</w:t></w:r></w:p>'), d, lay)
+            call check(abs(plain - item_y(lay, "second") - 0.1 * 10.0) < 1.0e-3, &
+                "a Symbol bullet's line is taller by Symbol's ascent above the text")
+        end block
         ! a table floating at 360 pt from the page's left and 72 pt from its
         ! top leaves the text where it was
         call layout(docx('<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="page" w:horzAnchor="page" ' // &

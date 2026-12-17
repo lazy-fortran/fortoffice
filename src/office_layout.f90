@@ -1673,6 +1673,7 @@ contains
         logical, intent(in), optional :: wrap
         integer :: i, j, first, last
         real :: avail, x, lw, asc, h, lw_tab, text_h, y_line, skip, full, shrink, spaces_w
+        real :: sym_asc, sym_desc, sym_h, text_asc, text_desc, text_nat
         logical :: hard_end, break_page, break_column, wrapping, hyphenate
         real, parameter :: MIN_SIDE = 36.0
         call alloc_lines(ln, 2 * n + 4)
@@ -1812,6 +1813,22 @@ contains
                 exit
             end if
         end do
+        ! a bullet in the Symbol font makes the first line taller by the
+        ! amount its ascent exceeds the text's, not scaled by the line
+        ! spacing (Word 2024; Wingdings bullets are shorter than text)
+        if (ln%n > 0 .and. len(d%paras(k)%label) > 0 .and. trim(d%paras(k)%label_face) == "Symbol" .and. &
+            d%paras(k)%pp%line_rule /= LINE_EXACT) then
+            call m%metrics("Symbol", .false., .false., font_size(d%paras(k)%label_rp), sym_asc, sym_desc, sym_h)
+            ! the text's top: its line height less its descent (Arial's and
+            ! Times New Roman's line gap counts)
+            call m%metrics(text_family(d, m, d%paras(k)%mark), d%paras(k)%mark%bold == 1, &
+                d%paras(k)%mark%italic == 1, font_size(d%paras(k)%mark), text_asc, text_desc, text_nat)
+            if (sym_asc > text_nat - text_desc) then
+                ln%h(1) = ln%h(1) + sym_asc - (text_nat - text_desc)
+                ln%fit(1) = ln%fit(1) + sym_asc - (text_nat - text_desc)
+                ln%asc(1) = ln%asc(1) + sym_asc - (text_nat - text_desc)
+            end if
+        end if
     contains
         logical function split_word(ip, room) result(done)
             !! Piece ip, a word of its own, cut at its last hyphenation point

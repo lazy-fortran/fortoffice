@@ -4,6 +4,7 @@ module office_capi
     !! buffers, status codes (0 success), the last error per thread of calls.
     use iso_c_binding, only: c_int, c_char, c_size_t, c_null_char
     use fortstd, only: status_t, handle_table_t, c_string, c_copy_out
+    use office_blank, only: open_docx_file
     use fortooxml, only: docx_t, docx_open_file, docx_para_text, docx_body_paras
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
@@ -33,7 +34,7 @@ contains
         type(docx_t) :: doc
         integer :: k
         handle = 0
-        call docx_open_file(c_string(path), doc, st)
+        call open_docx_file(c_string(path), doc, st)
         if (.not. st%ok()) then
             last_error = st%message
             rc = ERR_OPEN

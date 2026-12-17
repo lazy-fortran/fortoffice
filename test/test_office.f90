@@ -83,6 +83,7 @@ program test_office
     call check_chart()
     call check_leaders()
     call check_form_blanks()
+    call check_empty_file()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1102,6 +1103,27 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_empty_file()
+        !! An empty .docx file opens as a new document of one page.
+        use office_blank, only: open_docx_file
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        type(status_t) :: st
+        type(fixed_t) :: fm
+        integer :: u
+        character(len=256) :: tmp
+        integer :: n
+        call get_environment_variable("TMPDIR", tmp, n)
+        if (n == 0) tmp = "/tmp"
+        open (newunit=u, file=trim(tmp) // "/fortoffice-empty.docx", status="replace", access="stream")
+        close (u)
+        call open_docx_file(trim(tmp) // "/fortoffice-empty.docx", d, st)
+        call check(st%ok(), "an empty file opens")
+        if (.not. st%ok()) return
+        call layout_document(d, fm, lay)
+        call check(size(lay%pages) == 1, "as one blank page")
+    end subroutine check_empty_file
 
     subroutine check_form_blanks()
         !! A form field's four en spaces between "a" and "b" are half an em

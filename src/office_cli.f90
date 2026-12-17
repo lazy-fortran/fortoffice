@@ -2,6 +2,7 @@ module office_cli
     !! `fortoffice docx VERB FILE [ARG] [--json]`: the reader's operations
     !! without a window, with helpy's verbs and, for `read`, its output.
     use fortstd, only: builder_t, status_t, utf8_find_fold
+    use office_blank, only: open_docx_file
     use fortooxml, only: docx_t, docx_open_file, docx_para_text, docx_body_paras, &
         BLOCK_TABLE, RUN_IMAGE
     use office_layout, only: layout_t, layout_document, measurer_t
@@ -20,7 +21,7 @@ contains
         character(len=:), allocatable, intent(out) :: out
         type(status_t), intent(out) :: st
         type(docx_t) :: d
-        call docx_open_file(path, d, st)
+        call open_docx_file(path, d, st)
         if (.not. st%ok()) then
             out = ""
             return

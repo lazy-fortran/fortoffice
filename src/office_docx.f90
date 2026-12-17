@@ -6,6 +6,7 @@ module office_docx
     use iso_fortran_env, only: int8, int32, int64
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file
     use forthost, only: kind_t, command_t
+    use office_blank, only: open_docx_file
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
         docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
@@ -113,7 +114,7 @@ contains
         type(status_t), intent(out) :: st
         type(ui_measurer_t) :: m
         self%path = path
-        call docx_open_file(path, self%doc, st)
+        call open_docx_file(path, self%doc, st)
         if (.not. st%ok()) return
         call layout_document(self%doc, m, self%lay)
         self%words = word_count(self%doc)

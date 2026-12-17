@@ -1029,8 +1029,14 @@ contains
                         pieces(n)%text = ""
                         pieces(n)%w = mb%w
                         pieces(n)%size = size
+                        ! at least a line of Cambria, the math text font (Word 2024:
+                        ! a display equation x = a + b at 11 pt is 12.8 pt high)
                         pieces(n)%ascent = mb%asc
                         pieces(n)%height = mb%asc + mb%desc + (h - asc - desc)
+                        if (r%display) then
+                            pieces(n)%ascent = max(mb%asc, 1946.0 / 2048.0 * size)
+                            pieces(n)%height = pieces(n)%ascent + max(mb%desc, 455.0 / 2048.0 * size)
+                        end if
                         pieces(n)%display = r%display
                     end block
                 case (RUN_IMAGE, RUN_BOX)

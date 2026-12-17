@@ -51,6 +51,14 @@ contains
         real, intent(out) :: ascent, descent, height
         real :: win_ascent, win_descent, em
         call ui_font_metrics(family, bold, italic, size, ascent, descent, height)
+        ! a missing Windows font: its own line and baseline, not its stand-in's
+        ! (Caladea for Cambria: 1.15 against 1.172 of the size)
+        if (windows_latin(family, win_ascent, em) .and. .not. self%installed(family)) then
+            ascent = win_ascent * size
+            height = em * size
+            descent = height - ascent
+            return
+        end if
         ! Word's lines of Chinese, Japanese and Korean fonts are 1.3 times
         ! their Windows ascent and descent, the extra half above, half below;
         ! for a missing Windows font its own metrics, not its stand-in's
@@ -64,6 +72,103 @@ contains
         descent = (win_descent + 0.15 * em) * size
         height = 1.3 * em * size
     end subroutine ui_metrics
+
+    logical function windows_latin(family, ascent, line) result(known)
+        !! Baseline and line height, in ems, that Word 2024 gives Windows' and
+        !! Office's common fonts: Windows ascent and the larger of the Windows
+        !! and the typographic heights, or the typographic metrics where the
+        !! font asks for them (OS/2 and hhea of the fonts in Windows 11).
+        character(*), intent(in) :: family
+        real, intent(out) :: ascent, line
+        known = .true.
+        select case (family)
+        case ("Calibri", "Calibri Light", "Candara", "Constantia", "Corbel")
+            ascent = 1950.0 / 2048.0
+            line = 2500.0 / 2048.0
+        case ("Cambria")
+            ascent = 1946.0 / 2048.0
+            line = 2401.0 / 2048.0
+        case ("Segoe UI", "Segoe UI Light")
+            ascent = 2210.0 / 2048.0
+            line = 2724.0 / 2048.0
+        case ("Consolas")
+            ascent = 1884.0 / 2048.0
+            line = 2398.0 / 2048.0
+        case ("Book Antiqua")
+            ascent = 1967.0 / 2048.0
+            line = 2545.0 / 2048.0
+        case ("Palatino Linotype")
+            ascent = 2150.0 / 2048.0
+            line = 2763.0 / 2048.0
+        case ("Garamond")
+            ascent = 1765.0 / 2048.0
+            line = 2304.0 / 2048.0
+        case ("Century")
+            ascent = 2019.0 / 2048.0
+            line = 2462.0 / 2048.0
+        case ("Century Gothic")
+            ascent = 1989.0 / 2048.0
+            line = 2511.0 / 2048.0
+        case ("Arial")
+            ascent = 1854.0 / 2048.0
+            line = 2355.0 / 2048.0
+        case ("Arial Narrow")
+            ascent = 1888.0 / 2048.0
+            line = 2350.0 / 2048.0
+        case ("Times New Roman")
+            ascent = 1825.0 / 2048.0
+            line = 2355.0 / 2048.0
+        case ("Courier New")
+            ascent = 1705.0 / 2048.0
+            line = 2320.0 / 2048.0
+        case ("Tahoma")
+            ascent = 2049.0 / 2048.0
+            line = 2472.0 / 2048.0
+        case ("Verdana")
+            ascent = 2059.0 / 2048.0
+            line = 2489.0 / 2048.0
+        case ("Georgia")
+            ascent = 1878.0 / 2048.0
+            line = 2327.0 / 2048.0
+        case ("Trebuchet MS")
+            ascent = 1923.0 / 2048.0
+            line = 2378.0 / 2048.0
+        case ("Franklin Gothic Medium")
+            ascent = 1877.0 / 2048.0
+            line = 2322.0 / 2048.0
+        case ("Lucida Sans Unicode")
+            ascent = 2246.0 / 2048.0
+            line = 3147.0 / 2048.0
+        case ("Lucida Console")
+            ascent = 1616.0 / 2048.0
+            line = 2048.0 / 2048.0
+        case ("Bookman Old Style")
+            ascent = 1831.0 / 2048.0
+            line = 2404.0 / 2048.0
+        case ("Comic Sans MS")
+            ascent = 2257.0 / 2048.0
+            line = 2854.0 / 2048.0
+        case ("Impact")
+            ascent = 2066.0 / 2048.0
+            line = 2498.0 / 2048.0
+        case ("Aptos", "Aptos Display", "Aptos Light", "Aptos Narrow")
+            ascent = 1923.0 / 2048.0
+            line = 2500.0 / 2048.0
+        case ("Microsoft Sans Serif")
+            ascent = 1888.0 / 2048.0
+            line = 2318.0 / 2048.0
+        case ("Sylfaen")
+            ascent = 2062.0 / 2048.0
+            line = 2697.0 / 2048.0
+        case ("Bahnschrift")
+            ascent = 1626.0 / 2048.0
+            line = 2458.0 / 2048.0
+        case default
+            known = .false.
+            ascent = 0.0
+            line = 0.0
+        end select
+    end function windows_latin
 
     logical function windows_east_asian(family, win_ascent, win_descent) result(known)
         !! The Windows ascent and descent, in ems, of Windows' Chinese,

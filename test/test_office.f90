@@ -1322,7 +1322,7 @@ contains
         real :: x_pic, w_pic, crop_l, y1, y2
         logical :: there
         character(len=:), allocatable :: chain
-        character(len=:), allocatable :: cell, tbl
+        character(len=:), allocatable :: cell, tbl, body
         call layout(docx('<w:p><w:pPr><w:rPr><w:del w:id="1" w:author="a"/></w:rPr></w:pPr><w:r>' // &
             '<w:t>ab</w:t></w:r></w:p>' // para("cd"), "Mono"), d, lay)
         call check(abs(item_y(lay, "cd") - item_y(lay, "ab")) < 1.0e-3 .and. &
@@ -1486,6 +1486,20 @@ contains
             '<w:tr><w:tc>' // para("c2") // '</w:tc></w:tr></w:tbl>', "Mono"), d, lay)
         call check(abs(item_y(lay, "c2") - item_y(lay, "c1") - 12.0) < 1.0e-3, &
             "contextual spacing at a cell's top and bottom")
+        ! the leading of a multiple below the page's last line may reach past
+        ! the margin (Word 2024: 21 lines of 2.5 lines' spacing on a page with
+        ! room for 20.8)
+        body = ""
+        do k = 1, 30
+            body = body // para("line", '<w:spacing w:line="600" w:lineRule="auto"/>')
+        end do
+        call layout(docx(body, "Mono"), d, lay)
+        labels = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT .or. lay%items(i)%page /= 1) cycle
+            if (lay%items(i)%text == "line") labels = labels + 1
+        end do
+        call check(labels == 22, "a multiple's leading past the bottom margin")
         ! a line breaks after a hyphen that ends a run (Word 2024)
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("xxxx ", 17) // 'yab</w:t></w:r><w:r>' // &
             '<w:t>c-</w:t></w:r><w:r><w:t>rest</w:t></w:r></w:p>', "Mono"), d, lay)

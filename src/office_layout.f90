@@ -9,7 +9,7 @@ module office_layout
     use fortooxml, only: docx_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
         CHANGE_DELETE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
-        ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
+        ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, LINE_AUTO, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
         BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font, docx_font_ea, docx_font_ea_default, docx_font_cs
     use office_measurer, only: measurer_t
@@ -95,6 +95,9 @@ module office_layout
         integer :: n = 0
         integer, allocatable :: first(:), last(:)
         real, allocatable :: x(:), asc(:), h(:)
+        ! the height that must fit on the page: a multiple's leading below
+        ! the last line may reach past the margin
+        real, allocatable :: fit(:)
         ! the line's right edge in the flow, and the space skipped above it
         ! to pass a picture that text wraps around
         real, allocatable :: right(:), dy(:)
@@ -1343,7 +1346,7 @@ contains
             y = f%y
             c = 0
             do while (j + c <= ln%n)
-                if (y + ln%dy(j + c) + ln%h(j + c) > f%bottom + 0.01) exit
+                if (y + ln%dy(j + c) + ln%fit(j + c) > f%bottom + 0.01) exit
                 y = y + ln%dy(j + c) + ln%h(j + c)
                 c = c + 1
                 if (ln%page(j + c - 1) .or. ln%col(j + c - 1)) exit
@@ -1739,6 +1742,9 @@ contains
             ln%last(ln%n) = last
             ln%x(ln%n) = x
             ln%h(ln%n) = line_height(d%paras(k)%pp, h, text_h, grid_pitch(d, f))
+            ln%fit(ln%n) = ln%h(ln%n)
+            if (d%paras(k)%pp%line_rule == LINE_AUTO .and. grid_pitch(d, f) <= 0.0) &
+                ln%fit(ln%n) = min(ln%h(ln%n), h)
             ! on a document grid the text stands in the middle of its grid lines
             if (grid_pitch(d, f) > 0.0 .and. d%paras(k)%pp%snap_to_grid /= 0 .and. &
                 d%paras(k)%pp%line_rule /= LINE_EXACT) asc = asc + 0.5 * (grid_pitch(d, f) * &
@@ -1763,6 +1769,9 @@ contains
                         ln%x(ln%n) = left
                         ln%asc(ln%n) = mark_asc
                         ln%h(ln%n) = line_height(d%paras(k)%pp, mark_h, mark_h, grid_pitch(d, f))
+                        ln%fit(ln%n) = ln%h(ln%n)
+                        if (d%paras(k)%pp%line_rule == LINE_AUTO .and. grid_pitch(d, f) <= 0.0) &
+                            ln%fit(ln%n) = min(ln%h(ln%n), mark_h)
                         ln%hard(ln%n) = .false.
                         ln%page(ln%n) = .false.
                         ln%col(ln%n) = .false.
@@ -1927,9 +1936,9 @@ contains
         integer :: k
         if (allocated(ln%first)) old = ln
         if (allocated(ln%first)) deallocate (ln%first, ln%last, ln%x, ln%asc, ln%h, ln%hard, ln%page, &
-            ln%col, ln%right, ln%dy)
+            ln%col, ln%right, ln%dy, ln%fit)
         allocate (ln%first(cap), ln%last(cap), ln%x(cap), ln%asc(cap), ln%h(cap), ln%hard(cap), &
-            ln%page(cap), ln%col(cap), ln%right(cap), ln%dy(cap))
+            ln%page(cap), ln%col(cap), ln%right(cap), ln%dy(cap), ln%fit(cap))
         k = ln%n
         if (k == 0) return
         ln%first(1:k) = old%first(1:k)
@@ -1942,6 +1951,7 @@ contains
         ln%col(1:k) = old%col(1:k)
         ln%right(1:k) = old%right(1:k)
         ln%dy(1:k) = old%dy(1:k)
+        ln%fit(1:k) = old%fit(1:k)
     end subroutine alloc_lines
 
     pure logical function is_letter(c)

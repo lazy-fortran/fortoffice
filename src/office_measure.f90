@@ -163,6 +163,12 @@ contains
         case ("Bahnschrift")
             ascent = 1626.0 / 2048.0
             line = 2458.0 / 2048.0
+        case ("Symbol")
+            ascent = 2059.0 / 2048.0
+            line = 2509.0 / 2048.0
+        case ("Wingdings")
+            ascent = 1841.0 / 2048.0
+            line = 2273.0 / 2048.0
         case default
             known = .false.
             ascent = 0.0

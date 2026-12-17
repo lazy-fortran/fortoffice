@@ -1514,6 +1514,10 @@ contains
             'w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>' // &
             '<w:tr><w:tc>' // para("floating") // '</w:tc></w:tr></w:tbl>' // para("end"), "Mono"), d, lay)
         call check(abs(item_x(lay, "floating") - 72.0) < 0.01, "a floating table's text at its position")
+        ! a large space between words leaves the line's height alone
+        call layout(docx('<w:p><w:r><w:t>abc</w:t></w:r><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t xml:space=' // &
+            '"preserve"> </w:t></w:r><w:r><w:t>def</w:t></w:r></w:p>' // para("next"), "Mono"), d, lay)
+        call check(abs(item_y(lay, "next") - item_y(lay, "abc") - 12.0) < 1.0e-3, "spaces leave the line's height alone")
         ! a line breaks after a hyphen that ends a run (Word 2024)
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("xxxx ", 17) // 'yab</w:t></w:r><w:r>' // &
             '<w:t>c-</w:t></w:r><w:r><w:t>rest</w:t></w:r></w:p>', "Mono"), d, lay)

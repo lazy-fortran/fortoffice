@@ -165,6 +165,10 @@ module office_layout
 
     public :: layout_document, layout_slides, layout_sheets, text_family, picture_size
 
+    type :: header_part_t
+        character(len=:), allocatable :: s
+    end type header_part_t
+
 contains
 
     subroutine layout_document(d, m, L, show_markup)
@@ -1520,17 +1524,35 @@ contains
         class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(out) :: L
-        integer :: k
+        integer :: k, j, first
+        integer, allocatable :: owner(:)
         markup = .false.
         n_wraps = 0
         allocate (L%pages(0), L%items(1024), L%images(8))
         allocate (L%line_first(256), L%line_para(256), L%line_top(256), L%line_bottom(256))
         allocate (L%note_page(1))
         L%note_page = 0
+        allocate (owner(0))
         if (allocated(d%sheets)) then
             do k = 1, size(d%sheets)
                 if (d%sheets(k)%hidden) cycle
+                first = size(L%pages) + 1
                 call print_sheet(d, m, L, d%sheets(k))
+                owner = [owner, (k, j = first, size(L%pages))]
+            end do
+            ! a workbook without cells prints one empty page of its first
+            ! visible sheet, with its header and footer (LibreOffice)
+            if (size(owner) == 0) then
+                do k = 1, size(d%sheets)
+                    if (d%sheets(k)%hidden) cycle
+                    L%pages = [page_t(w=d%sheets(k)%page_w, h=d%sheets(k)%page_h, section=1, number=1)]
+                    owner = [k]
+                    exit
+                end do
+            end if
+            ! headers and footers once the number of pages is known
+            do j = 1, size(owner)
+                call sheet_header(d, m, L, d%sheets(owner(j)), j, size(owner))
             end do
         end if
         if (size(L%pages) == 0) L%pages = [page_t()]
@@ -1567,6 +1589,14 @@ contains
                 c1 = max(c1, sh%cells(j)%col)
             end do
             if (r1 == 0) return
+            ! merged ranges reach as far as their last cell
+            if (allocated(sh%merges)) then
+                do j = 1, size(sh%merges, 2)
+                    if (sh%merges(1, j) > r1 .or. sh%merges(2, j) > c1) cycle
+                    r1 = max(r1, sh%merges(3, j))
+                    c1 = max(c1, sh%merges(4, j))
+                end do
+            end if
             ! Excel prints from the first row and column
             r0 = 1
             c0 = 1
@@ -1640,8 +1670,15 @@ contains
             used = used + rh(r) * scale
         end do
         row_start = [row_start, nr + 1]
-        do pc = 1, size(col_start) - 1
-            do pr = 1, size(row_start) - 1
+        ! pages down, then over (Excel's default), or over, then down
+        do j = 1, (size(col_start) - 1) * (size(row_start) - 1)
+            if (sh%across) then
+                pr = (j - 1) / (size(col_start) - 1) + 1
+                pc = mod(j - 1, size(col_start) - 1) + 1
+            else
+                pc = (j - 1) / (size(row_start) - 1) + 1
+                pr = mod(j - 1, size(row_start) - 1) + 1
+            end if
                 cr0 = col_start(pc)
                 cr1 = col_start(pc + 1) - 1
                 rr0 = row_start(pr)
@@ -1661,7 +1698,6 @@ contains
                     ry(r + 1) = ry(r) + rh(r) * scale
                 end do
                 call sheet_page(d, m, L, sh, page, at, owner, r0, c0, rr0, rr1, cr0, cr1, cx, ry, scale)
-            end do
         end do
     contains
         logical function formatted(style)
@@ -1675,6 +1711,116 @@ contains
             end do
         end function formatted
     end subroutine print_sheet
+
+    subroutine sheet_header(d, m, L, sh, page, pages)
+        !! The header and footer of a sheet's page from Excel's codes: &L, &C
+        !! and &R sections, the fields &P, &N, &A, &D, &T and &F, && for an
+        !! &; font codes are passed over. The header's first line stands at
+        !! the header margin, the footer's last line at the footer margin.
+        class(document_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(sheet_t), intent(in) :: sh
+        integer, intent(in) :: page, pages
+        type(rprops_t) :: rp
+        character(len=:), allocatable :: family
+        real :: pt, asc, desc, lh
+        rp = rprops_t()
+        if (allocated(d%cell_styles)) then
+            if (size(d%cell_styles) > 0) rp = d%cell_styles(1)%font
+        end if
+        if (rp%size == UNSET .or. rp%size <= 0) rp%size = 22
+        if (len_trim(rp%font) == 0) rp%font = "Calibri"
+        rp%bold = 0
+        rp%italic = 0
+        pt = rp%size / 2.0
+        family = text_family(d, m, rp)
+        call m%metrics(family, .false., .false., pt, asc, desc, lh)
+        if (allocated(sh%header)) call band(sh%header, .true.)
+        if (allocated(sh%footer)) call band(sh%footer, .false.)
+    contains
+        subroutine band(codes, top)
+            character(*), intent(in) :: codes
+            logical, intent(in) :: top
+            type(header_part_t) :: part(3)
+            integer :: k, j, lines, a
+            real :: base, w, x
+            call header_sections(codes, page, pages, sh%name, part)
+            do j = 1, 3
+                if (len(part(j)%s) == 0) cycle
+                lines = 1
+                do k = 1, len(part(j)%s)
+                    if (part(j)%s(k:k) == achar(10)) lines = lines + 1
+                end do
+                if (top) then
+                    base = sh%margins(5) + asc
+                else
+                    base = sh%page_h - sh%margins(6) - desc - (lines - 1) * lh
+                end if
+                a = 1
+                do k = 1, len(part(j)%s) + 1
+                    if (k <= len(part(j)%s)) then
+                        if (part(j)%s(k:k) /= achar(10)) cycle
+                    end if
+                    w = m%advance(family, .false., .false., pt, part(j)%s(a:k - 1))
+                    select case (j)
+                    case (1); x = sh%margins(1)
+                    case (2); x = (sh%page_w - w) / 2
+                    case default; x = sh%page_w - sh%margins(2) - w
+                    end select
+                    if (k > a) call add_text(L, page, x, base, w, pt, family, rp, part(j)%s(a:k - 1), 0, 0, 0)
+                    base = base + lh
+                    a = k + 1
+                end do
+            end do
+        end subroutine band
+    end subroutine sheet_header
+
+    subroutine header_sections(codes, page, pages, name, part)
+        !! Excel's header codes as the text of the left, centre and right
+        !! sections.
+        character(*), intent(in) :: codes
+        integer, intent(in) :: page, pages
+        character(len=:), allocatable, intent(in) :: name
+        type(header_part_t), intent(out) :: part(3)
+        integer :: k, j, which
+        character(len=16) :: num
+        do j = 1, 3
+            part(j)%s = ""
+        end do
+        which = 2
+        k = 1
+        do while (k <= len(codes))
+            if (codes(k:k) /= "&" .or. k == len(codes)) then
+                part(which)%s = part(which)%s // codes(k:k)
+                k = k + 1
+                cycle
+            end if
+            k = k + 1
+            select case (codes(k:k))
+            case ("L"); which = 1
+            case ("C"); which = 2
+            case ("R"); which = 3
+            case ("&"); part(which)%s = part(which)%s // "&"
+            case ("P", "N")
+                write (num, '(i0)') merge(page, pages, codes(k:k) == "P")
+                part(which)%s = part(which)%s // trim(num)
+            case ("A")
+                if (allocated(name)) part(which)%s = part(which)%s // name
+            case ('"')
+                j = index(codes(k + 1:), '"')
+                if (j > 0) k = k + j
+            case ("K")
+                k = k + 6
+            case ("0":"9")
+                do while (k < len(codes))
+                    if (codes(k + 1:k + 1) < "0" .or. codes(k + 1:k + 1) > "9") exit
+                    k = k + 1
+                end do
+            end select
+            k = k + 1
+        end do
+    end subroutine header_sections
 
     subroutine sheet_page(d, m, L, sh, page, at, owner, r0, c0, rr0, rr1, cr0, cr1, cx, ry, scale)
         !! The cells of rows rr0..rr1 and columns cr0..cr1 on page `page`.
@@ -1737,11 +1883,14 @@ contains
             end do
         end do
     contains
-        subroutine extent(r, c, x, y, w, h)
-            !! A cell's rectangle, a merged range's when it starts one.
+        subroutine extent(r, c, x, y, w, h, whole)
+            !! A cell's rectangle, a merged range's when it starts one: the
+            !! part on this page, or with `whole` all of it, as its text is
+            !! placed in the whole range.
             integer, intent(in) :: r, c
             real, intent(out) :: x, y, w, h
-            integer :: mg2
+            logical, intent(in), optional :: whole
+            integer :: mg2, k
             x = cx(c)
             y = ry(r)
             re = r
@@ -1753,7 +1902,25 @@ contains
             end if
             w = cx(ce + 1) - x
             h = ry(re + 1) - y
+            if (.not. present(whole) .or. mg2 == 0) return
+            do k = c0 + cr1, sh%merges(4, mg2)
+                w = w + track(sh%col_width, sh%col_hidden, k, sh%default_width) * scale
+            end do
+            do k = r0 + rr1, sh%merges(3, mg2)
+                h = h + track(sh%row_height, sh%row_hidden, k, sh%default_height) * scale
+            end do
         end subroutine extent
+
+        real function track(sizes, hidden, k, default)
+            !! The width of column k (or the height of row k) in points.
+            real, intent(in) :: sizes(:), default
+            logical, intent(in) :: hidden(:)
+            integer, intent(in) :: k
+            track = default
+            if (k > size(sizes)) return
+            if (sizes(k) > 0) track = sizes(k)
+            if (hidden(k)) track = 0
+        end function track
 
         subroutine cell_text(j, r, c)
             integer, intent(in) :: j, r, c
@@ -1768,7 +1935,7 @@ contains
             size = rp%size / 2.0 * scale
             family = text_family(d, m, rp)
             call m%metrics(family, rp%bold == 1, rp%italic == 1, size, asc, desc, lh)
-            call extent(r, c, x, y, w, h)
+            call extent(r, c, x, y, w, h, .true.)
             pad = 2.25 * scale
             text = sh%cells(j)%text
             tw_ = m%advance(family, rp%bold == 1, rp%italic == 1, size, text)
@@ -1790,7 +1957,8 @@ contains
             case (CELL_CENTER); base = y + (h - (asc + desc)) / 2 + asc
             case default; base = y + h - desc - 1.0 * scale
             end select
-            if (d%cell_styles(st2)%wrap .and. tw_ > w - 2 * pad) then
+            ! paragraphs of a cell stand on lines of their own
+            if ((d%cell_styles(st2)%wrap .and. tw_ > w - 2 * pad) .or. index(text, achar(10)) > 0) then
                 call wrapped(text, x + pad, w - 2 * pad, y, h, family, rp, size, asc, desc, lh, align)
                 return
             end if

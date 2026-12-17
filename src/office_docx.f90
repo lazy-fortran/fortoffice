@@ -127,8 +127,13 @@ contains
         self%path = path
         self%odf = ends_with(path, ".odt")
         self%slides = ends_with(path, ".pptx")
-        self%book = ends_with(path, ".xlsx")
-        if (self%book) then
+        self%book = ends_with(path, ".xlsx") .or. ends_with(path, ".ods")
+        if (ends_with(path, ".ods")) then
+            call odt_open_file(path, self%odt, st)
+            if (.not. st%ok()) return
+            call layout_sheets(self%odt, m, self%lay)
+            self%words = 0
+        else if (self%book) then
             call xlsx_open_file(path, self%xlsx, st)
             if (.not. st%ok()) return
             call layout_sheets(self%xlsx, m, self%lay)

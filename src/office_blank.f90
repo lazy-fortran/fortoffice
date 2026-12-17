@@ -5,15 +5,30 @@ module office_blank
     use iso_fortran_env, only: int8
     use fortstd, only: str_to_bytes
     use fortzip, only: zip_writer_t, zip_add, zip_finish
+    use fortstd, only: status_t, read_file
+    use fortooxml, only: docx_t, docx_open
     implicit none
     private
 
-    public :: blank_docx
+    public :: blank_docx, open_docx_file
 
     character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
     character(*), parameter :: RT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
 
 contains
+
+    subroutine open_docx_file(path, d, st)
+        !! The Word document in file `path`; an empty file opens as a new
+        !! document, as Word opens it.
+        character(*), intent(in) :: path
+        type(docx_t), intent(out) :: d
+        type(status_t), intent(out) :: st
+        integer(int8), allocatable :: bytes(:)
+        call read_file(path, bytes, st)
+        if (.not. st%ok()) return
+        if (size(bytes) == 0) bytes = blank_docx()
+        call docx_open(bytes, d, st)
+    end subroutine open_docx_file
 
     function blank_docx() result(bytes)
         integer(int8), allocatable :: bytes(:)

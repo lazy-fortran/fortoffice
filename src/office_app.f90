@@ -4,15 +4,19 @@ module office_app
     !! toolbar and the shortcuts bind them. Supports one window per open document in a single
     !! process (macOS native document-window paradigm) as well as single-window
     !! offscreen tests via app_setup/app_open/app_frame.
-    use fortstd, only: status_t
+    use fortstd, only: status_t, read_file
     use forthost, only: kind_t, command_t, kind_open, kind_register, kind_handles
     use fortui
     use fortui_backends, only: ui_window_open
     use fortui_files, only: file_name, file_parent
     use fortui_layout, only: layout_available
-    use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions
+    use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions, &
+        docx_kind_headings, docx_kind_go_para
     use fortooxml, only: rprops_t, docx_font
     use office_blank, only: blank_docx
+    use fortui_print, only: print_document, print_result_t, PRINT_OK
+    use office_pdf, only: export_pdf
+    use iso_fortran_env, only: int8
     use office_prefs, only: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, recovery_ready
     use fortooxml, only: docx_save
     implicit none
@@ -35,6 +39,12 @@ module office_app
         real :: autosaved = -1.0
         ! a recent document to open in a window of its own
         character(len=:), allocatable :: pending_open
+        type(print_dialog_t) :: printing
+        ! the headings beside the pages: shown or not, which are open, the
+        ! one chosen last
+        logical :: outline = .false.
+        logical, allocatable :: outline_open(:)
+        integer :: outline_sel = 0
     end type office_window_t
 
     type(office_window_t), save :: default_win
@@ -157,7 +167,6 @@ contains
         type(office_window_t), intent(inout) :: w
         logical :: submitted
         if (.not. allocated(w%find_text)) w%find_text = ""
-        if (ui_shortcut("mod+f", label="Find")) call ui_focus("find")
         if (text_input("find", w%find_text, placeholder="Find", submitted=submitted, width=160.0) &
             .or. submitted) then
             select type (d => w%doc)
@@ -193,21 +202,16 @@ contains
                 end if
             end if
         end if
-        if (ui_shortcut("mod+w", label="Close")) call ui_request_quit()
-        if (present(want_new)) then
-            if (ui_shortcut("mod+n", label="New")) want_new = .true.
-        end if
-        if (ui_shortcut("mod+o", label="Open")) call file_dialog_open(w%chooser, "Open document", extensions=".docx")
-        if (allocated(w%doc)) then
-            if (ui_shortcut("mod+shift+s", label="Save as")) call start_save_as(w)
-            if (ui_shortcut("mod+h", label="Replace")) w%replacing = .not. w%replacing
-        end if
         if (w%asking_close) then
             call close_dialog(w)
             return
         end if
         if (w%saving_as) then
             call save_as_dialog(w)
+            return
+        end if
+        if (w%printing%active) then
+            if (print_dialog_show(w%printing)) call print_doc(w)
             return
         end if
         call menu_bar(w, want_new)
@@ -227,7 +231,15 @@ contains
             type is (docx_kind_t)
                 d%view_height = max(100.0, ah - STATUS_H)
             end select
-            call w%doc%view("pages")
+            if (w%outline) then
+                call split_begin("body", first=240.0, gap=8.0)
+                call outline_pane(w, max(100.0, ah - STATUS_H))
+                call split_next()
+                call w%doc%view("pages")
+                call split_end()
+            else
+                call w%doc%view("pages")
+            end if
             call status_bar(w)
         else
             call text("Open a Word document with Open or " // mod_key() // &
@@ -407,94 +419,190 @@ contains
 
     subroutine menu_bar(w, want_new)
         !! The menus, each with the kind's commands of its prefix; File also
-        !! New, Open, Save as and Close, Edit also Find and Replace.
+        !! New, Open, Save as, the documents opened last and Close, Edit also
+        !! Find and Replace. Every item's shortcut works with its menu closed.
         type(office_window_t), intent(inout) :: w
         logical, intent(inout), optional :: want_new
         type(command_t), allocatable :: cmds(:)
-        character(len=64), allocatable :: items(:)
-        integer, allocatable :: which(:)
-        integer :: g, k, n, pick, n_recent
+        integer :: g, k, n_recent, last
         character(len=1024) :: recent(10)
         type(status_t) :: st
-        if (allocated(w%doc)) then
+        logical :: doc, any_item
+        doc = allocated(w%doc)
+        if (doc) then
             cmds = w%doc%commands()
         else
             allocate (cmds(0))
         end if
-        call row_begin(id="menubar")
+        call menu_bar_begin("menubar")
         do g = 1, size(MENUS)
-            allocate (items(size(cmds) + 20), which(size(cmds) + 20))
-            n = 0
-            if (g == 1) then
-                call add_item("New", "mod+n", -1)
-                call add_item("Open...", "mod+o", -2)
-                if (allocated(w%doc)) call add_item("Save as...", "mod+shift+s", -3)
-                call add_item("-", "", 0)
-            end if
-            if (g == 2 .and. allocated(w%doc)) then
-                call add_item("Find", "mod+f", -5)
-                call add_item("Replace", "mod+h", -6)
-                call add_item("-", "", 0)
-            end if
+            any_item = g == 1 .or. g == 2 .and. doc
             do k = 1, size(cmds)
-                if (index(cmds(k)%id, trim(PREFIXES(g))) /= 1 .and. .not. (g == 3 .and. &
-                    index(cmds(k)%id, "go.") == 1)) cycle
-                call add_item(trim(cmds(k)%label) // merge(" *", "  ", cmds(k)%checked), &
-                    trim(cmds(k)%shortcut), k)
+                if (in_menu(cmds(k)%id, g)) any_item = .true.
+            end do
+            if (.not. any_item) cycle
+            call menu_begin("&" // trim(MENUS(g)))
+            if (g == 1) then
+                if (menu_item("&New", shortcut="mod+n", icon="document")) then
+                    if (present(want_new)) want_new = .true.
+                end if
+                if (menu_item("&Open...", shortcut="mod+o", icon="folder")) &
+                    call file_dialog_open(w%chooser, "Open document", extensions=".docx")
+                if (doc) then
+                    if (menu_item("Save &as...", shortcut="mod+shift+s")) call start_save_as(w)
+                    if (menu_item("&Print...", shortcut="mod+p")) call start_print(w)
+                end if
+                call menu_separator()
+            end if
+            if (g == 3 .and. doc) then
+                if (menu_item("&Outline", checked=w%outline)) w%outline = .not. w%outline
+                call menu_separator()
+            end if
+            if (g == 2 .and. doc) then
+                if (menu_item("&Find", shortcut="mod+f", icon="search")) call ui_focus("find")
+                if (menu_item("R&eplace", shortcut="mod+h")) w%replacing = .not. w%replacing
+                call menu_separator()
+            end if
+            last = 0
+            do k = 1, size(cmds)
+                if (.not. in_menu(cmds(k)%id, g)) cycle
+                if (group_of(cmds(k)%id) /= last .and. last > 0) call menu_separator()
+                last = group_of(cmds(k)%id)
+                if (menu_item(trim(cmds(k)%label), shortcut=trim(cmds(k)%shortcut), &
+                    icon=menu_icon(cmds(k)%id), checked=cmds(k)%checked, enabled=cmds(k)%enabled)) &
+                    call run_command(w, trim(cmds(k)%id), st)
             end do
             if (g == 1) then
                 call recent_list(recent, n_recent)
-                if (n_recent > 0) call add_item("-", "", 0)
+                if (n_recent > 0) call menu_separator()
                 do k = 1, min(n_recent, 8)
-                    call add_item(file_name(trim(recent(k))), "", -100 - k)
-                end do
-                call add_item("-", "", 0)
-                call add_item("Close", "mod+w", -4)
-            end if
-            if (n > 0) then
-                if (items(n) == "-") n = n - 1
-            end if
-            if (n > 0) then
-                pick = menu("menu-" // trim(MENUS(g)), trim(MENUS(g)), items(1:n), icon="")
-                if (pick > 0) then
-                    select case (which(pick))
-                    case (-1)
-                        if (present(want_new)) want_new = .true.
-                    case (-2)
-                        call file_dialog_open(w%chooser, "Open document", extensions=".docx")
-                    case (-3)
-                        call start_save_as(w)
-                    case (-4)
-                        call ui_request_quit()
-                    case (-5)
-                        call ui_focus("find")
-                    case (-6)
-                        w%replacing = .true.
-                    case (-108:-101)
-                        if (allocated(w%doc) .and. present(want_new)) then
+                    if (menu_item("&" // itoa(k) // " " // file_name(trim(recent(k))))) then
+                        if (doc .and. present(want_new)) then
                             ! another window, as Open does with a document open
-                            w%pending_open = trim(recent(-100 - which(pick)))
+                            w%pending_open = trim(recent(k))
                         else
-                            call window_open_doc(w, trim(recent(-100 - which(pick))))
+                            call window_open_doc(w, trim(recent(k)))
                         end if
-                    case (1:)
-                        if (cmds(which(pick))%enabled) call run_command(w, trim(cmds(which(pick))%id), st)
-                    end select
-                end if
+                    end if
+                end do
+                call menu_separator()
+                if (menu_item("&Close", shortcut="mod+w")) call ui_request_quit()
             end if
-            deallocate (items, which)
+            call menu_end()
         end do
-        call row_end()
-    contains
-        subroutine add_item(label, shortcut, id)
-            character(*), intent(in) :: label, shortcut
-            integer, intent(in) :: id
-            n = n + 1
-            items(n) = label
-            if (len(shortcut) > 0) items(n) = label // "   " // shortcut_text(shortcut)
-            which(n) = id
-        end subroutine add_item
+        call menu_bar_end()
     end subroutine menu_bar
+
+    subroutine outline_pane(w, height)
+        !! The document's headings as a tree; choosing one moves the caret there.
+        type(office_window_t), intent(inout) :: w
+        real, intent(in) :: height
+        character(len=120), allocatable :: labels(:)
+        integer, allocatable :: levels(:), paras(:)
+        logical, allocatable :: kept(:)
+        integer :: n
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            call docx_kind_headings(d, labels, levels, paras, n)
+            if (.not. allocated(w%outline_open)) allocate (w%outline_open(0))
+            if (size(w%outline_open) /= n) then
+                ! a heading added or removed: all open again
+                allocate (kept(n))
+                kept = .true.
+                call move_alloc(kept, w%outline_open)
+            end if
+            if (n == 0) then
+                call text("No headings", style=UI_CAPTION)
+                return
+            end if
+            if (w%outline_sel > n) w%outline_sel = 0
+            if (tree_view("outline", labels(1:n), levels(1:n), w%outline_open, w%outline_sel, &
+                height=height)) then
+                if (w%outline_sel > 0) call docx_kind_go_para(d, paras(w%outline_sel))
+            end if
+        end select
+    end subroutine outline_pane
+
+    subroutine start_print(w)
+        !! The print dialog for the window's document, A4 first.
+        type(office_window_t), intent(inout) :: w
+        character(len=:), allocatable :: name
+        name = "Untitled"
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            if (len(d%path) > 0) name = file_name(d%path)
+            call print_dialog_open(w%printing, name, pages=size(d%lay%pages))
+        end select
+        if (len(w%printing%message) > 0) w%message = w%printing%message
+    end subroutine start_print
+
+    subroutine print_doc(w)
+        !! The document as PDF to the printer chosen, one job, which the print
+        !! server lays on the paper chosen.
+        type(office_window_t), intent(inout) :: w
+        type(status_t) :: st
+        type(print_result_t) :: res
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: tmp
+        character(len=1024) :: dir
+        integer :: n, u, ios
+        call get_environment_variable("TMPDIR", dir, n)
+        if (n == 0) dir = "/tmp"
+        write (dir, '(a,a,i0,a)') trim(dir), "/fortoffice-print-", getpid(), ".pdf"
+        tmp = trim(dir)
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            call export_pdf(d%doc, d%lay, tmp, st)
+        class default
+            return
+        end select
+        if (.not. st%ok()) then
+            w%message = "Printing failed: " // st%message
+            return
+        end if
+        call read_file(tmp, bytes, st)
+        open (newunit=u, file=tmp, status="old", iostat=ios)
+        if (ios == 0) close (u, status="delete")
+        if (.not. st%ok()) then
+            w%message = "Printing failed: " // st%message
+            return
+        end if
+        call print_document(w%printing%job, bytes, "application/pdf", res)
+        if (res%status == PRINT_OK) then
+            w%message = "Sent to " // w%printing%job%printer
+        else
+            w%message = "Printing failed: " // res%message
+        end if
+    end subroutine print_doc
+
+    integer function group_of(id) result(group)
+        !! The group of a command within its menu; menus put a line between groups.
+        character(*), intent(in) :: id
+        group = 1
+        select case (trim(id))
+        case ("edit.cut", "edit.copy", "edit.paste")
+            group = 2
+        case ("edit.select_all", "format.align_left", "format.align_center", "format.align_right", &
+            "format.justify", "go.first_page", "go.previous_page", "go.next_page", "go.last_page", &
+            "review.accept", "review.reject", "review.accept_all", "review.reject_all", "file.export_pdf")
+            group = 3
+        case ("format.indent", "format.outdent", "view.markup", "review.spelling")
+            group = 4
+        case ("format.grow", "format.shrink", "format.strike", "format.font", "format.size", "format.color", &
+            "format.highlight")
+            group = 5
+        case ("format.bullets", "format.numbering")
+            group = 6
+        end select
+        if (index(id, "format.style.") == 1) group = 2
+    end function group_of
+
+    logical function in_menu(id, g)
+        !! Whether command `id` belongs in menu `g` (View also takes go.*).
+        character(*), intent(in) :: id
+        integer, intent(in) :: g
+        in_menu = index(id, trim(PREFIXES(g))) == 1 .or. g == 3 .and. index(id, "go.") == 1
+    end function in_menu
 
     subroutine toolbar(w)
         !! Icons for the commands used most, the paragraph style and Find;
@@ -524,9 +632,11 @@ contains
                     call font_pickers(w)
                 end if
             end do
-            ! the shortcuts of all commands, also those without a button
+            ! the shortcuts of commands that are in no menu (the menus' items
+            ! answer their own)
             do k = 1, size(cmds)
                 if (len_trim(cmds(k)%shortcut) == 0) cycle
+                if (any([(in_menu(cmds(k)%id, t), t = 1, size(MENUS))])) cycle
                 if (ui_shortcut(trim(cmds(k)%shortcut))) then
                     if (cmds(k)%enabled) call run_command(w, trim(cmds(k)%id), st)
                 end if
@@ -787,6 +897,14 @@ contains
         s = trim(c%label)
         if (len_trim(c%shortcut) > 0) s = s // " (" // shortcut_text(trim(c%shortcut)) // ")"
     end function tip
+
+    function menu_icon(id) result(icon)
+        !! The toolbar's symbol of a command in its menu item, none for the rest.
+        character(*), intent(in) :: id
+        character(len=:), allocatable :: icon
+        icon = tool_icon(id)
+        if (icon == "more") icon = ""
+    end function menu_icon
 
     function tool_icon(id) result(icon)
         character(*), intent(in) :: id

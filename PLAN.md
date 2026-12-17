@@ -56,11 +56,15 @@ U2 and U4.
 - [ ] One undo history in FortUI U2's command registry, shared later with
       fortedit.
 - [x] Proposals as Word tracked changes.
-- [ ] Icons, menu bar, toolbars and the application shell (FortUI U1, U2,
-      U4). Delivered: FortUI's editing icons, a menu bar, an icon toolbar
-      and a status bar built from the kind's commands, New, Save as and a
-      question before closing with unsaved changes. Left: native menus on
-      macOS and the shared shell.
+- [x] Icons, menu bar, toolbars and the application shell (FortUI U1, U2,
+      U4): FortUI's editing icons, menus with shortcuts, check marks and
+      access keys (the system menu bar on macOS), a right-click menu with
+      the spelling's suggestions, an icon toolbar and a status bar built
+      from the kind's commands, New, Save as, Print, a question before
+      closing with unsaved changes, one running instance that opens the
+      documents of later starts, `fortoffice --install` for Open With, an
+      outline of the headings beside the pages, and copy and paste with
+      HTML that keeps paragraphs and emphasis.
 - [x] Footnote texts and floating images laid out, EMF and WMF drawn.
 - [x] Comment texts laid out in the margin.
 - [x] Spelling marked by the installed Hunspell dictionaries of each run's

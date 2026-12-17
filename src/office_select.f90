@@ -5,7 +5,8 @@ module office_select
     !! place, and a selection gives its text from the document's runs and the
     !! rectangles that show it on a page.
     use fortstd, only: builder_t, utf8_find_fold
-    use fortooxml, only: docx_t, RUN_TEXT, RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK
+    use fortooxml, only: docx_t, rprops_t, RUN_TEXT, RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK
+    use office_html, only: html_escape
     use office_layout, only: layout_t, measurer_t, ITEM_TEXT
     implicit none
     private
@@ -18,6 +19,7 @@ module office_select
         real :: x = 0.0, y = 0.0, w = 0.0, h = 0.0
     end type box_t
 
+    public :: selection_html
     public :: hit_place, word_range, paragraph_range, document_range, place_before, &
         selection_text, selection_boxes, selectable, holds_caret, find_next
 
@@ -235,6 +237,82 @@ contains
         end do
         s = out%str()
     end function selection_text
+
+    function selection_html(d, L, p, q) result(s)
+        !! The text between two places as HTML for other programs: paragraphs
+        !! and headings, and in them the runs' bold, italic, underline,
+        !! strikethrough, size, colour and font as written on the runs.
+        type(docx_t), intent(in) :: d
+        type(layout_t), intent(in) :: L
+        type(place_t), intent(in) :: p, q
+        character(len=:), allocatable :: s, tag
+        type(place_t) :: a, b
+        type(builder_t) :: out
+        integer :: pa, pb, ra, rb, oa, ob, k, j, lo, hi
+        s = ""
+        a = p
+        b = q
+        if (place_before(b, a)) then
+            a = q
+            b = p
+        end if
+        if (a%item == 0 .or. b%item == 0) return
+        pa = L%items(a%item)%para
+        pb = L%items(b%item)%para
+        ra = L%items(a%item)%run
+        rb = L%items(b%item)%run
+        oa = L%items(a%item)%offset + a%byte
+        ob = L%items(b%item)%offset + b%byte
+        call out%add('<meta charset="utf-8">')
+        do k = min(pa, pb), max(pa, pb)
+            if (d%paras(k)%part /= d%paras(pa)%part) cycle
+            tag = "p"
+            if (d%paras(k)%level >= 0 .and. d%paras(k)%level <= 5) tag = "h" // achar(49 + d%paras(k)%level)
+            call out%add("<" // tag // ">")
+            do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+                if (k == pa .and. j < ra) cycle
+                if (k == pb .and. j > rb) exit
+                select case (d%runs(j)%kind)
+                case (RUN_TEXT)
+                    lo = 1
+                    hi = len(d%runs(j)%text)
+                    if (k == pa .and. j == ra) lo = oa + 1
+                    if (k == pb .and. j == rb) hi = min(hi, ob)
+                    if (hi >= lo) call out%add(styled(d%runs(j)%rp, html_escape(d%runs(j)%text(lo:hi))))
+                case (RUN_TAB)
+                    call out%add("&#9;")
+                case (RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK)
+                    call out%add("<br>")
+                end select
+            end do
+            call out%add("</" // tag // ">")
+        end do
+        s = out%str()
+    end function selection_html
+
+    function styled(rp, text) result(s)
+        !! `text` in the tags and style of a run's properties.
+        type(rprops_t), intent(in) :: rp
+        character(*), intent(in) :: text
+        character(len=:), allocatable :: s, style
+        character(len=16) :: buf
+        s = text
+        if (rp%bold > 0) s = "<b>" // s // "</b>"
+        if (rp%italic > 0) s = "<i>" // s // "</i>"
+        if (rp%underline > 0) s = "<u>" // s // "</u>"
+        if (rp%strike > 0) s = "<s>" // s // "</s>"
+        style = ""
+        if (rp%size > 0) then
+            write (buf, '(f0.1)') rp%size / 2.0
+            style = style // "font-size:" // trim(buf) // "pt;"
+        end if
+        if (rp%color >= 0) then
+            write (buf, '(z6.6)') rp%color
+            style = style // "color:#" // trim(buf) // ";"
+        end if
+        if (len_trim(rp%font) > 0) style = style // "font-family:'" // trim(rp%font) // "';"
+        if (len(style) > 0) s = '<span style="' // style // '">' // s // "</span>"
+    end function styled
 
     subroutine selection_boxes(L, m, p, q, page, boxes, n)
         !! Rectangles on `page` that show the selection between two places:

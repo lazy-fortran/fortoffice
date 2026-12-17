@@ -15,18 +15,21 @@ module office_docx
     use fortimg, only: image_t, image_decode, image_convert
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
-        ui_clipboard_text, ui_time, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
+        ui_clipboard_text, ui_clipboard_html, ui_time, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
-        KEY_ARROW_DOWN, KEY_HOME, KEY_END
+        KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
+        menu_separator
     use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
     use office_layout, only: layout_t, layout_document, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
+    use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
     use office_spell, only: spell_ok, spell_suggest
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
-        document_range, selection_text, selection_boxes, find_next, holds_caret, place_before
+        document_range, selection_text, selection_boxes, find_next, holds_caret, place_before, &
+        selection_html
     implicit none
     private
 
@@ -92,7 +95,7 @@ module office_docx
     end type docx_kind_t
 
     public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
-        docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x
+        docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para
 
 contains
 
@@ -214,7 +217,50 @@ contains
             call draw_caret(self, p, x0, y0)
         end do
         call page_view_end(self%pv)
+        call page_menu(self)
     end subroutine docx_kind_view
+
+    subroutine page_menu(self)
+        !! The menu of a right click on the pages: the spelling's suggestions
+        !! for a misspelled word, then cut, copy, paste and select all. The
+        !! click puts the caret where it is, unless it falls on the selection.
+        class(docx_kind_t), intent(inout) :: self
+        type(place_t) :: at, lo, hi
+        type(status_t) :: st
+        character(len=64) :: words(5)
+        integer :: n, k
+        logical :: just, some
+        if (.not. context_menu_begin("page-menu", opened=just)) return
+        if (just .and. self%pv%pointer_page > 0) then
+            at = hit_place(self%lay, self%m, self%pv%pointer_page, self%pv%pointer_x, self%pv%pointer_y)
+            if (at%item > 0) then
+                lo = self%anchor
+                hi = self%focus
+                if (place_before(hi, lo)) then
+                    lo = self%focus
+                    hi = self%anchor
+                end if
+                if (place_before(at, lo) .or. place_before(hi, at) .or. &
+                    (.not. place_before(lo, hi) .and. .not. place_before(hi, lo))) then
+                    self%anchor = at
+                    self%focus = at
+                    call sync(self)
+                end if
+            end if
+        end if
+        call docx_kind_suggestions(self, words, n)
+        do k = 1, n
+            if (menu_item(trim(words(k)))) call self%run("spell.replace:" // trim(words(k)), st)
+        end do
+        if (n > 0) call menu_separator()
+        some = place_before(self%anchor, self%focus) .or. place_before(self%focus, self%anchor)
+        if (menu_item("Cu&t", shortcut="mod+x", icon="cut", enabled=some)) call self%run("edit.cut", st)
+        if (menu_item("&Copy", shortcut="mod+c", icon="copy", enabled=some)) call self%run("edit.copy", st)
+        if (menu_item("&Paste", shortcut="mod+v", icon="paste")) call self%run("edit.paste", st)
+        call menu_separator()
+        if (menu_item("Select &all", shortcut="mod+a")) call self%run("edit.select_all", st)
+        call context_menu_end()
+    end subroutine page_menu
 
     subroutine track_pointer(self)
         !! Press, drag, double and triple click on the pages into the selection;
@@ -419,7 +465,8 @@ contains
             ! Word's 100 %: a point as 96/72 pixels
             call page_view_zoom(self%pv, 96.0 / 72.0)
         case ("edit.cut")
-            call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus))
+            call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus), &
+                html=selection_html(self%doc, self%lay, self%anchor, self%focus))
             call edit(self, "back", "")
         case ("format.align_left")
             call format(self, "para:jc", "")
@@ -450,7 +497,8 @@ contains
         case ("insert.table")
             call format(self, "table", "3x3")
         case ("edit.copy")
-            call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus))
+            call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus), &
+                html=selection_html(self%doc, self%lay, self%anchor, self%focus))
         case ("view.markup")
             self%markup = .not. self%markup
             call relayout(self)
@@ -462,7 +510,7 @@ contains
         case ("edit.redo")
             call undo_step(self, self%redo, self%n_redo, self%undo, self%n_undo)
         case ("edit.paste")
-            call edit(self, "type", ui_clipboard_text())
+            call paste(self)
         case ("file.save")
             call self%save(self%path, st)
         case ("file.export_pdf")
@@ -630,6 +678,90 @@ contains
         call sync(self)
         call page_view_go(self%pv, self%lay%items(a%item)%page)
     end function docx_kind_find
+
+    subroutine paste(self)
+        !! The clipboard at the caret: its HTML where it holds some, with
+        !! paragraphs and bold, italic, underline and strikethrough kept, else
+        !! its text; one undo step.
+        class(docx_kind_t), intent(inout) :: self
+        character(len=:), allocatable :: html
+        type(html_piece_t), allocatable :: pieces(:)
+        integer :: n, k, n0, pa, ia, pb, ib
+        type(rprops_t) :: rp
+        html = ui_clipboard_html()
+        n = 0
+        if (len(html) > 0) call html_pieces(html, pieces, n)
+        ! a long paste in pieces would lay the document out once per piece
+        if (n == 0 .or. n > 400) then
+            call edit(self, "type", ui_clipboard_text())
+            return
+        end if
+        n0 = self%n_undo
+        if (self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index) &
+            call edit(self, "back", "")
+        do k = 1, n
+            if (pieces(k)%para) then
+                call edit(self, "split", "")
+                cycle
+            end if
+            call sync(self)
+            pa = self%focus_para
+            ia = self%focus_index
+            call edit(self, "type", pieces(k)%text)
+            call sync(self)
+            pb = self%focus_para
+            ib = self%focus_index
+            ! typed text takes the emphasis of the text before it: each mark
+            ! set as the piece has it
+            call move_to(self, pa, ia, .false.)
+            call move_to(self, pb, ib, .true.)
+            rp = start_rp(self)
+            if ((iand(pieces(k)%marks, HTML_BOLD) /= 0) .neqv. rp%bold == 1) &
+                call format(self, "b", merge(" ", "0", iand(pieces(k)%marks, HTML_BOLD) /= 0))
+            if ((iand(pieces(k)%marks, HTML_ITALIC) /= 0) .neqv. rp%italic == 1) &
+                call format(self, "i", merge(" ", "0", iand(pieces(k)%marks, HTML_ITALIC) /= 0))
+            if ((iand(pieces(k)%marks, HTML_UNDERLINE) /= 0) .neqv. rp%underline > 0) &
+                call format(self, "u", merge("single", "none  ", iand(pieces(k)%marks, HTML_UNDERLINE) /= 0))
+            if ((iand(pieces(k)%marks, HTML_STRIKE) /= 0) .neqv. rp%strike == 1) &
+                call format(self, "strike", merge(" ", "0", iand(pieces(k)%marks, HTML_STRIKE) /= 0))
+            call move_to(self, pb, ib, .false.)
+        end do
+        ! the paste is undone at once: the steps after the first one go
+        if (self%n_undo > n0 + 1) self%n_undo = n0 + 1
+    end subroutine paste
+
+    subroutine docx_kind_headings(self, labels, levels, paras, n)
+        !! The document's headings: their text, outline level (1 at the top)
+        !! and paragraph.
+        type(docx_kind_t), intent(in) :: self
+        character(len=120), allocatable, intent(out) :: labels(:)
+        integer, allocatable, intent(out) :: levels(:), paras(:)
+        integer, intent(out) :: n
+        integer :: k
+        allocate (labels(max(1, self%doc%n_paras)), levels(max(1, self%doc%n_paras)), &
+            paras(max(1, self%doc%n_paras)))
+        n = 0
+        do k = 1, self%doc%n_paras
+            if (self%doc%paras(k)%level < 0 .or. self%doc%paras(k)%part /= 1) cycle
+            n = n + 1
+            labels(n) = docx_para_text(self%doc, k)
+            levels(n) = self%doc%paras(k)%level + 1
+            paras(n) = k
+        end do
+    end subroutine docx_kind_headings
+
+    subroutine docx_kind_go_para(self, para)
+        !! The caret to the start of paragraph `para`, its page into view.
+        type(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: para
+        type(place_t) :: at
+        at = place_of(self, para, 0)
+        if (at%item == 0) return
+        self%anchor = at
+        self%focus = at
+        call sync(self)
+        call page_view_go(self%pv, self%lay%items(at%item)%page)
+    end subroutine docx_kind_go_para
 
     subroutine docx_kind_replace(self, needle, with, all, n)
         !! The selected match of `needle` replaced by `with` and the next one

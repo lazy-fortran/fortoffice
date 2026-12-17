@@ -1277,7 +1277,8 @@ contains
         character(len=:), allocatable :: family
         real :: box_top
         integer :: box_page
-        logical :: joined
+        logical :: joined, page_broke
+        page_broke = .false.
         associate (pp => d%paras(k)%pp)
             left = tw(pp%ind_left)
             right = tw(pp%ind_right)
@@ -1319,7 +1320,7 @@ contains
         call place_lines()
         call border_bottom(d%paras(k)%pp%border, f, L, box_top, box_page, joined, &
             f%x0 + left - 0.0, f%x0 + f%width - right)
-        if (f%at_top .and. f%soft_top) then
+        if (f%at_top .and. page_broke) then
             ! the paragraph ended with a page break: its space after stays
             ! on the page before (Word)
             after = 0.0
@@ -1395,6 +1396,7 @@ contains
                     ! before is dropped (Word 2024, all compatibility modes)
                     call new_page(L, f, hard=.true.)
                     f%soft_top = .true.
+                    page_broke = .true.
                 end if
                 if (ln%col(j) .and. f%paging) call new_page(L, f)
             end do
@@ -1673,6 +1675,7 @@ contains
         logical, intent(in), optional :: wrap
         integer :: i, j, first, last
         real :: avail, x, lw, asc, h, lw_tab, text_h, y_line, skip, full, shrink, spaces_w
+        real :: sym_asc, sym_desc, sym_h, text_asc, text_desc, text_nat
         logical :: hard_end, break_page, break_column, wrapping, hyphenate
         real, parameter :: MIN_SIDE = 36.0
         call alloc_lines(ln, 2 * n + 4)
@@ -1790,9 +1793,11 @@ contains
             first = last + 1
             if (first > n) then
                 ! a line break that ends the paragraph leaves its mark on a line of
-                ! its own; after a page break the mark stays beside the break
+                ! its own, and so does a column break, in the next column (Word);
+                ! after a page break the mark stays beside the break
                 if (hard_end .and. n > 0) then
-                    if (pieces(n)%kind == RUN_BREAK) then
+                    if (pieces(n)%kind == RUN_BREAK .or. (pieces(n)%kind == RUN_COLUMN_BREAK .and. &
+                        f%paging .and. f%ncol > 1)) then
                         ln%n = ln%n + 1
                         ln%first(ln%n) = n + 1
                         ln%last(ln%n) = n
@@ -1812,6 +1817,22 @@ contains
                 exit
             end if
         end do
+        ! a bullet in the Symbol font makes the first line taller by the
+        ! amount its ascent exceeds the text's, not scaled by the line
+        ! spacing (Word 2024; Wingdings bullets are shorter than text)
+        if (ln%n > 0 .and. len(d%paras(k)%label) > 0 .and. trim(d%paras(k)%label_face) == "Symbol" .and. &
+            d%paras(k)%pp%line_rule /= LINE_EXACT) then
+            call m%metrics("Symbol", .false., .false., font_size(d%paras(k)%label_rp), sym_asc, sym_desc, sym_h)
+            ! the text's top: its line height less its descent (Arial's and
+            ! Times New Roman's line gap counts)
+            call m%metrics(text_family(d, m, d%paras(k)%mark), d%paras(k)%mark%bold == 1, &
+                d%paras(k)%mark%italic == 1, font_size(d%paras(k)%mark), text_asc, text_desc, text_nat)
+            if (sym_asc > text_nat - text_desc) then
+                ln%h(1) = ln%h(1) + sym_asc - (text_nat - text_desc)
+                ln%fit(1) = ln%fit(1) + sym_asc - (text_nat - text_desc)
+                ln%asc(1) = ln%asc(1) + sym_asc - (text_nat - text_desc)
+            end if
+        end if
     contains
         logical function split_word(ip, room) result(done)
             !! Piece ip, a word of its own, cut at its last hyphenation point

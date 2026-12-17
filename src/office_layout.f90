@@ -2490,6 +2490,8 @@ contains
             do r = 1, size(tb%rows)
                 call layout_row(d, m, L, f, tb, r, x, colx, nhead)
             end do
+            ! the line below the last row takes its own room
+            f%y = f%y + table_rule(tb)
             if (floating .and. f%page == page0) then
                 ! text goes on beside or below it, as around a picture
                 if (n_wraps < MAX_WRAPS) then
@@ -2633,18 +2635,12 @@ contains
                 end associate
             end do
             min_h = row%height / 20.0
-            ! before Word 2010 the line above a row takes its width from the row
-            rule = 0.0
-            if (d%compat <= 12) then
-                do c = 1, nc
-                    associate (b => row%cells(c)%tc%edge(EDGE_TOP))
-                        if (b%style /= UNSET .and. b%style /= BORDER_NONE .and. b%size > 0) rule = max(rule, b%size / 8.0)
-                    end associate
-                end do
-            end if
+            ! the line above a row takes its width from the row, also from one
+            ! of at least a height, but not from one of an exact height
+            rule = row_rule(tb, r)
             do
                 ! this part: the cells' lines from split(c) on that fit
-                row_h = min_h
+                row_h = min_h + rule
                 do c = 1, nc
                     ! a cell merged with the rows below spreads its text over them
                     if (spans_down(tb, r, row%cells(c)%col)) cycle
@@ -2871,6 +2867,49 @@ contains
             end do
         end associate
     end subroutine row_frame
+
+    real function row_rule(tb, r) result(w)
+        !! Width of the line above row r: the heavier of each cell's top
+        !! border and the bottom border of the cell above it.
+        type(table_t), intent(in) :: tb
+        integer, intent(in) :: r
+        type(border_t) :: b
+        integer :: c, j
+        w = 0.0
+        associate (row => tb%rows(r))
+            do c = 1, size(row%cells)
+                if (row%cells(c)%vmerge == VMERGE_CONTINUE) cycle
+                b = row%cells(c)%tc%edge(EDGE_TOP)
+                if (r > 1) then
+                    j = cell_at(tb%rows(r - 1), row%cells(c)%col)
+                    if (j > 0) b = heavier(tb%rows(r - 1)%cells(j)%tc%edge(EDGE_BOTTOM), b)
+                end if
+                w = max(w, border_width(b))
+            end do
+        end associate
+    end function row_rule
+
+    real function table_rule(tb) result(w)
+        !! Width of the line below the table's last row.
+        type(table_t), intent(in) :: tb
+        integer :: c
+        w = 0.0
+        if (size(tb%rows) == 0) return
+        associate (row => tb%rows(size(tb%rows)))
+            do c = 1, size(row%cells)
+                w = max(w, border_width(row%cells(c)%tc%edge(EDGE_BOTTOM)))
+            end do
+        end associate
+    end function table_rule
+
+    real function border_width(b) result(w)
+        !! The room a border line takes: its width, three for a double line.
+        type(border_t), intent(in) :: b
+        w = 0.0
+        if (border_weight(b) == 0) return
+        w = b%size / 8.0
+        if (b%style == BORDER_DOUBLE) w = 3.0 * w
+    end function border_width
 
     logical function spans_down(tb, r, col)
         !! The cell of row r at grid column col goes on in the row below.

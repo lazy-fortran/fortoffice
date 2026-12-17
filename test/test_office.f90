@@ -1437,7 +1437,8 @@ contains
             para("float") // para("more") // '</w:tc></w:tr></w:tbl><w:tbl><w:tblGrid><w:gridCol w:w="9000"/>' // &
             '</w:tblGrid><w:tr><w:tc>' // para("inline") // '</w:tc></w:tr></w:tbl>' // para("end"), "Mono"), d, lay)
         call check(item_y(lay, "inline") > item_y(lay, "more") + 10.0, "a table in the flow below a floating table")
-        ! a row's border line of 1 pt adds to its height before Word 2010, not after
+        ! a row's border line of 1 pt adds to its height, in Word 2007 and
+        ! 2013 modes alike (Word 2024: 12.5 pt between rows of 11.5 pt lines)
         tbl = '<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="8"/><w:insideH w:val="single" ' // &
             'w:sz="8"/></w:tblBorders><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:bottom w:w="0" ' // &
             'w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' // &
@@ -1446,7 +1447,20 @@ contains
         call check(abs(item_y(lay, "r2") - item_y(lay, "r1") - 13.0) < 1.0e-3, "a border's width in the row, Word 2007")
         call layout(parts_docx(tbl, settings='<w:compat><w:compatSetting w:name="compatibilityMode" ' // &
             'w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>'), d, lay)
-        call check(abs(item_y(lay, "r2") - item_y(lay, "r1") - 12.0) < 1.0e-3, "no border's width in the row, Word 2013")
+        call check(abs(item_y(lay, "r2") - item_y(lay, "r1") - 13.0) < 1.0e-3, "a border's width in the row, Word 2013")
+        ! a row of at least 20 pt grows by its line, one of exactly 20 pt not,
+        ! and the line below the last row takes its own room (Word 2024: 23,
+        ! 20 and 3 pt with 3 pt lines)
+        tbl = '<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="24"/><w:insideH w:val="single" ' // &
+            'w:sz="24"/><w:bottom w:val="single" w:sz="24"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol ' // &
+            'w:w="4000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="400"/></w:trPr><w:tc>' // para("r1") // &
+            '</w:tc></w:tr><w:tr><w:trPr><w:trHeight w:val="400" w:hRule="exact"/></w:trPr><w:tc>' // &
+            para("r2") // '</w:tc></w:tr><w:tr><w:tc>' // para("r3") // '</w:tc></w:tr></w:tbl>' // para("end")
+        call layout(docx(tbl, "Mono"), d, lay)
+        call check(abs(item_y(lay, "r2") - item_y(lay, "r1") - 23.0) < 1.0e-3 .and. &
+            abs(item_y(lay, "r3") - item_y(lay, "r2") - 20.0) < 1.0e-3 .and. &
+            abs(item_y(lay, "end") - item_y(lay, "r3") - 15.0) < 1.0e-3, &
+            "rows of at least and of exactly a height with their lines, the last line below")
         ! spaces after a full line stand past its end and open no line
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("a", 93) // ' </w:t></w:r><w:r>' // &
             '<w:t xml:space="preserve">  </w:t></w:r></w:p>' // para("after"), "Mono"), d, lay)

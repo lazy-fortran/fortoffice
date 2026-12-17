@@ -97,6 +97,7 @@ program test_office
     call check_markup()
     call check_table_pages()
     call check_cli()
+    call check_east_asian_lines()
     call check_outline()
     call check_clipboard()
     call check_pdf()
@@ -1780,6 +1781,17 @@ contains
         call docx_command("nonsense", dir // "/sample.docx", "", .false., m, out, st)
         call check(.not. st%ok(), "an unknown verb is an error")
     end subroutine check_cli
+
+    subroutine check_east_asian_lines()
+        !! Word's single lines of Malgun Gothic at 10 pt are 17.25 pt apart
+        !! (Word 2024, positions in steps of 0.75 pt), 1.3 times the font's
+        !! Windows ascent and descent, whether the font is installed or not.
+        type(ui_measurer_t) :: m
+        real :: asc, desc, h
+        call m%metrics("Malgun Gothic", .false., .false., 10.0, asc, desc, h)
+        call check(abs(h - 17.25) < 0.375 .and. abs(asc + desc - h) < 0.01, &
+            "lines of an East Asian font 1.3 times its Windows height")
+    end subroutine check_east_asian_lines
 
     subroutine check_pages_against_libreoffice()
         !! 120 paragraphs of 60 words each in Liberation Serif.

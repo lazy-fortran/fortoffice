@@ -1508,6 +1508,12 @@ contains
             '</w:tbl>', "Mono"), d, lay)
         i = item_index(lay, "right")
         call check(abs(lay%items(i)%x + lay%items(i)%w - 540.0) < 0.01, "a 100 % table's text spans the margins")
+        ! before Word 2013 a floating table's first cell text, not its edge,
+        ! stands at its position (Word 2024: 71.25 pt at the 72 pt margin)
+        call layout(docx('<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="text" w:tblpY="1"/><w:tblCellMar><w:left ' // &
+            'w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>' // &
+            '<w:tr><w:tc>' // para("floating") // '</w:tc></w:tr></w:tbl>' // para("end"), "Mono"), d, lay)
+        call check(abs(item_x(lay, "floating") - 72.0) < 0.01, "a floating table's text at its position")
         ! a line breaks after a hyphen that ends a run (Word 2024)
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("xxxx ", 17) // 'yab</w:t></w:r><w:r>' // &
             '<w:t>c-</w:t></w:r><w:r><w:t>rest</w:t></w:r></w:p>', "Mono"), d, lay)

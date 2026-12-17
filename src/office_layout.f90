@@ -909,18 +909,6 @@ contains
         if (len(alt) > 0) family = alt
     end function text_family
 
-    integer function list_of(d, num_id) result(abs)
-        !! The abstract list of a numbering instance, -1 for none.
-        type(docx_t), intent(in) :: d
-        integer, intent(in) :: num_id
-        integer :: k
-        abs = -1
-        if (num_id == UNSET .or. num_id <= 0 .or. .not. allocated(d%nums)) return
-        do k = 1, size(d%nums)
-            if (d%nums(k)%id == num_id) abs = d%nums(k)%abstract
-        end do
-    end function list_of
-
     function math_text_family(d) result(f)
         !! The family of normal text in equations: the theme's body font.
         class(document_t), intent(in) :: d
@@ -1352,7 +1340,7 @@ contains
         f%last_style = d%paras(k)%pp%style
         f%last_contextual = d%paras(k)%pp%contextual == 1
         f%last_list = -1
-        if (len(d%paras(k)%label) > 0) f%last_list = list_of(d, d%paras(k)%pp%num_id)
+        if (len(d%paras(k)%label) > 0) f%last_list = d%paras(k)%list
         f%last_auto_after = d%paras(k)%pp%auto_after == 1
     contains
         subroutine place_lines()

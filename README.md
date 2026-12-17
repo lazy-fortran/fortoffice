@@ -35,4 +35,14 @@ changes, laid out into pages and shown with FortUI on Linux and macOS, with
 the command line, the C interface and the MCP server. [DESIGN.md](DESIGN.md) describes the
 kinds and [PLAN.md](PLAN.md) the delivery order.
 
+Hyphenation uses the system's Hunspell dictionaries where they exist. Release
+builds compile in the [hyph-utf8](https://github.com/hyphenation/tex-hyphen)
+patterns for German, English, French, Spanish, Dutch and Polish, fetched at
+build time and not stored here; `fortoffice notices` prints their licences:
+
+```sh
+packaging/fetch_hyphen.sh build/hyphen
+fpm build --flag "-DFORTOFFICE_HYPHEN -I$PWD/build/hyphen"
+```
+
 fortoffice is MIT licensed ([LICENSE](LICENSE)).

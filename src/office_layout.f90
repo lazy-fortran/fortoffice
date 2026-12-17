@@ -1655,6 +1655,12 @@ contains
                     hard_end = .true.
                     exit
                 case (RUN_PAGE_BREAK)
+                    ! table cells, headers and text boxes ignore page breaks
+                    if (.not. f%paging) then
+                        last = i
+                        i = i + 1
+                        cycle
+                    end if
                     last = i
                     hard_end = .true.
                     break_page = .true.

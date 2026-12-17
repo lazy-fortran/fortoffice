@@ -34,6 +34,8 @@ module office_layout
         integer :: para = 0, run = 0, offset = 0, image = 0
         ! images: the cropped share of each edge, left, top, right, bottom
         real :: crop(4) = 0.0
+        ! drawn before the other items of its page (shading, pictures behind text)
+        logical :: behind = .false.
     end type item_t
 
     type, public :: page_t
@@ -206,6 +208,7 @@ contains
         end do
         field_format = "decimal"
         if (markup .and. d%n_comments > 0) call comment_balloons(d, m, L)
+        call put_behind(L)
         call clip_to_pages(L)
     end subroutine layout_document
 
@@ -703,6 +706,7 @@ contains
         type(flow_t) :: f
         integer :: first
         if (size(header) > 0) then
+            f = flow_t()
             call section_flow(sec, f)
             f%paging = .false.
             f%y = sec%header / 20.0
@@ -711,6 +715,7 @@ contains
             call move_items(L, first, 0.0, 0.0, p)
         end if
         if (size(footer) > 0) then
+            f = flow_t()
             call section_flow(sec, f)
             f%paging = .false.
             f%y = 0.0
@@ -1654,8 +1659,12 @@ contains
             ln%first(ln%n) = first
             ln%last(ln%n) = last
             ln%x(ln%n) = x
+            ln%h(ln%n) = line_height(d%paras(k)%pp, h, text_h, grid_pitch(d, f))
+            ! on a document grid the text stands in the middle of its grid lines
+            if (grid_pitch(d, f) > 0.0 .and. d%paras(k)%pp%snap_to_grid /= 0 .and. &
+                d%paras(k)%pp%line_rule /= LINE_EXACT) asc = asc + 0.5 * (grid_pitch(d, f) * &
+                max(1.0, real(ceiling(h / grid_pitch(d, f) - 0.01))) - h)
             ln%asc(ln%n) = asc
-            ln%h(ln%n) = line_height(d%paras(k)%pp, h, text_h)
             ln%hard(ln%n) = hard_end
             ln%page(ln%n) = break_page
             ln%col(ln%n) = break_column
@@ -1674,7 +1683,7 @@ contains
                         ln%last(ln%n) = n
                         ln%x(ln%n) = left
                         ln%asc(ln%n) = mark_asc
-                        ln%h(ln%n) = line_height(d%paras(k)%pp, mark_h, mark_h)
+                        ln%h(ln%n) = line_height(d%paras(k)%pp, mark_h, mark_h, grid_pitch(d, f))
                         ln%hard(ln%n) = .false.
                         ln%page(ln%n) = .false.
                         ln%col(ln%n) = .false.
@@ -1904,13 +1913,29 @@ contains
         if (text_h <= 0.0) text_h = mark_h
     end subroutine line_metrics
 
-    real function line_height(pp, natural, text_h) result(h)
+    real function line_height(pp, natural, text_h, pitch) result(h)
         !! Word's line rules: exact, at least, or auto, where a multiple adds
-        !! its share of the text's line and not of a picture's height.
+        !! its share of the text's line and not of a picture's height. On a
+        !! document grid of `pitch` points a line takes whole grid lines.
         use fortooxml, only: pprops_t
         type(pprops_t), intent(in) :: pp
         real, intent(in) :: natural, text_h
+        real, intent(in), optional :: pitch
+        real :: base
         h = natural
+        if (present(pitch)) then
+            if (pitch > 0.0 .and. pp%snap_to_grid /= 0 .and. pp%line_rule /= LINE_EXACT) then
+                base = pitch * max(1.0, real(ceiling(natural / pitch - 0.01)))
+                h = base
+                if (pp%line == UNSET) return
+                if (pp%line_rule == LINE_AT_LEAST) then
+                    h = max(base, pp%line / 20.0)
+                else
+                    h = base * pp%line / 240.0
+                end if
+                return
+            end if
+        end if
         if (pp%line == UNSET) return
         if (pp%line_rule == LINE_EXACT) then
             h = pp%line / 20.0
@@ -1920,6 +1945,16 @@ contains
             h = natural + text_h * (pp%line / 240.0 - 1.0)
         end if
     end function line_height
+
+    real function grid_pitch(d, f) result(p)
+        !! The line pitch of the flow's section's document grid, 0 without one.
+        type(docx_t), intent(in) :: d
+        type(flow_t), intent(in) :: f
+        p = 0.0
+        if (.not. allocated(d%sections)) return
+        if (f%section < 1 .or. f%section > size(d%sections)) return
+        p = d%sections(f%section)%line_pitch / 20.0
+    end function grid_pitch
 
     type(rprops_t) function marked(r) result(rp)
         !! A run's properties as the markup view shows its tracked change:
@@ -2953,21 +2988,45 @@ contains
     end subroutine add_rect
 
     subroutine to_front_of_page(L, i)
-        !! Moves item i before every other item of its page.
+        !! Item i goes behind the other items of its page once the layout is
+        !! done (put_behind), so that item numbers stay put while it runs.
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: i
-        type(item_t) :: it
-        integer :: j, at
-        at = i
-        do j = i - 1, 1, -1
-            if (L%items(j)%page /= L%items(i)%page) exit
-            at = j
-        end do
-        if (at == i) return
-        it = L%items(i)
-        L%items(at + 1:i) = L%items(at:i - 1)
-        L%items(at) = it
+        L%items(i)%behind = .true.
     end subroutine to_front_of_page
+
+    subroutine put_behind(L)
+        !! In every stretch of items of one page, those behind go first, each
+        !! group in its order.
+        type(layout_t), intent(inout) :: L
+        type(item_t), allocatable :: run(:)
+        integer :: a, b, k, n
+        a = 1
+        do while (a <= L%n_items)
+            b = a
+            do while (b < L%n_items)
+                if (L%items(b + 1)%page /= L%items(a)%page) exit
+                b = b + 1
+            end do
+            if (any(L%items(a:b)%behind) .and. .not. all(L%items(a:b)%behind)) then
+                allocate (run(b - a + 1))
+                n = 0
+                do k = a, b
+                    if (.not. L%items(k)%behind) cycle
+                    n = n + 1
+                    run(n) = L%items(k)
+                end do
+                do k = a, b
+                    if (L%items(k)%behind) cycle
+                    n = n + 1
+                    run(n) = L%items(k)
+                end do
+                L%items(a:b) = run
+                deallocate (run)
+            end if
+            a = b + 1
+        end do
+    end subroutine put_behind
 
     subroutine add_image(L, page, x, y, w, h, part, para, run)
         type(layout_t), intent(inout) :: L

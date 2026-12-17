@@ -8,7 +8,7 @@ module office_docx
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
     use fortodf, only: odt_t, odt_open_file
-    use fortooxml, only: pptx_t, pptx_open_file
+    use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
         docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
@@ -28,7 +28,7 @@ module office_docx
     use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
-    use office_layout, only: layout_t, layout_document, layout_slides, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
+    use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
@@ -59,6 +59,9 @@ module office_docx
         ! a PowerPoint presentation, its slides shown and printed as pages
         type(pptx_t) :: pptx
         logical :: slides = .false.
+        ! an Excel workbook, its sheets printed as pages
+        type(xlsx_t) :: xlsx
+        logical :: book = .false.
         type(layout_t) :: lay
         type(page_view_t) :: pv
         type(picture_t), allocatable :: pictures(:)
@@ -124,7 +127,13 @@ contains
         self%path = path
         self%odf = ends_with(path, ".odt")
         self%slides = ends_with(path, ".pptx")
-        if (self%slides) then
+        self%book = ends_with(path, ".xlsx")
+        if (self%book) then
+            call xlsx_open_file(path, self%xlsx, st)
+            if (.not. st%ok()) return
+            call layout_sheets(self%xlsx, m, self%lay)
+            self%words = 0
+        else if (self%slides) then
             call pptx_open_file(path, self%pptx, st)
             if (.not. st%ok()) return
             call layout_slides(self%pptx, m, self%lay)

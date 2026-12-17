@@ -6,13 +6,14 @@ module office_layout
     !! serves the desktop (fortfont), a browser host and tests. Every text item
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
-    use fortdoc, only: SHAPE_PICTURE, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM
+    use fortdoc, only: SHAPE_PICTURE, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
+        HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
         CHANGE_DELETE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, LINE_AUTO, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
-        BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font, docx_font_ea, docx_font_ea_default, docx_font_cs
+        BORDER_DASHED, CELL_TOP, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font, docx_font_ea, docx_font_ea_default, docx_font_cs
     use office_measurer, only: measurer_t
     use office_bidi, only: is_rtl_char, is_strong_ltr, rtl_visual
     use office_math, only: mbox_t, math_equation, math_family, MOP_TEXT, MOP_RULE
@@ -162,7 +163,7 @@ module office_layout
     ! markup view: deletions shown struck, insertions underlined, comments marked
     logical, save :: markup = .false.     ! the footnote separator's paragraph
 
-    public :: layout_document, layout_slides, text_family, picture_size
+    public :: layout_document, layout_slides, layout_sheets, text_family, picture_size
 
 contains
 
@@ -1509,6 +1510,352 @@ contains
         call vline(L, page, x, y, y + h, edge)
         call vline(L, page, x + w, y, y + h, edge)
     end subroutine picture_outline
+
+    subroutine layout_sheets(d, m, L)
+        !! A workbook's sheets as Excel prints them: the print area (else the
+        !! used range) at the sheet's scale (or fitted to the page), cut into
+        !! pages down, then over; cells with their fills, borders and text,
+        !! aligned as their style says (General: numbers right, text left),
+        !! text spilling into empty cells to its right, merged cells as one.
+        class(document_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(out) :: L
+        integer :: k
+        markup = .false.
+        n_wraps = 0
+        allocate (L%pages(0), L%items(1024), L%images(8))
+        allocate (L%line_first(256), L%line_para(256), L%line_top(256), L%line_bottom(256))
+        allocate (L%note_page(1))
+        L%note_page = 0
+        if (allocated(d%sheets)) then
+            do k = 1, size(d%sheets)
+                if (d%sheets(k)%hidden) cycle
+                call print_sheet(d, m, L, d%sheets(k))
+            end do
+        end if
+        if (size(L%pages) == 0) L%pages = [page_t()]
+        call put_behind(L)
+    end subroutine layout_sheets
+
+    subroutine print_sheet(d, m, L, sh)
+        class(document_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(sheet_t), intent(in) :: sh
+        integer :: r0, c0, r1, c1, j, r, c, nr, nc, pc, pr, page, cr0, cr1, rr0, rr1
+        integer, allocatable :: at(:, :), owner(:, :)
+        real, allocatable :: cw(:), rh(:), cx(:), ry(:)
+        real :: scale, availw, availh, totalw, totalh, x0, y0, used
+        integer, allocatable :: col_start(:), row_start(:)
+        if (sh%n_cells == 0) return
+        ! the range: the print area, else the cells with content or format
+        if (all(sh%area > 0)) then
+            r0 = sh%area(1)
+            c0 = sh%area(2)
+            r1 = sh%area(3)
+            c1 = sh%area(4)
+        else
+            r0 = huge(1)
+            c0 = huge(1)
+            r1 = 0
+            c1 = 0
+            do j = 1, sh%n_cells
+                if (len(sh%cells(j)%text) == 0 .and. .not. formatted(sh%cells(j)%style)) cycle
+                r0 = min(r0, sh%cells(j)%row)
+                c0 = min(c0, sh%cells(j)%col)
+                r1 = max(r1, sh%cells(j)%row)
+                c1 = max(c1, sh%cells(j)%col)
+            end do
+            if (r1 == 0) return
+            ! Excel prints from the first row and column
+            r0 = 1
+            c0 = 1
+        end if
+        nr = r1 - r0 + 1
+        nc = c1 - c0 + 1
+        if (nr <= 0 .or. nc <= 0 .or. real(nr) * real(nc) > 4.0e7) return
+        allocate (cw(nc), rh(nr), cx(nc + 1), ry(nr + 1), at(nr, nc), owner(nr, nc))
+        do c = 1, nc
+            cw(c) = sh%default_width
+            if (c0 + c - 1 <= size(sh%col_width)) then
+                if (sh%col_width(c0 + c - 1) > 0) cw(c) = sh%col_width(c0 + c - 1)
+                if (sh%col_hidden(c0 + c - 1)) cw(c) = 0
+            end if
+        end do
+        do r = 1, nr
+            rh(r) = sh%default_height
+            if (r0 + r - 1 <= size(sh%row_height)) then
+                if (sh%row_height(r0 + r - 1) > 0) rh(r) = sh%row_height(r0 + r - 1)
+                if (sh%row_hidden(r0 + r - 1)) rh(r) = 0
+            end if
+        end do
+        at = 0
+        do j = 1, sh%n_cells
+            r = sh%cells(j)%row - r0 + 1
+            c = sh%cells(j)%col - c0 + 1
+            if (r >= 1 .and. r <= nr .and. c >= 1 .and. c <= nc) at(r, c) = j
+        end do
+        ! merged ranges: the cells under a merge belong to its first cell
+        owner = 0
+        if (allocated(sh%merges)) then
+            do j = 1, size(sh%merges, 2)
+                do r = max(1, sh%merges(1, j) - r0 + 1), min(nr, sh%merges(3, j) - r0 + 1)
+                    do c = max(1, sh%merges(2, j) - c0 + 1), min(nc, sh%merges(4, j) - c0 + 1)
+                        owner(r, c) = j
+                    end do
+                end do
+            end do
+        end if
+        availw = sh%page_w - sh%margins(1) - sh%margins(2)
+        availh = sh%page_h - sh%margins(3) - sh%margins(4)
+        totalw = sum(cw)
+        totalh = sum(rh)
+        scale = real(sh%scale) / 100.0
+        if (sh%fit_width > 0 .or. sh%fit_height > 0) then
+            scale = 1.0
+            if (sh%fit_width > 0 .and. totalw > 0) scale = min(scale, availw * sh%fit_width / totalw)
+            if (sh%fit_height > 0 .and. totalh > 0) scale = min(scale, availh * sh%fit_height / totalh)
+            scale = max(0.1, scale)
+        end if
+        scale = max(0.1, min(4.0, scale))
+        ! pages over the columns and down the rows
+        allocate (col_start(1), row_start(1))
+        col_start(1) = 1
+        used = 0
+        do c = 1, nc
+            if (used + cw(c) * scale > availw + 0.01 .and. used > 0) then
+                col_start = [col_start, c]
+                used = 0
+            end if
+            used = used + cw(c) * scale
+        end do
+        col_start = [col_start, nc + 1]
+        row_start = [1]
+        used = 0
+        do r = 1, nr
+            if (used + rh(r) * scale > availh + 0.01 .and. used > 0) then
+                row_start = [row_start, r]
+                used = 0
+            end if
+            used = used + rh(r) * scale
+        end do
+        row_start = [row_start, nr + 1]
+        do pc = 1, size(col_start) - 1
+            do pr = 1, size(row_start) - 1
+                cr0 = col_start(pc)
+                cr1 = col_start(pc + 1) - 1
+                rr0 = row_start(pr)
+                rr1 = row_start(pr + 1) - 1
+                L%pages = [L%pages, page_t(w=sh%page_w, h=sh%page_h, section=1, number=size(L%pages) + 1)]
+                page = size(L%pages)
+                x0 = sh%margins(1)
+                y0 = sh%margins(3)
+                if (sh%center_h) x0 = x0 + (availw - sum(cw(cr0:cr1)) * scale) / 2
+                if (sh%center_v) y0 = y0 + (availh - sum(rh(rr0:rr1)) * scale) / 2
+                cx(cr0) = x0
+                do c = cr0, cr1
+                    cx(c + 1) = cx(c) + cw(c) * scale
+                end do
+                ry(rr0) = y0
+                do r = rr0, rr1
+                    ry(r + 1) = ry(r) + rh(r) * scale
+                end do
+                call sheet_page(d, m, L, sh, page, at, owner, r0, c0, rr0, rr1, cr0, cr1, cx, ry, scale)
+            end do
+        end do
+    contains
+        logical function formatted(style)
+            integer, intent(in) :: style
+            integer :: e
+            formatted = .false.
+            if (style < 1 .or. style > size(d%cell_styles)) return
+            formatted = d%cell_styles(style)%fill >= 0
+            do e = 1, 4
+                if (d%cell_styles(style)%edge(e)%style > 0) formatted = .true.
+            end do
+        end function formatted
+    end subroutine print_sheet
+
+    subroutine sheet_page(d, m, L, sh, page, at, owner, r0, c0, rr0, rr1, cr0, cr1, cx, ry, scale)
+        !! The cells of rows rr0..rr1 and columns cr0..cr1 on page `page`.
+        class(document_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(layout_t), intent(inout) :: L
+        type(sheet_t), intent(in) :: sh
+        integer, intent(in) :: page, at(:, :), owner(:, :), r0, c0, rr0, rr1, cr0, cr1
+        real, intent(in) :: cx(:), ry(:), scale
+        integer :: r, c, j, mg, re, ce, st
+        real :: x, y, w, h
+        type(border_t) :: grid
+        ! fills first, then borders, then text
+        do r = rr0, rr1
+            do c = cr0, cr1
+                j = at(r, c)
+                if (j == 0) cycle
+                st = sh%cells(j)%style
+                if (st < 1 .or. st > size(d%cell_styles)) cycle
+                if (d%cell_styles(st)%fill >= 0 .and. d%cell_styles(st)%fill /= int(z'FFFFFF')) then
+                    call extent(r, c, x, y, w, h)
+                    call add_rect(L, page, x, y, w, h, d%cell_styles(st)%fill)
+                end if
+            end do
+        end do
+        if (sh%gridlines) then
+            grid = border_t(style=1, size=2, color=int(z'C0C0C0'))
+            do r = rr0, rr1 + 1
+                call hline(L, page, cx(cr0), cx(cr1 + 1), ry(r), grid)
+            end do
+            do c = cr0, cr1 + 1
+                call vline(L, page, cx(c), ry(rr0), ry(rr1 + 1), grid)
+            end do
+        end if
+        do r = rr0, rr1
+            do c = cr0, cr1
+                j = at(r, c)
+                if (j == 0) cycle
+                st = sh%cells(j)%style
+                if (st < 1 .or. st > size(d%cell_styles)) cycle
+                call extent(r, c, x, y, w, h)
+                associate (cs => d%cell_styles(st))
+                    call hline(L, page, x, x + w, y, cs%edge(1))
+                    call vline(L, page, x, y, y + h, cs%edge(2))
+                    call hline(L, page, x, x + w, y + h, cs%edge(3))
+                    call vline(L, page, x + w, y, y + h, cs%edge(4))
+                end associate
+            end do
+        end do
+        do r = rr0, rr1
+            do c = cr0, cr1
+                j = at(r, c)
+                if (j == 0) cycle
+                if (len(sh%cells(j)%text) == 0) cycle
+                mg = owner(r, c)
+                if (mg > 0) then
+                    if (sh%merges(1, mg) - r0 + 1 /= r .or. sh%merges(2, mg) - c0 + 1 /= c) cycle
+                end if
+                call cell_text(j, r, c)
+            end do
+        end do
+    contains
+        subroutine extent(r, c, x, y, w, h)
+            !! A cell's rectangle, a merged range's when it starts one.
+            integer, intent(in) :: r, c
+            real, intent(out) :: x, y, w, h
+            integer :: mg2
+            x = cx(c)
+            y = ry(r)
+            re = r
+            ce = c
+            mg2 = owner(r, c)
+            if (mg2 > 0) then
+                re = min(rr1, sh%merges(3, mg2) - r0 + 1)
+                ce = min(cr1, sh%merges(4, mg2) - c0 + 1)
+            end if
+            w = cx(ce + 1) - x
+            h = ry(re + 1) - y
+        end subroutine extent
+
+        subroutine cell_text(j, r, c)
+            integer, intent(in) :: j, r, c
+            type(rprops_t) :: rp
+            character(len=:), allocatable :: family, text
+            real :: size, tw_, asc, desc, lh, base, x, y, w, h, room, pad
+            integer :: align, cc, st2
+            st2 = sh%cells(j)%style
+            rp = d%cell_styles(st2)%font
+            if (rp%size == UNSET .or. rp%size <= 0) rp%size = 22
+            if (len_trim(rp%font) == 0) rp%font = "Calibri"
+            size = rp%size / 2.0 * scale
+            family = text_family(d, m, rp)
+            call m%metrics(family, rp%bold == 1, rp%italic == 1, size, asc, desc, lh)
+            call extent(r, c, x, y, w, h)
+            pad = 2.25 * scale
+            text = sh%cells(j)%text
+            tw_ = m%advance(family, rp%bold == 1, rp%italic == 1, size, text)
+            align = d%cell_styles(st2)%h_align
+            if (align == HALIGN_GENERAL) then
+                select case (sh%cells(j)%kind)
+                case (CELL_NUMBER); align = HALIGN_RIGHT
+                case (CELL_BOOL, CELL_ERROR); align = HALIGN_CENTER
+                case default; align = HALIGN_LEFT
+                end select
+            end if
+            ! a number that does not fit shows ###
+            if (sh%cells(j)%kind == CELL_NUMBER .and. tw_ > w - 2 * pad .and. owner(r, c) == 0) then
+                text = repeat("#", max(1, int((w - 2 * pad) / max(0.1, m%advance(family, .false., .false., size, "#")))))
+                tw_ = m%advance(family, rp%bold == 1, rp%italic == 1, size, text)
+            end if
+            select case (d%cell_styles(st2)%v_align)
+            case (CELL_TOP); base = y + asc + 1.0 * scale
+            case (CELL_CENTER); base = y + (h - (asc + desc)) / 2 + asc
+            case default; base = y + h - desc - 1.0 * scale
+            end select
+            if (d%cell_styles(st2)%wrap .and. tw_ > w - 2 * pad) then
+                call wrapped(text, x + pad, w - 2 * pad, y, h, family, rp, size, asc, desc, lh, align)
+                return
+            end if
+            ! text spills over empty cells to its right (left aligned) or
+            ! left (right aligned), else it is cut at the cell
+            room = w
+            if (align == HALIGN_LEFT .and. sh%cells(j)%kind == CELL_STRING) then
+                cc = c + 1
+                do while (cc <= cr1 .and. room < tw_ + 2 * pad)
+                    if (at(r, cc) > 0) then
+                        if (len(sh%cells(at(r, cc))%text) > 0) exit
+                    end if
+                    room = room + (cx(cc + 1) - cx(cc))
+                    cc = cc + 1
+                end do
+            end if
+            select case (align)
+            case (HALIGN_RIGHT)
+                call add_text(L, page, x + w - pad - tw_, base, tw_, size, family, rp, text, 0, 0, 0)
+            case (HALIGN_CENTER)
+                call add_text(L, page, x + (w - tw_) / 2, base, tw_, size, family, rp, text, 0, 0, 0)
+            case default
+                call add_text(L, page, x + pad + d%cell_styles(st2)%indent * 9.0 * scale, base, tw_, size, &
+                    family, rp, text, 0, 0, 0)
+            end select
+        end subroutine cell_text
+
+        subroutine wrapped(text, x, w, y, h, family, rp, size, asc, desc, lh, align)
+            !! Text broken at spaces into lines of width w, from the cell's top.
+            character(*), intent(in) :: text, family
+            real, intent(in) :: x, w, y, h, size, asc, desc, lh
+            type(rprops_t), intent(in) :: rp
+            integer, intent(in) :: align
+            integer :: a, b, last_space
+            real :: base, lw
+            base = y + asc + 1.0 * scale
+            a = 1
+            do while (a <= len(text))
+                b = a
+                last_space = 0
+                do while (b <= len(text))
+                    if (text(b:b) == achar(10)) exit
+                    if (text(b:b) == " ") last_space = b
+                    if (m%advance(family, rp%bold == 1, rp%italic == 1, size, text(a:b)) > w .and. last_space > a) then
+                        b = last_space
+                        exit
+                    end if
+                    b = b + 1
+                end do
+                b = min(b, len(text) + 1)
+                lw = m%advance(family, rp%bold == 1, rp%italic == 1, size, text(a:b - 1))
+                if (base - asc > y + h) exit
+                select case (align)
+                case (HALIGN_RIGHT)
+                    call add_text(L, page, x + w - lw, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0)
+                case (HALIGN_CENTER)
+                    call add_text(L, page, x + (w - lw) / 2, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0)
+                case default
+                    call add_text(L, page, x, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0)
+                end select
+                base = base + lh
+                a = b + 1
+            end do
+        end subroutine wrapped
+    end subroutine sheet_page
 
     subroutine layout_slides(d, m, L)
         !! A presentation's slides as pages: each slide's background, then

@@ -59,7 +59,7 @@ program test_office
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
         docx_kind_spell, docx_kind_suggestions, docx_kind_caret_x
     use ooxml_sample, only: docx_sample
-    use office_layout, only: layout_t, layout_document, layout_slides, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
+    use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
     use office_cli, only: docx_command
     use office_prefs, only: prefs_use_dir
     use office_measure, only: ui_measurer_t
@@ -91,6 +91,7 @@ program test_office
     call check_top_figure()
     call check_math_spacing()
     call check_slides()
+    call check_sheets()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1171,6 +1172,45 @@ contains
         ! a 10 pt line 12 pt high centred in 72 pt: top at 30, baseline 8 below
         call check(abs(y_text - (36.0 + 30.0 + 8.0)) < 1.0e-2, "text anchored in the middle of its shape")
     end subroutine check_slides
+
+    subroutine check_sheets()
+        !! A sheet of a text cell and a number cell in columns 48 pt wide on an
+        !! A4 page with Excel's margins: one page, the text at the first
+        !! column's left with 2.25 pt of padding, the number ending 2.25 pt
+        !! before the second column's right edge.
+        use fortooxml, only: xlsx_t
+        use fortdoc, only: sheet_t, sheet_cell_t, cell_style_t, sheet_add_cell, CELL_STRING, CELL_NUMBER
+        type(xlsx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: i
+        real :: xt, xn, wn
+        allocate (d%sheets(1), d%cell_styles(1), d%sections(0), d%body(0))
+        d%cell_styles(1)%font%size = 20
+        d%cell_styles(1)%font%font = "Mono"
+        allocate (d%sheets(1)%col_width(2), d%sheets(1)%row_height(1), d%sheets(1)%col_hidden(2), &
+            d%sheets(1)%row_hidden(1), d%sheets(1)%merges(4, 0))
+        d%sheets(1)%col_width = 0
+        d%sheets(1)%row_height = 0
+        d%sheets(1)%col_hidden = .false.
+        d%sheets(1)%row_hidden = .false.
+        call sheet_add_cell(d%sheets(1), sheet_cell_t(row=1, col=1, kind=CELL_STRING, style=1, text="ab"))
+        call sheet_add_cell(d%sheets(1), sheet_cell_t(row=1, col=2, kind=CELL_NUMBER, style=1, value=7d0, text="7"))
+        call layout_sheets(d, m, lay)
+        call check(size(lay%pages) == 1, "a small sheet prints on one page")
+        xt = -1.0
+        xn = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT) cycle
+            if (lay%items(i)%text == "ab") xt = lay%items(i)%x
+            if (lay%items(i)%text == "7") then
+                xn = lay%items(i)%x
+                wn = lay%items(i)%w
+            end if
+        end do
+        call check(abs(xt - (50.4 + 2.25)) < 1.0e-3, "text at its cell's left")
+        call check(abs(xn + wn - (50.4 + 96.0 - 2.25)) < 1.0e-3, "a number ends at its cell's right")
+    end subroutine check_sheets
 
     subroutine check_math_spacing()
         !! In the math font at 10 pt: "a=b" takes 5/18 em of space on either

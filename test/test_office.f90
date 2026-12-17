@@ -414,6 +414,16 @@ contains
             d, lay)
         call check(size(lay%pages) == 2 .and. abs(first_y(lay, 2) - (72.0 + 8.0)) < 1.0e-3, &
             "a trailing page break adds no line")
+        ! space before at the top of a page (Word 2024, measured): none after a
+        ! page break character, less the last paragraph's space after (here
+        ! the package's 0) after a section break
+        call layout(docx('<w:p><w:r><w:t>a</w:t><w:br w:type="page"/></w:r></w:p>' // &
+            para("b", '<w:spacing w:before="480"/>'), "Mono"), d, lay)
+        call check(abs(first_y(lay, 2) - (72.0 + 8.0)) < 1.0e-3, "no space before after a page break")
+        call layout(docx(para("a", '<w:spacing w:after="160"/><w:sectPr/>') // &
+            para("b", '<w:spacing w:before="480"/>'), "Mono"), d, lay)
+        call check(abs(first_y(lay, 2) - (72.0 + 16.0 + 8.0)) < 1.0e-3, &
+            "space before less the space after after a section break")
         call layout(header_doc(.false.), d, lay)
         call check(abs(first_y(lay, 1) - (36.0 + 3.0 * 12.0 + 8.0)) < 1.0e-3, &
             "a header taller than the top margin pushes the body down")

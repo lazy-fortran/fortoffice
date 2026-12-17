@@ -1285,8 +1285,11 @@ contains
             before = space_before(d, pp)
             after = space_after(d, pp)
             align = pp%align
-            if (pp%page_break_before == 1 .and. f%paging .and. .not. f%at_top) &
+            if (pp%page_break_before == 1 .and. f%paging .and. .not. f%at_top) then
                 call new_page(L, f, hard=.true.)
+                ! Word 2013 on drops the space before there
+                if (d%compat >= 15) f%soft_top = .true.
+            end if
             ! the gap between paragraphs is the larger of the space after and
             ! the space before, none between paragraphs of one contextual style
             if (pp%contextual == 1 .and. f%last_contextual .and. &
@@ -1316,6 +1319,11 @@ contains
         call place_lines()
         call border_bottom(d%paras(k)%pp%border, f, L, box_top, box_page, joined, &
             f%x0 + left - 0.0, f%x0 + f%width - right)
+        if (f%at_top .and. f%soft_top) then
+            ! the paragraph ended with a page break: its space after stays
+            ! on the page before (Word)
+            after = 0.0
+        end if
         f%y = f%y + after
         f%last_after = after
         f%last_style = d%paras(k)%pp%style
@@ -1382,7 +1390,12 @@ contains
                     ln%first(j) == 1, label_w)
                 f%y = f%y + ln%h(j)
                 f%at_top = .false.
-                if (ln%page(j) .and. f%paging) call new_page(L, f, hard=.true.)
+                if (ln%page(j) .and. f%paging) then
+                    ! after a page break character the next paragraph's space
+                    ! before is dropped (Word 2024, all compatibility modes)
+                    call new_page(L, f, hard=.true.)
+                    f%soft_top = .true.
+                end if
                 if (ln%col(j) .and. f%paging) call new_page(L, f)
             end do
         end subroutine put
@@ -3362,7 +3375,9 @@ contains
         f%at_top = .true.
         f%soft_top = .true.
         if (present(hard)) f%soft_top = .not. hard
-        f%last_after = 0.0
+        ! after a section break or a page break before, the space before is
+        ! less the last paragraph's space after, as on the page before (Word)
+        if (f%soft_top) f%last_after = 0.0
     end subroutine new_page
 
     subroutine move_items(L, first, dx, dy, page, last)

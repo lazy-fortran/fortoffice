@@ -5,11 +5,13 @@ program fortoffice
     !! fortoffice docx render FILE DIR [DPI]         pages as DIR/page-K.png
     !! fortoffice docx pdf FILE [-o] [OUT.pdf]       pages as PDF (default FILE.pdf)
     !! fortoffice mcp                              MCP server over stdio
+    !! fortoffice notices                          licences of compiled-in hyphenation patterns
     !! fortoffice --install                        list fortoffice under Open With
     use fortstd, only: status_t
     use office_app, only: office_run
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
+    use office_hyphen_data, only: embedded_notices
     use office_mcp, only: office_mcp_serve
     use office_render, only: render_pages
     use fortui, only: ui_instance_claim, ui_install_desktop_entry
@@ -44,6 +46,11 @@ program fortoffice
             stop
         case ("--version")
             print '(a)', "fortoffice 0.1.0"
+            stop
+        case ("notices")
+            out = embedded_notices()
+            if (len(out) == 0) out = "no hyphenation patterns compiled in"
+            write (*, '(a)') out
             stop
         case ("--install")
             if (ui_install_desktop_entry("fortoffice", "fortoffice", "Word documents", &
@@ -146,7 +153,8 @@ contains
             "       fortoffice docx find FILE TEXT [--json]" // achar(10) // &
             "       fortoffice docx render FILE DIR [DPI]" // achar(10) // &
             "       fortoffice docx pdf FILE [-o OUT.pdf]" // achar(10) // &
-            "       fortoffice mcp"
+            "       fortoffice mcp" // achar(10) // &
+            "       fortoffice notices"
         if (code /= 0) error stop 2
         stop
     end subroutine usage

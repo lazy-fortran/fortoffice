@@ -35,8 +35,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+echo "==> Fetching hyphenation patterns"
+"$ROOT/packaging/fetch_hyphen.sh" "$ROOT/build/hyphen"
+
 echo "==> Building fortoffice (-O3 -fopenmp)"
-(cd "$ROOT" && fpm build --flag "-O3 -fopenmp" --link-flag "-fopenmp")
+(cd "$ROOT" && fpm build --flag "-O3 -fopenmp -DFORTOFFICE_HYPHEN -I$ROOT/build/hyphen" --link-flag "-fopenmp")
 BIN="$(ls -t "$ROOT"/build/*/app/fortoffice | head -1)"
 test -x "$BIN"
 

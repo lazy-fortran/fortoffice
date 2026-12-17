@@ -1,10 +1,11 @@
 module office_hyphen
     !! Hyphenation points of words by Liang's patterns, read from the
     !! hyphenation dictionaries LibreOffice and the `hyphen` library install
-    !! (hyph_de_AT.dic, hyph_en_US.dic, ...). A language without a dictionary
-    !! is not hyphenated.
+    !! (hyph_de_AT.dic, hyph_en_US.dic, ...), else from the patterns compiled
+    !! in with FORTOFFICE_HYPHEN. A language without either is not hyphenated.
     use iso_fortran_env, only: int8, int64
     use fortstd, only: str_map_t, read_file, status_t
+    use office_hyphen_data, only: embedded_patterns
     implicit none
     private
 
@@ -77,6 +78,23 @@ contains
         end do
     end subroutine hyphen_points
 
+    function embedded_tag(tag) result(t)
+        !! The compiled-in patterns for a language tag: English of Britain
+        !! and its Commonwealth, else of the US; German for all its countries.
+        character(*), intent(in) :: tag
+        character(len=:), allocatable :: t
+        t = tag(1:min(2, len(tag)))
+        if (t == "en") then
+            t = "en-US"
+            if (len(tag) >= 5) then
+                select case (tag(4:5))
+                case ("GB", "IE", "AU", "NZ", "ZA", "IN")
+                    t = "en-GB"
+                end select
+            end if
+        end if
+    end function embedded_tag
+
     integer function patterns_of(lang) result(k)
         !! The patterns of `lang`, read on first use (0 for none).
         character(*), intent(in) :: lang
@@ -133,9 +151,15 @@ contains
                 if (st%ok()) exit
             end do
         end if
-        if (.not. st%ok()) return
-        allocate (character(len=size(bytes)) :: text)
-        text = transfer(bytes, text)
+        if (.not. st%ok()) then
+            ! the patterns compiled into the program, as a dictionary
+            call embedded_patterns(embedded_tag(tag), text, p%left_min, p%right_min)
+            if (len(text) == 0) return
+            text = "UTF-8" // achar(10) // text
+        else
+            allocate (character(len=size(bytes)) :: text)
+            text = transfer(bytes, text)
+        end if
         latin1 = index(text(1:min(len(text), 40)), "ISO8859-1") > 0
         first_pattern = 1
         i = index(text, achar(10) // "NEXTLEVEL")

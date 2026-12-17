@@ -1596,6 +1596,15 @@ contains
         end do
         call check(col2 > 0 .and. abs(top1 - top2) < 1.0e-3, &
             "the second column starts at the first column's top, below the title")
+        ! an empty paragraph that only carries the break to a continuous
+        ! section takes no room, its spacing neither
+        call layout(docx(para("X") // '<w:p><w:pPr><w:spacing w:after="480"/><w:sectPr/></w:pPr></w:p>' // &
+            para("Y"), "Mono", sect='<w:sectPr><w:type w:val="continuous"/></w:sectPr>'), d, lay)
+        top1 = item_y(lay, "Y")
+        call layout(docx(para("X") // para("Y"), "Mono", sect='<w:sectPr><w:type w:val="continuous"/></w:sectPr>'), &
+            d, lay)
+        call check(top1 > 0.0 .and. abs(top1 - item_y(lay, "Y")) < 1.0e-3, &
+            "an empty section break paragraph before a continuous section takes no room")
         ! ten lines in two columns before a continuous section break: five in
         ! each, and the next section starts below the fifth
         body = ""

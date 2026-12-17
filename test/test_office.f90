@@ -1465,6 +1465,14 @@ contains
             abs(item_y(lay, "r3") - item_y(lay, "r2") - 20.0) < 1.0e-3 .and. &
             abs(item_y(lay, "end") - item_y(lay, "r3") - 15.0) < 1.0e-3, &
             "rows of at least and of exactly a height with their lines, the last line below")
+        ! an empty paragraph after a nested table at a cell's end takes no room
+        ! (Word 2024: the next row one line below the nested table's last)
+        tbl = '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' // para("n1") // &
+            '</w:tc></w:tr></w:tbl>'
+        call layout(docx('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' // tbl // &
+            '<w:p/></w:tc></w:tr><w:tr><w:tc>' // para("r2") // '</w:tc></w:tr></w:tbl>', "Mono"), d, lay)
+        call check(abs(item_y(lay, "r2") - item_y(lay, "n1") - 12.0) < 1.0e-3, &
+            "an empty paragraph after a nested table at a cell's end takes no room")
         ! a line breaks after a hyphen that ends a run (Word 2024)
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("xxxx ", 17) // 'yab</w:t></w:r><w:r>' // &
             '<w:t>c-</w:t></w:r><w:r><w:t>rest</w:t></w:r></w:p>', "Mono"), d, lay)

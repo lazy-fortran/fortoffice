@@ -1463,6 +1463,10 @@ contains
             abs(item_y(lay, "r3") - item_y(lay, "r2") - 20.0) < 1.0e-3 .and. &
             abs(item_y(lay, "end") - item_y(lay, "r3") - 15.0) < 1.0e-3, &
             "rows of at least and of exactly a height with their lines, the last line below")
+        ! a line breaks after a hyphen that ends a run (Word 2024)
+        call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("xxxx ", 17) // 'yab</w:t></w:r><w:r>' // &
+            '<w:t>c-</w:t></w:r><w:r><w:t>rest</w:t></w:r></w:p>', "Mono"), d, lay)
+        call check(item_y(lay, "rest") > item_y(lay, "c-") + 1.0, "a line breaks after a hyphen ending a run")
         ! a page break in a table cell is ignored, the text after it goes on
         ! in the same line (Word 2024)
         call layout(docx('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r>' // &

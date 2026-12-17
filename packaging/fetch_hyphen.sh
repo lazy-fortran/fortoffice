@@ -4,7 +4,7 @@
 # a build compiles into fortoffice:
 #
 #     packaging/fetch_hyphen.sh build/hyphen
-#     fpm build --flag "-DFORTOFFICE_HYPHEN -I$PWD/build/hyphen"
+#     fpm build --flag "-DFORTOFFICE_HYPHEN -Ibuild/hyphen"
 #
 # The patterns stay out of the repository; the binary carries them and
 # `fortoffice notices` prints their licences. A system's own dictionaries

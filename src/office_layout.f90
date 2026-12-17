@@ -905,6 +905,14 @@ contains
         if (len(alt) > 0) family = alt
     end function text_family
 
+    function math_text_family(d) result(f)
+        !! The family of normal text in equations: the theme's body font.
+        type(docx_t), intent(in) :: d
+        character(len=:), allocatable :: f
+        f = trim(d%minor_font)
+        if (len(f) == 0) f = "Calibri"
+    end function math_text_family
+
     real function font_size(rp)
         type(rprops_t), intent(in) :: rp
         font_size = 10.0      ! Word without any w:sz
@@ -1023,7 +1031,8 @@ contains
                 case (RUN_MATH)
                     block
                         type(mbox_t) :: mb
-                        call math_equation(d%math, m, math_family(m), r%math, size, r%display, mb)
+                        call math_equation(d%math, m, math_family(m), r%math, size, r%display, mb, &
+                            math_text_family(d))
                         call grow(pieces, n)
                         n = n + 1
                         pieces(n)%kind = RUN_MATH
@@ -2105,7 +2114,8 @@ contains
         character(len=:), allocatable :: fam
         integer :: i, colour
         fam = math_family(m)
-        call math_equation(d%math, m, fam, d%runs(p%run)%math, p%size, d%runs(p%run)%display, mb)
+        call math_equation(d%math, m, fam, d%runs(p%run)%math, p%size, d%runs(p%run)%display, mb, &
+            math_text_family(d))
         rp = d%runs(p%run)%rp
         rp%italic = 0
         rp%underline = 0
@@ -2115,8 +2125,13 @@ contains
             associate (op => mb%ops(i))
                 if (op%kind == MOP_TEXT) then
                     rp%bold = merge(1, 0, op%bold)
-                    call add_text(L, page, x + op%x, base + op%y, op%w, op%size, fam, rp, op%text, k, &
-                        p%run, 0, op%glyph)
+                    if (len(op%family) > 0) then
+                        call add_text(L, page, x + op%x, base + op%y, op%w, op%size, op%family, rp, op%text, &
+                            k, p%run, 0)
+                    else
+                        call add_text(L, page, x + op%x, base + op%y, op%w, op%size, fam, rp, op%text, k, &
+                            p%run, 0, op%glyph)
+                    end if
                 else
                     call add_rect(L, page, x + op%x, base + op%y, op%w, op%h, colour)
                 end if

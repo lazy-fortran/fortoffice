@@ -8,14 +8,14 @@ module office_math
     use iso_fortran_env, only: dp => real64
     use fortstd, only: utf8_encode, utf8_next
     use fortfont, only: font_t, font_open_file, font_has_math
-    use fortui, only: ui_font_file
+    use fortui, only: ui_font_file, ui_text_advance, ui_font_metrics
     use fortooxml, only: math_t, M_ROW, M_TEXT, M_FRAC, M_SUP, M_SUB, M_SUBSUP, M_PRE, M_RAD, &
         M_DELIM, M_NARY, M_FUNC, M_ACC, M_BAR, M_GROUP, M_LIMLOW, M_LIMUPP, M_BOX, M_MATRIX, M_EQARR
     use fortmath_list, only: math_arena_t, math_arena_init, new_noad, math_field_t, MATHLIST_NULL, &
-        FIELD_CHAR, FIELD_LIST, NOAD_ORD, NOAD_OP, NOAD_FRAC, NOAD_RADICAL, NOAD_ACC, NOAD_OVER, &
-        NOAD_FENCE, NOAD_MATRIX, NOAD_GLUE, MV_ITALIC, MV_UPRIGHT, MV_BOLD, MV_BOLDITALIC, MV_CAL, MV_FRAK, MV_BB, MV_SANS, MV_MONO
+        FIELD_CHAR, FIELD_LIST, FIELD_TEXT, NOAD_ORD, NOAD_OP, NOAD_FRAC, NOAD_RADICAL, NOAD_ACC, NOAD_OVER, &
+        NOAD_FENCE, NOAD_MATRIX, NOAD_GLUE, NOAD_STYLE, MS_TEXT, MV_ITALIC, MV_UPRIGHT, MV_BOLD, MV_BOLDITALIC, MV_CAL, MV_FRAK, MV_BB, MV_SANS, MV_MONO
     use fortmath_symbols, only: symbol_class
-    use fortmath_layout, only: math_layout, math_box_t, math_options_t, MATH_ITEM_GLYPH
+    use fortmath_layout, only: math_layout, math_box_t, math_options_t, MATH_ITEM_GLYPH, MATH_ITEM_TEXT
     use office_measurer, only: measurer_t
     implicit none
     private
@@ -32,6 +32,8 @@ module office_math
         ! ("" for the parts of a stretched delimiter)
         integer :: glyph = 0
         character(len=:), allocatable :: text
+        ! normal text: the text font's family ("" for the math font's glyphs)
+        character(len=:), allocatable :: family
     end type mop_t
 
     type, public :: mbox_t
@@ -48,6 +50,8 @@ module office_math
     type(font_t), save :: font
     character(len=:), allocatable, save :: family
     logical, save :: searched = .false.
+    ! the family normal text in equations is set in (math_equation's text_family)
+    character(len=:), allocatable, save :: text_fam
 
     public :: math_family, math_equation
 
@@ -77,8 +81,9 @@ contains
         end do
     end subroutine open_font
 
-    subroutine math_equation(mt, m, fam, root, size, display, b)
-        !! Equation `root` at `size` points, in display or inline style.
+    subroutine math_equation(mt, m, fam, root, size, display, b, text_family)
+        !! Equation `root` at `size` points, in display or inline style;
+        !! normal text in `text_family` (Calibri without).
         type(math_t), intent(in) :: mt
         class(measurer_t), intent(inout) :: m
         character(*), intent(in) :: fam
@@ -86,6 +91,7 @@ contains
         real, intent(in) :: size
         logical, intent(in) :: display
         type(mbox_t), intent(out) :: b
+        character(*), intent(in), optional :: text_family
         type(math_arena_t) :: a
         type(math_box_t) :: box
         type(math_options_t) :: opt
@@ -103,6 +109,12 @@ contains
         opt%delimiter_factor = 1.0_dp
         opt%delimiter_shortfall = 0.0_dp
         opt%display_variant = .true.
+        ! normal text in the document's text font, as Word sets it
+        text_fam = "Calibri"
+        if (present(text_family)) then
+            if (len_trim(text_family) > 0) text_fam = trim(text_family)
+        end if
+        opt%measure => measure_text
         call math_layout(font, a, head, real(size, dp), display, box, opt)
         b%w = real(box%w)
         b%asc = real(box%asc)
@@ -114,7 +126,14 @@ contains
             associate (it => box%items(j), op => b%ops(j))
                 op%x = real(it%x)
                 op%y = real(it%y)
-                if (it%kind == MATH_ITEM_GLYPH) then
+                op%family = ""
+                if (it%kind == MATH_ITEM_TEXT) then
+                    op%kind = MOP_TEXT
+                    op%size = real(it%size)
+                    op%w = real(it%w)
+                    op%text = it%text
+                    op%family = text_fam
+                else if (it%kind == MATH_ITEM_GLYPH) then
                     op%kind = MOP_TEXT
                     op%glyph = it%glyph
                     op%size = real(it%size)
@@ -130,6 +149,18 @@ contains
             end associate
         end do
     end subroutine math_equation
+
+    subroutine measure_text(text, size, w, asc, desc)
+        !! Normal text in the text family.
+        character(*), intent(in) :: text
+        real(dp), intent(in) :: size
+        real(dp), intent(out) :: w, asc, desc
+        real :: a, d, h
+        w = ui_text_advance(text_fam, .false., .false., real(size), text)
+        call ui_font_metrics(text_fam, .false., .false., real(size), a, d, h)
+        asc = a
+        desc = d
+    end subroutine measure_text
 
     ! --- the equation tree as a math list ----------------------------------
 
@@ -222,6 +253,13 @@ contains
             case (M_DELIM)
                 body = MATHLIST_NULL
                 sep = MATHLIST_NULL
+                if (size(n%kids) > 1) then
+                    ! elements between separators are inline math (Word)
+                    g = new_noad(a)
+                    a%noads(g)%kind = NOAD_STYLE
+                    a%noads(g)%style = MS_TEXT
+                    call append(a, body, sep, g)
+                end if
                 do j = 1, size(n%kids)
                     if (j > 1 .and. len_trim(n%sep) > 0) then
                         g = char_noad(a, first_cp(trim(n%sep)), MV_UPRIGHT)
@@ -330,7 +368,7 @@ contains
         integer, intent(in) :: rows(:)
         integer, intent(out) :: id
         integer, allocatable :: heads(:), cells(:, :)
-        integer :: nr, nc, i, j, cur, nxt, c
+        integer :: nr, nc, i, j, cur, nxt, c, g
         logical :: marked
         nr = max(1, size(rows))
         allocate (heads(nr))
@@ -365,7 +403,12 @@ contains
                         cells(c, i) = MATHLIST_NULL
                     end if
                     c = c + 1
-                    cells(c, i) = nxt
+                    ! an empty atom before the piece, so a relation after a
+                    ! mark keeps its space (TeX's {}= in align)
+                    g = new_noad(a)
+                    a%noads(g)%nucleus = list_field(MATHLIST_NULL)
+                    a%noads(g)%next = nxt
+                    cells(c, i) = g
                     j = MATHLIST_NULL
                 else
                     j = cur
@@ -421,6 +464,17 @@ contains
         logical, intent(in) :: plain, bold, normal
         integer, intent(inout) :: head, tail
         integer :: pos, cp, variant, id
+        if (normal) then
+            ! normal text: one run in the text font, spaces and all
+            if (len(s) == 0) return
+            id = new_noad(a)
+            a%noads(id)%nucleus%kind = FIELD_TEXT
+            a%noads(id)%nucleus%text = s
+            a%noads(id)%nucleus%variant = MV_UPRIGHT
+            a%noads(id)%text_run = .true.
+            call append(a, head, tail, id)
+            return
+        end if
         pos = 1
         do while (pos <= len(s))
             call utf8_next(s, pos, cp)

@@ -2636,6 +2636,12 @@ contains
                     xt = fx
                 case default
                     xt = fx + tb%x / 20.0
+                    ! before Word 2013 the first cell's text, not its edge, sits
+                    ! there, as for a table in the flow (Word 2024: a floating
+                    ! table at the margin has its text at 71.25 pt, the margin 72)
+                    if (d%compat < 15 .and. size(tb%rows) > 0) then
+                        if (size(tb%rows(1)%cells) > 0) xt = xt - tb%rows(1)%cells(1)%tc%margin(EDGE_LEFT) / 20.0
+                    end if
                 end select
                 select case (trim(tb%v_anchor))
                 case ("page")

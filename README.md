@@ -42,7 +42,7 @@ build time and not stored here; `fortoffice notices` prints their licences:
 
 ```sh
 packaging/fetch_hyphen.sh build/hyphen
-fpm build --flag "-DFORTOFFICE_HYPHEN -I$PWD/build/hyphen"
+fpm build --flag "-DFORTOFFICE_HYPHEN -Ibuild/hyphen"
 ```
 
 fortoffice is MIT licensed ([LICENSE](LICENSE)).

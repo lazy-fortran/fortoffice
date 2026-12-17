@@ -1433,12 +1433,14 @@ contains
             '<w:doNotUseHTMLParagraphAutoSpacing/></w:compat>'), d, lay)
         call check(abs(item_y(lay, "two") - item_y(lay, "one") - (12.0 + 5.0)) < 1.0e-3, &
             "automatic spacing switched off by the settings")
-        ! a table in the flow below a floating one it meets
+        ! a table in the flow beside a floating one it meets (Word 2024: the
+        ! same top, to its right)
         call layout(docx('<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1440" ' // &
             'w:tblpY="1440"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' // &
             para("float") // para("more") // '</w:tc></w:tr></w:tbl><w:tbl><w:tblGrid><w:gridCol w:w="9000"/>' // &
             '</w:tblGrid><w:tr><w:tc>' // para("inline") // '</w:tc></w:tr></w:tbl>' // para("end"), "Mono"), d, lay)
-        call check(item_y(lay, "inline") > item_y(lay, "more") + 10.0, "a table in the flow below a floating table")
+        call check(abs(item_y(lay, "inline") - item_y(lay, "float")) < 1.0e-3 .and. &
+            item_x(lay, "inline") > item_x(lay, "float") + 90.0, "a table in the flow beside a floating table")
         ! a row's border line of 1 pt adds to its height, in Word 2007 and
         ! 2013 modes alike (Word 2024: 12.5 pt between rows of 11.5 pt lines)
         tbl = '<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="8"/><w:insideH w:val="single" ' // &

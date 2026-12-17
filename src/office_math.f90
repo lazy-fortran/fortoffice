@@ -8,14 +8,14 @@ module office_math
     use iso_fortran_env, only: dp => real64
     use fortstd, only: utf8_encode, utf8_next
     use fortfont, only: font_t, font_open_file, font_has_math
-    use fortui, only: ui_font_file
+    use fortui, only: ui_font_file, ui_text_advance, ui_font_metrics
     use fortooxml, only: math_t, M_ROW, M_TEXT, M_FRAC, M_SUP, M_SUB, M_SUBSUP, M_PRE, M_RAD, &
         M_DELIM, M_NARY, M_FUNC, M_ACC, M_BAR, M_GROUP, M_LIMLOW, M_LIMUPP, M_BOX, M_MATRIX, M_EQARR
     use fortmath_list, only: math_arena_t, math_arena_init, new_noad, math_field_t, MATHLIST_NULL, &
-        FIELD_CHAR, FIELD_LIST, NOAD_ORD, NOAD_OP, NOAD_FRAC, NOAD_RADICAL, NOAD_ACC, NOAD_OVER, &
-        NOAD_FENCE, NOAD_MATRIX, MV_ITALIC, MV_UPRIGHT, MV_BOLD, MV_BOLDITALIC
+        FIELD_CHAR, FIELD_LIST, FIELD_TEXT, NOAD_ORD, NOAD_OP, NOAD_FRAC, NOAD_RADICAL, NOAD_ACC, NOAD_OVER, &
+        NOAD_FENCE, NOAD_MATRIX, NOAD_GLUE, NOAD_STYLE, MS_TEXT, MV_ITALIC, MV_UPRIGHT, MV_BOLD, MV_BOLDITALIC, MV_CAL, MV_FRAK, MV_BB, MV_SANS, MV_MONO
     use fortmath_symbols, only: symbol_class
-    use fortmath_layout, only: math_layout, math_box_t, math_options_t, MATH_ITEM_GLYPH
+    use fortmath_layout, only: math_layout, math_box_t, math_options_t, MATH_ITEM_GLYPH, MATH_ITEM_TEXT
     use office_measurer, only: measurer_t
     implicit none
     private
@@ -32,6 +32,8 @@ module office_math
         ! ("" for the parts of a stretched delimiter)
         integer :: glyph = 0
         character(len=:), allocatable :: text
+        ! normal text: the text font's family ("" for the math font's glyphs)
+        character(len=:), allocatable :: family
     end type mop_t
 
     type, public :: mbox_t
@@ -48,6 +50,8 @@ module office_math
     type(font_t), save :: font
     character(len=:), allocatable, save :: family
     logical, save :: searched = .false.
+    ! the family normal text in equations is set in (math_equation's text_family)
+    character(len=:), allocatable, save :: text_fam
 
     public :: math_family, math_equation
 
@@ -77,8 +81,9 @@ contains
         end do
     end subroutine open_font
 
-    subroutine math_equation(mt, m, fam, root, size, display, b)
-        !! Equation `root` at `size` points, in display or inline style.
+    subroutine math_equation(mt, m, fam, root, size, display, b, text_family)
+        !! Equation `root` at `size` points, in display or inline style;
+        !! normal text in `text_family` (Calibri without).
         type(math_t), intent(in) :: mt
         class(measurer_t), intent(inout) :: m
         character(*), intent(in) :: fam
@@ -86,6 +91,7 @@ contains
         real, intent(in) :: size
         logical, intent(in) :: display
         type(mbox_t), intent(out) :: b
+        character(*), intent(in), optional :: text_family
         type(math_arena_t) :: a
         type(math_box_t) :: box
         type(math_options_t) :: opt
@@ -95,8 +101,23 @@ contains
         if (len(family) == 0 .or. root < 1) return
         call math_arena_init(a)
         head = row(mt, a, root)
-        ! Word sets capital Greek letters italic, as ISO 80000 does
+        ! Word sets capital Greek letters italic, as ISO 80000 does, and
+        ! spaces delimited formulas as ordinary atoms
         opt%italic_capital_greek = .true.
+        opt%inner_fences = .false.
+        ! delimiters cover the whole formula; display operators grow
+        opt%delimiter_factor = 1.0_dp
+        opt%delimiter_shortfall = 0.0_dp
+        opt%display_variant = .true.
+        opt%delimiter_extent = .true.
+        ! matrix rows 1.276 em apart (Word 2024, Cambria Math at 11 pt)
+        opt%row_pitch = 1.276_dp
+        ! normal text in the document's text font, as Word sets it
+        text_fam = "Calibri"
+        if (present(text_family)) then
+            if (len_trim(text_family) > 0) text_fam = trim(text_family)
+        end if
+        opt%measure => measure_text
         call math_layout(font, a, head, real(size, dp), display, box, opt)
         b%w = real(box%w)
         b%asc = real(box%asc)
@@ -108,7 +129,14 @@ contains
             associate (it => box%items(j), op => b%ops(j))
                 op%x = real(it%x)
                 op%y = real(it%y)
-                if (it%kind == MATH_ITEM_GLYPH) then
+                op%family = ""
+                if (it%kind == MATH_ITEM_TEXT) then
+                    op%kind = MOP_TEXT
+                    op%size = real(it%size)
+                    op%w = real(it%w)
+                    op%text = it%text
+                    op%family = text_fam
+                else if (it%kind == MATH_ITEM_GLYPH) then
                     op%kind = MOP_TEXT
                     op%glyph = it%glyph
                     op%size = real(it%size)
@@ -124,6 +152,18 @@ contains
             end associate
         end do
     end subroutine math_equation
+
+    subroutine measure_text(text, size, w, asc, desc)
+        !! Normal text in the text family.
+        character(*), intent(in) :: text
+        real(dp), intent(in) :: size
+        real(dp), intent(out) :: w, asc, desc
+        real :: a, d, h
+        w = ui_text_advance(text_fam, .false., .false., real(size), text)
+        call ui_font_metrics(text_fam, .false., .false., real(size), a, d, h)
+        asc = a
+        desc = d
+    end subroutine measure_text
 
     ! --- the equation tree as a math list ----------------------------------
 
@@ -161,7 +201,7 @@ contains
                     call node(mt, a, n%kids(j), head, tail)
                 end do
             case (M_TEXT)
-                call text(a, n%text, n%plain, n%bold, head, tail)
+                call text(a, n%text, n%plain, n%bold, n%normal, trim(n%script), head, tail)
             case (M_FRAC)
                 r1 = row(mt, a, n%kids(1))
                 r2 = row(mt, a, n%kids(2))
@@ -216,6 +256,13 @@ contains
             case (M_DELIM)
                 body = MATHLIST_NULL
                 sep = MATHLIST_NULL
+                if (size(n%kids) > 1) then
+                    ! elements between separators are inline math (Word)
+                    g = new_noad(a)
+                    a%noads(g)%kind = NOAD_STYLE
+                    a%noads(g)%style = MS_TEXT
+                    call append(a, body, sep, g)
+                end if
                 do j = 1, size(n%kids)
                     if (j > 1 .and. len_trim(n%sep) > 0) then
                         g = char_noad(a, first_cp(trim(n%sep)), MV_UPRIGHT)
@@ -294,7 +341,7 @@ contains
                 r1 = row(mt, a, n%kids(1))
                 g = group(a, r1)
                 call append(a, head, tail, g)
-            case (M_MATRIX, M_EQARR)
+            case (M_MATRIX)
                 block
                     integer, allocatable :: cells(:)
                     allocate (cells(max(1, n%rows) * max(1, n%cols)))
@@ -309,9 +356,76 @@ contains
                     call move_alloc(cells, a%noads(id)%matrix_cells)
                 end block
                 call append(a, head, tail, id)
+            case (M_EQARR)
+                call equation_array(mt, a, n%kids, id)
+                call append(a, head, tail, id)
             end select
         end associate
     end subroutine node
+
+    subroutine equation_array(mt, a, rows, id)
+        !! Rows aligned at their & marks: the pieces between marks are
+        !! columns, right and left aligned in turn.
+        type(math_t), intent(in) :: mt
+        type(math_arena_t), intent(inout) :: a
+        integer, intent(in) :: rows(:)
+        integer, intent(out) :: id
+        integer, allocatable :: heads(:), cells(:, :)
+        integer :: nr, nc, i, j, cur, nxt, c, g
+        logical :: marked
+        nr = max(1, size(rows))
+        allocate (heads(nr))
+        heads = MATHLIST_NULL
+        nc = 1
+        marked = .false.
+        do i = 1, size(rows)
+            heads(i) = row(mt, a, rows(i))
+            c = 1
+            cur = heads(i)
+            do while (cur /= MATHLIST_NULL)
+                if (a%noads(cur)%kind == NOAD_GLUE) c = c + 1
+                cur = a%noads(cur)%next
+            end do
+            nc = max(nc, c)
+        end do
+        marked = nc > 1
+        allocate (cells(nc, nr))
+        cells = MATHLIST_NULL
+        do i = 1, size(rows)
+            ! cut the row's list at its marks
+            c = 1
+            cur = heads(i)
+            cells(1, i) = cur
+            j = MATHLIST_NULL
+            do while (cur /= MATHLIST_NULL)
+                nxt = a%noads(cur)%next
+                if (a%noads(cur)%kind == NOAD_GLUE) then
+                    if (j /= MATHLIST_NULL) then
+                        a%noads(j)%next = MATHLIST_NULL
+                    else
+                        cells(c, i) = MATHLIST_NULL
+                    end if
+                    c = c + 1
+                    ! an empty atom before the piece, so a relation after a
+                    ! mark keeps its space (TeX's {}= in align)
+                    g = new_noad(a)
+                    a%noads(g)%nucleus = list_field(MATHLIST_NULL)
+                    a%noads(g)%next = nxt
+                    cells(c, i) = g
+                    j = MATHLIST_NULL
+                else
+                    j = cur
+                end if
+                cur = nxt
+            end do
+        end do
+        id = new_noad(a)
+        a%noads(id)%kind = NOAD_MATRIX
+        a%noads(id)%matrix_nrows = nr
+        a%noads(id)%matrix_ncols = nc
+        a%noads(id)%matrix_align = marked
+        a%noads(id)%matrix_cells = reshape(cells, [nr * nc])
+    end subroutine equation_array
 
     integer function base(mt, a, k) result(id)
         !! The nucleus for scripts: a single character's own noad (so its
@@ -344,18 +458,37 @@ contains
         end if
     end function empty
 
-    subroutine text(a, s, plain, bold, head, tail)
-        !! A math run: one noad per character, letters italic unless plain,
-        !! each with the class of its character.
+    subroutine text(a, s, plain, bold, normal, script, head, tail)
+        !! A math run: one noad per character, letters italic unless plain or
+        !! in another alphabet, each with the class of its character; spaces
+        !! count only in normal text.
         type(math_arena_t), intent(inout) :: a
-        character(*), intent(in) :: s
-        logical, intent(in) :: plain, bold
+        character(*), intent(in) :: s, script
+        logical, intent(in) :: plain, bold, normal
         integer, intent(inout) :: head, tail
         integer :: pos, cp, variant, id
+        if (normal) then
+            ! normal text: one run in the text font, spaces and all
+            if (len(s) == 0) return
+            id = new_noad(a)
+            a%noads(id)%nucleus%kind = FIELD_TEXT
+            a%noads(id)%nucleus%text = s
+            a%noads(id)%nucleus%variant = MV_UPRIGHT
+            a%noads(id)%text_run = .true.
+            call append(a, head, tail, id)
+            return
+        end if
         pos = 1
         do while (pos <= len(s))
             call utf8_next(s, pos, cp)
-            if (cp == 32) cycle
+            if (cp == 32 .and. .not. normal) cycle
+            if (cp == 38) then
+                ! an alignment mark of an equation array
+                id = new_noad(a)
+                a%noads(id)%kind = NOAD_GLUE
+                call append(a, head, tail, id)
+                cycle
+            end if
             variant = MV_UPRIGHT
             if (letter(cp)) then
                 if (plain) then
@@ -365,6 +498,15 @@ contains
                 end if
             else if (bold) then
                 variant = MV_BOLD
+            end if
+            if (letter(cp) .or. (cp >= 48 .and. cp <= 57)) then
+                select case (script)
+                case ("script"); variant = MV_CAL
+                case ("fraktur"); variant = MV_FRAK
+                case ("double-struck"); variant = MV_BB
+                case ("sans-serif"); variant = MV_SANS
+                case ("monospace"); variant = MV_MONO
+                end select
             end if
             id = char_noad(a, cp, variant)
             a%noads(id)%kind = max(0, min(7, symbol_class(cp) - 1))

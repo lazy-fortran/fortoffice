@@ -974,7 +974,10 @@ contains
                         end if
                         call set_size(pieces(n), r%rp, merge(cs_size, size, rtl), a2, h2)
                         pieces(n)%w = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
-                            pieces(n)%size, pieces(n)%text)
+                            pieces(n)%size, pieces(n)%text) + typographic_spaces(m, fam, r%rp%bold == 1, &
+                            r%rp%italic == 1, pieces(n)%size, pieces(n)%text)
+                        ! fonts without their glyphs would draw boxes
+                        call blank_typographic(pieces(n)%text)
                         pieces(n)%space = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(e + 1:pos - 1))
                         tail = closing_tail(s(start:e))
@@ -2138,6 +2141,15 @@ contains
                     x_tab = f%x0 + tab_stop(d, d%paras(k)%pp, x - f%x0, segment(pieces, i, last), leader)
                     if (leader > 0 .and. p%run > 0) call tab_leader(d, m, L, f%page, x, x_tab, base, &
                         d%runs(p%run)%rp, leader, owner(p, k))
+                    ! an underlined tab draws its underline across the gap
+                    if (p%run > 0 .and. x_tab > x + 0.01) then
+                        associate (trp => d%runs(p%run)%rp)
+                            ! where and as thick as text underlines are drawn
+                            if (trp%underline == 1) call add_rect(L, f%page, x, &
+                                base + 0.12 * font_size(trp), x_tab - x, max(0.4, font_size(trp) / 16.0), &
+                                max(0, trp%color))
+                        end associate
+                    end if
                     x = x_tab
                 case (RUN_TEXT)
                     if (len(p%text) > 0) then
@@ -2915,6 +2927,38 @@ contains
             if (any(WIDE == word(n - 2:n))) k = 3
         end if
     end function closing_tail
+
+    subroutine blank_typographic(s)
+        !! En, em, thin and other spaces as ASCII spaces, byte for byte.
+        character(*), intent(inout) :: s
+        integer :: i
+        do i = 1, len(s) - 2
+            if (s(i:i + 1) /= achar(226) // achar(128)) cycle
+            if (iachar(s(i + 2:i + 2)) < 128 .or. iachar(s(i + 2:i + 2)) > 138) cycle
+            s(i:i + 2) = "   "
+        end do
+    end subroutine blank_typographic
+
+    real function typographic_spaces(m, family, bold, italic, size, s) result(dw)
+        !! What the en, em, thin and other spaces of s (U+2000 to U+200A)
+        !! add beyond the font's advance for them: Word sets them at their
+        !! share of the em whatever the font has.
+        class(measurer_t), intent(inout) :: m
+        character(*), intent(in) :: family, s
+        logical, intent(in) :: bold, italic
+        real, intent(in) :: size
+        real, parameter :: EM(0:10) = [0.5, 1.0, 0.5, 1.0, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.5, 0.25, 0.2, 0.1]
+        integer :: i, k
+        dw = 0.0
+        i = index(s, achar(226) // achar(128))
+        if (i == 0) return
+        do i = 1, len(s) - 2
+            if (s(i:i + 1) /= achar(226) // achar(128)) cycle
+            k = iachar(s(i + 2:i + 2)) - 128
+            if (k < 0 .or. k > 10) cycle
+            dw = dw + size * EM(k) - m%advance(family, bold, italic, size, s(i:i + 2))
+        end do
+    end function typographic_spaces
 
     function east_family(d, m, rp, cp) result(family)
         !! The family of a run's Chinese, Japanese or Korean character `cp`:

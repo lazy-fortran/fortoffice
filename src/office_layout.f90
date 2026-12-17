@@ -888,6 +888,11 @@ contains
         family = docx_font(d, rp)
         if (len(family) == 0) family = "Calibri"
         if (m%has_family(family)) return
+        ! a theme's font that is missing: Word's own theme font
+        if (family == trim(d%minor_font) .or. family == trim(d%major_font)) then
+            family = "Calibri"
+            return
+        end if
         alt = docx_font_alternative(d, family)
         if (len(alt) > 0) family = alt
     end function text_family

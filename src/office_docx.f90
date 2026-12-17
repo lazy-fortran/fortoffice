@@ -192,7 +192,7 @@ contains
                         call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, &
                             rgba=colour(it%color), bold=it%bold, italic=it%italic, &
                             underline=it%underline, strike=it%strike, kern=it%kern, scale=it%scale, &
-                            anchor=int(it%para, int64) * 1048576_int64 + it%run)
+                            anchor=int(it%para, int64) * 1048576_int64 + it%run, glyph=it%glyph)
                     case (ITEM_RECT)
                         call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color))
                     case (ITEM_IMAGE)

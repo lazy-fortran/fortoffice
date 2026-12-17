@@ -1110,33 +1110,54 @@ contains
     end subroutine check_right_to_left
 
     subroutine check_math_spacing()
-        !! In 10 pt Mono, where a math italic letter (four bytes) is 20 pt
-        !! and "=" 5 pt: "a=b" takes 5/18 em of space on either side of the
-        !! relation, so "z" after it starts at 72 + 45 + 5.56 pt; two display
-        !! equations of one m:oMathPara start at the same place, the wider
-        !! centred.
+        !! In the math font at 10 pt: "a=b" takes 5/18 em of space on either
+        !! side of the relation; two display equations of one m:oMathPara
+        !! start at the same place, the group centred on the text width.
         type(docx_t) :: d
         type(layout_t) :: lay
         character(*), parameter :: M = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
-        integer :: i
-        real :: x1, x2
+        character(*), parameter :: A = achar(240) // achar(157) // achar(145) // achar(142), &
+            B = achar(240) // achar(157) // achar(145) // achar(143)
+        integer :: i, ia, ie, ib, first_b, last_b
         call layout(docx('<w:p><m:oMath ' // M // '><m:r><m:t>a=b</m:t></m:r></m:oMath><w:r><w:t>z</w:t>' // &
             '</w:r></w:p>', "Mono"), d, lay)
-        call check(abs(item_x(lay, "z") - (72.0 + 45.0 + 2.0 * 50.0 / 18.0)) < 1.0e-2, &
-            "thick spaces around a relation")
+        ia = math_item(lay, A, 1)
+        ie = math_item(lay, "=", 1)
+        ib = math_item(lay, B, 1)
+        call check(ia > 0 .and. ie > 0 .and. ib > 0, "a=b: three glyphs of the math font")
+        if (ia > 0 .and. ie > 0 .and. ib > 0) then
+            call check(abs(lay%items(ie)%x - lay%items(ia)%x - lay%items(ia)%w - 50.0 / 18.0) < 1.0e-3 .and. &
+                abs(lay%items(ib)%x - lay%items(ie)%x - lay%items(ie)%w - 50.0 / 18.0) < 1.0e-3, &
+                "thick spaces around a relation")
+        end if
         call layout(docx('<w:p><m:oMathPara ' // M // '><m:oMath><m:r><m:t>a</m:t></m:r></m:oMath>' // &
             '<m:oMath><m:r><m:t>bbb</m:t></m:r></m:oMath></m:oMathPara></w:p>', "Mono"), d, lay)
-        x1 = -1.0
-        x2 = -1.0
-        do i = 1, lay%n_items
-            if (lay%items(i)%kind /= ITEM_TEXT) cycle
-            if (index(lay%items(i)%text, achar(240)) /= 1) cycle
-            if (len(lay%items(i)%text) == 4) x1 = lay%items(i)%x
-            if (len(lay%items(i)%text) == 12) x2 = lay%items(i)%x
-        end do
-        call check(x1 > 0.0 .and. abs(x1 - x2) < 1.0e-3 .and. abs(x2 - (72.0 + 0.5 * (468.0 - 60.0))) < 1.0e-2, &
-            "display equations of a group left-aligned, the group centred")
+        ia = math_item(lay, A, 1)
+        first_b = math_item(lay, B, 1)
+        last_b = math_item(lay, B, 3)
+        call check(ia > 0 .and. first_b > 0 .and. last_b > 0, "two display equations")
+        if (ia > 0 .and. first_b > 0 .and. last_b > 0) then
+            call check(abs(lay%items(ia)%x - lay%items(first_b)%x) < 1.0e-3 .and. &
+                abs(lay%items(first_b)%x - (72.0 + 0.5 * (468.0 - (lay%items(last_b)%x + lay%items(last_b)%w - &
+                lay%items(first_b)%x)))) < 1.0e-2, "display equations of a group left-aligned, the group centred")
+        end if
     end subroutine check_math_spacing
+
+    integer function math_item(lay, text, nth) result(k)
+        !! The nth math glyph item showing text, 0 when there is none.
+        type(layout_t), intent(in) :: lay
+        character(*), intent(in) :: text
+        integer, intent(in) :: nth
+        integer :: seen
+        seen = 0
+        do k = 1, lay%n_items
+            if (lay%items(k)%kind /= ITEM_TEXT .or. lay%items(k)%glyph <= 0) cycle
+            if (lay%items(k)%text /= text) cycle
+            seen = seen + 1
+            if (seen == nth) return
+        end do
+        k = 0
+    end function math_item
 
     subroutine check_top_figure()
         !! A picture 50 pt high at the top of the margin, wrapped top and

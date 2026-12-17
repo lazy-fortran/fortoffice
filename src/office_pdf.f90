@@ -72,6 +72,11 @@ contains
             integer :: font
             real :: thick
             associate (it => L%items(i))
+                if (it%glyph > 0) then
+                    font = font_of(trim(it%family), it%bold, it%italic)
+                    call pdf_text(pdf, font, it%size, it%x, it%y, it%text, it%color, glyph=it%glyph)
+                    return
+                end if
                 if (len(it%text) == 0) return
                 font = font_of(trim(it%family), it%bold, it%italic)
                 call pdf_text(pdf, font, it%size, it%x, it%y, it%text, it%color, width=it%w, scale=it%scale)

@@ -78,6 +78,7 @@ program test_office
     call check_footnotes()
     call check_word_quirks()
     call check_east_asian()
+    call check_grid_and_layers()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -443,10 +444,11 @@ contains
         pages_before = 0
     end subroutine check_word_pages
 
-    function header_doc(title, header, more_sect, body) result(bytes)
-        !! A header part of three lines at 36 pt from the top.
+    function header_doc(title, header, more_sect, body, footer) result(bytes)
+        !! A header part of three lines at 36 pt from the top, and a footer
+        !! where `footer` gives one.
         logical, intent(in) :: title
-        character(*), intent(in), optional :: header, more_sect, body
+        character(*), intent(in), optional :: header, more_sect, body, footer
         integer(int8), allocatable :: bytes(:)
         character(len=:), allocatable :: hdr, main
         character(len=:), allocatable :: sect
@@ -454,7 +456,9 @@ contains
         character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
         character(*), parameter :: R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
         character(*), parameter :: RT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
-        sect = '<w:sectPr ' // R // '><w:headerReference w:type="default" r:id="h1"/>' // &
+        sect = '<w:sectPr ' // R // '><w:headerReference w:type="default" r:id="h1"/>'
+        if (present(footer)) sect = sect // '<w:footerReference w:type="default" r:id="f1"/>'
+        sect = sect // &
             '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" ' // &
             'w:left="1440" w:header="720"/>'
         if (title) sect = sect // '<w:titlePg/>'
@@ -476,7 +480,10 @@ contains
         call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
             '<Relationship Id="s1" Type="' // RT // 'styles" Target="styles.xml"/>' // &
-            '<Relationship Id="h1" Type="' // RT // 'header" Target="header1.xml"/></Relationships>'))
+            '<Relationship Id="h1" Type="' // RT // 'header" Target="header1.xml"/>' // &
+            '<Relationship Id="f1" Type="' // RT // 'footer" Target="footer1.xml"/></Relationships>'))
+        if (present(footer)) call zip_add(z, "word/footer1.xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<w:ftr ' // W // '>' // footer // '</w:ftr>'))
         call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // W // '>' // &
             '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Mono" w:hAnsi="Mono"/><w:sz ' // &
             'w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" ' // &
@@ -1050,6 +1057,30 @@ contains
         call check(first_line == 29 .and. item_y(lay, han // stop_mark) > item_y(lay, "ab") + 1.0, &
             "a full stop does not begin a line: it takes the character before along")
     end subroutine check_east_asian
+
+    subroutine check_grid_and_layers()
+        !! On a document grid of 18 pt, lines of 12 pt Mono text take one grid
+        !! line each. Shading behind the footer's text, drawn before the
+        !! page's other items, leaves the header's border where it is.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: bdr
+        integer :: i, lines
+        call layout(docx(para("a") // para("b"), "Mono", sect='<w:sectPr><w:pgSz w:w="12240" ' // &
+            'w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>' // &
+            '<w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>'), d, lay)
+        call check(abs(item_y(lay, "b") - item_y(lay, "a") - 18.0) < 1.0e-3, "lines snap to the document grid")
+        bdr = '<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="0"/></w:pBdr>'
+        call layout(header_doc(.false., header='<w:p><w:pPr>' // bdr // '</w:pPr></w:p>', &
+            footer='<w:p><w:r><w:rPr><w:shd w:fill="FFFF00"/></w:rPr><w:t>f</w:t></w:r></w:p>'), d, lay)
+        lines = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%h < 2.0 .and. lay%items(i)%w > 100.0 &
+                .and. lay%items(i)%y < 72.0) lines = lines + 1
+        end do
+        call check(lines == 1 .and. item_y(lay, "f") > 700.0, &
+            "the header's border stays at the top beside a footer with shading behind its text")
+    end subroutine check_grid_and_layers
 
     integer function item_index(lay, text) result(k)
         type(layout_t), intent(in) :: lay

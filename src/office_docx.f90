@@ -7,6 +7,7 @@ module office_docx
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
+    use fortodf, only: odt_t, odt_open_file
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
         docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
@@ -51,6 +52,9 @@ module office_docx
     type, extends(kind_t), public :: docx_kind_t
         character(len=:), allocatable :: path
         type(docx_t) :: doc
+        ! an OpenDocument text, shown and printed but not edited yet
+        type(odt_t) :: odt
+        logical :: odf = .false.
         type(layout_t) :: lay
         type(page_view_t) :: pv
         type(picture_t), allocatable :: pictures(:)
@@ -114,10 +118,18 @@ contains
         type(status_t), intent(out) :: st
         type(ui_measurer_t) :: m
         self%path = path
-        call open_docx_file(path, self%doc, st)
-        if (.not. st%ok()) return
-        call layout_document(self%doc, m, self%lay)
-        self%words = word_count(self%doc)
+        self%odf = ends_with(path, ".odt")
+        if (self%odf) then
+            call odt_open_file(path, self%odt, st)
+            if (.not. st%ok()) return
+            call layout_document(self%odt, m, self%lay)
+            self%words = 0
+        else
+            call open_docx_file(path, self%doc, st)
+            if (.not. st%ok()) return
+            call layout_document(self%doc, m, self%lay)
+            self%words = word_count(self%doc)
+        end if
         ! a kind opened again starts afresh
         if (allocated(self%order)) deallocate (self%order, self%start)
         if (allocated(self%wrong)) deallocate (self%wrong, self%spelled)
@@ -310,10 +322,18 @@ contains
         real :: w, h
         if (self%pictures(k)%tried) return
         self%pictures(k)%tried = .true.
-        call package_part(self%doc%pkg, trim(self%lay%images(k)), data, st)
+        if (self%odf) then
+            call self%odt%image(trim(self%lay%images(k)), data, st)
+        else
+            call package_part(self%doc%pkg, trim(self%lay%images(k)), data, st)
+        end if
         if (.not. st%ok()) return
         call picture_size(self%lay, k, w, h)
-        call picture_decode(self%doc, data, w, h, img, status)
+        if (self%odf) then
+            call picture_decode(self%odt, data, w, h, img, status)
+        else
+            call picture_decode(self%doc, data, w, h, img, status)
+        end if
         if (status /= 0) return
         call image_convert(img, 4)
         allocate (self%pictures(k)%rgba(img%width, img%height))
@@ -1921,6 +1941,21 @@ contains
             end do
         end do
     end function word_count
+
+    logical function ends_with(s, tail)
+        !! s ends with `tail`, letters in any case.
+        character(*), intent(in) :: s, tail
+        integer :: j, a, b
+        ends_with = .false.
+        if (len(s) < len(tail)) return
+        do j = 1, len(tail)
+            a = iachar(s(len(s) - len(tail) + j:len(s) - len(tail) + j))
+            b = iachar(tail(j:j))
+            if (a >= 65 .and. a <= 90) a = a + 32
+            if (a /= b) return
+        end do
+        ends_with = .true.
+    end function ends_with
 
     pure function itoa(v) result(s)
         integer, intent(in) :: v

@@ -5,12 +5,14 @@ program fortoffice
     !! fortoffice docx render FILE DIR [DPI]         pages as DIR/page-K.png
     !! fortoffice docx pdf FILE [-o] [OUT.pdf]       pages as PDF (default FILE.pdf)
     !! fortoffice mcp                              MCP server over stdio
+    !! fortoffice --install                        list fortoffice under Open With
     use fortstd, only: status_t
     use office_app, only: office_run
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
     use office_mcp, only: office_mcp_serve
     use office_render, only: render_pages
+    use fortui, only: ui_instance_claim, ui_install_desktop_entry
     implicit none
     character(len=:), allocatable :: args(:), out, verb, path, extra
     type(ui_measurer_t) :: m
@@ -43,6 +45,15 @@ program fortoffice
         case ("--version")
             print '(a)', "fortoffice 0.1.0"
             stop
+        case ("--install")
+            if (ui_install_desktop_entry("fortoffice", "fortoffice", "Word documents", &
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document;" // &
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.template", &
+                "docx;dotx", "Office;WordProcessor")) then
+                print '(a)', "fortoffice is listed under Open With for Word documents"
+                stop
+            end if
+            error stop "fortoffice: could not list itself under Open With"
         case ("docx")
             if (used < 3) call usage(2)
             verb = trim(args(2))
@@ -60,6 +71,8 @@ program fortoffice
             stop
         end select
     end if
+    ! a running fortoffice on this display opens the documents in its windows
+    if (.not. ui_instance_claim("fortoffice", args(1:used))) stop
     call office_run(args(1:used), stat)
     if (stat /= 0) error stop "fortoffice could not start its window"
 

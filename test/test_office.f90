@@ -52,6 +52,7 @@ program test_office
     use fortimg, only: image_t, png_encode
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
+    use office_docx, only: docx_kind_headings, docx_kind_go_para
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
         docx_kind_spell, docx_kind_suggestions, docx_kind_caret_x
     use ooxml_sample, only: docx_sample
@@ -85,6 +86,8 @@ program test_office
     call check_markup()
     call check_table_pages()
     call check_cli()
+    call check_outline()
+    call check_clipboard()
     call check_pdf()
     call check_pages_against_libreoffice()
     call check_window()
@@ -1486,6 +1489,67 @@ contains
         print '(a, a, a, i0)', "pages: fortoffice ", ours, ", LibreOffice ", theirs
         call check(ours == itoa(theirs), "page count equals LibreOffice's")
     end subroutine check_pages_against_libreoffice
+
+    subroutine check_clipboard()
+        !! Copy gives HTML with the runs' emphasis; a paste of another
+        !! program's HTML keeps its paragraphs and emphasis, as one undo step.
+        use fortui, only: ui_init, ui_shutdown, ui_clipboard_set, ui_clipboard_html
+        use fortui_backend_headless, only: headless_backend_t
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        integer :: stat, n, j, bold_runs
+        character(len=:), allocatable :: html
+        call ui_init(headless_backend_t(), 400, 300, "clip", stat=stat)
+        call write_file(dir // "/clip.docx", docx(para("plain") // &
+            '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>strong</w:t></w:r></w:p>', "Liberation Serif"), st)
+        call k%open(dir // "/clip.docx", st)
+        if (.not. st%ok()) return
+        call k%run("edit.select_all", st)
+        call k%run("edit.copy", st)
+        html = ui_clipboard_html()
+        call check(index(html, ">plain<") > 0 .and. index(html, "<b>strong</b>") > 0 .and. &
+            index(html, "<b>plain") == 0 .and. index(html, "</p><p>") > 0, &
+            "copy gives paragraphs and bold as HTML")
+        call ui_clipboard_set("x y", html='<html><body><!--StartFragment--><p>one <b>two</b></p>' // &
+            '<p><span style="font-style:italic">three</span> &amp; four</p><!--EndFragment--></body></html>')
+        n = k%doc%n_paras
+        call docx_kind_caret(k, 2, 6)
+        call k%run("edit.paste", st)
+        call check(k%doc%n_paras == n + 1, "the pasted paragraphs are kept")
+        call check(docx_para_text(k%doc, 2) == "strongone two" .and. docx_para_text(k%doc, 3) == &
+            "three & four", "their text, spaces and entities: " // docx_para_text(k%doc, 2))
+        bold_runs = 0
+        do j = k%doc%paras(3)%first_run, k%doc%paras(3)%first_run + k%doc%paras(3)%n_runs - 1
+            if (k%doc%runs(j)%text == "three" .and. k%doc%runs(j)%rp%italic > 0) bold_runs = bold_runs + 1
+        end do
+        call check(bold_runs == 1, "italic from a span's style")
+        call k%run("edit.undo", st)
+        call check(k%doc%n_paras == n .and. docx_para_text(k%doc, 2) == "strong", "one undo takes it all back")
+        call ui_shutdown()
+    end subroutine check_clipboard
+
+    subroutine check_outline()
+        !! The headings beside the pages, and the caret moved to one of them.
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        character(len=120), allocatable :: labels(:)
+        integer, allocatable :: levels(:), paras(:)
+        integer :: n, j, at, para, idx
+        call k%open(dir // "/sample.docx", st)
+        call check(st%ok(), "the sample opens")
+        if (.not. st%ok()) return
+        call docx_kind_headings(k, labels, levels, paras, n)
+        at = 0
+        do j = 1, n
+            if (trim(labels(j)) == "Results & outlook") at = j
+        end do
+        call check(at > 0, "the outline lists Results & outlook")
+        if (at == 0) return
+        call check(levels(at) == 2, "at level 2")
+        call docx_kind_go_para(k, paras(at))
+        call docx_kind_where(k, para, idx)
+        call check(para == paras(at) .and. idx == 0, "choosing it puts the caret at its start")
+    end subroutine check_outline
 
     subroutine check_window()
         !! The app's frame offscreen on the CPU, with the sample open.

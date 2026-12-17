@@ -130,6 +130,7 @@ module office_layout
         character(len=64) :: last_style = ""
         real :: last_after = 0.0
         logical :: last_contextual = .false.
+        logical :: cell = .false.          ! a table cell's
     end type flow_t
 
     ! What page fields show while a page's header and footer are laid out.
@@ -1278,6 +1279,8 @@ contains
         end associate
         ! HTML's automatic space before is not there at a page's or cell's top
         if (f%at_top .and. d%paras(k)%pp%auto_before == 1 .and. .not. d%no_html_spacing) before = 0.0
+        ! nor contextual spacing at a cell's top
+        if (f%cell .and. f%at_top .and. d%paras(k)%pp%contextual == 1) before = 0.0
         if (.not. (f%at_top .and. f%soft_top)) f%y = f%y + before
         call border_top(d%paras(k)%pp%border, f, L, box_top, box_page, joined)
         call anchored_pictures(d, m, L, f, k)
@@ -2679,12 +2682,15 @@ contains
                     cf%last_after = 0.0
                     cf%last_style = ""
                     cf%last_contextual = .false.
+                    cf%cell = .true.
                     first(c) = L%n_items + 1
                     lines0(c) = L%n_lines + 1
                     if (cell%vmerge /= VMERGE_CONTINUE) call layout_blocks(d, m, L, cf, cell%blocks)
                     last(c) = L%n_items
                     lines1(c) = L%n_lines
                     content(c) = cf%y
+                    ! nor at its bottom
+                    if (cf%last_contextual) content(c) = cf%y - cf%last_after
                     shift(c) = 0.0
                     split(c) = lines1(c) + 1
                 end associate

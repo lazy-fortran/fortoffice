@@ -79,6 +79,7 @@ program test_office
     call check_word_quirks()
     call check_east_asian()
     call check_grid_and_layers()
+    call check_right_to_left()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1081,6 +1082,34 @@ contains
         call check(lines == 1 .and. item_y(lay, "f") > 700.0, &
             "the header's border stays at the top beside a footer with shading behind its text")
     end subroutine check_grid_and_layers
+
+    subroutine check_right_to_left()
+        !! A right-to-left paragraph "salam abc": the Arabic word, joined
+        !! (initial sin, lam-alef, isolated mim) and reversed, ends at the
+        !! right margin; "abc" stands left of it.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: salam, shaped
+        integer :: k
+        salam = u8(int(z'0633')) // u8(int(z'0644')) // u8(int(z'0627')) // u8(int(z'0645'))
+        shaped = u8(int(z'FEE1')) // u8(int(z'FEFC')) // u8(int(z'FEB3'))
+        call layout(docx('<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t xml:space="preserve">' // salam // &
+            ' abc</w:t></w:r></w:p>', "Mono"), d, lay)
+        k = item_index(lay, shaped)
+        call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
+            .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
+    end subroutine check_right_to_left
+
+    function u8(c) result(t)
+        !! Code point c (U+0080 to U+FFFF) in UTF-8.
+        integer, intent(in) :: c
+        character(len=:), allocatable :: t
+        if (c < 2048) then
+            t = achar(192 + c / 64) // achar(128 + mod(c, 64))
+        else
+            t = achar(224 + c / 4096) // achar(128 + mod(c / 64, 64)) // achar(128 + mod(c, 64))
+        end if
+    end function u8
 
     integer function item_index(lay, text) result(k)
         type(layout_t), intent(in) :: lay

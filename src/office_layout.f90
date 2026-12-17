@@ -11,8 +11,9 @@ module office_layout
         CHANGE_DELETE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
-        BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font, docx_font_ea, docx_font_ea_default
+        BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font, docx_font_ea, docx_font_ea_default, docx_font_cs
     use office_measurer, only: measurer_t
+    use office_bidi, only: is_rtl_char, is_strong_ltr, rtl_visual
     use office_math, only: mbox_t, math_box, math_family, MOP_TEXT, MOP_RULE
     implicit none
     private
@@ -82,6 +83,8 @@ module office_layout
         logical :: label = .false.
         ! the family of Chinese, Japanese and Korean text, "" for the run's
         character(len=64) :: family = ""
+        ! Arabic or Hebrew, its text shaped and in visual order
+        logical :: rtl = .false.
     end type piece_t
 
     type :: lines_t
@@ -892,10 +895,10 @@ contains
         type(piece_t), allocatable, intent(out) :: pieces(:)
         integer, intent(out) :: n
         integer :: j, pos, start, e, tail
-        real :: size, asc, desc, h, a2, d2, h2
+        real :: size, asc, desc, h, a2, d2, h2, cs_size
         character(len=:), allocatable :: family, s, fam
         integer :: kk, n0
-        logical :: east, glue_next
+        logical :: east, glue_next, rtl
         allocate (pieces(64))
         n = 0
         kk = k
@@ -917,13 +920,15 @@ contains
                     do while (pos <= len(s))
                         start = pos
                         east = is_cjk(cp_at(s, pos))
+                        rtl = is_rtl_char(cp_at(s, pos))
                         do while (pos <= len(s))
                             if (s(pos:pos) == ' ') exit
                             pos = next_char(s, pos)
                             if (pos > len(s)) exit
                             if (breaks_after(s, start, pos)) exit
-                            ! East Asian characters take their own font
+                            ! East Asian and right-to-left characters take their own font
                             if (is_cjk(cp_at(s, pos)) .neqv. east) exit
+                            if (is_rtl_char(cp_at(s, pos)) .neqv. rtl) exit
                         end do
                         e = pos - 1
                         do while (pos <= len(s))
@@ -950,14 +955,26 @@ contains
                         fam = family
                         a2 = asc
                         h2 = h
+                        cs_size = size
                         if (east) then
                             fam = east_family(d, m, r%rp, cp_at(s, start))
                             pieces(n)%family = fam
                             call m%metrics(fam, r%rp%bold == 1, r%rp%italic == 1, size, a2, d2, h2)
+                        else if (rtl) then
+                            ! Arabic and Hebrew: the complex-script font and size,
+                            ! shaped and in visual order
+                            fam = docx_font_cs(d, r%rp)
+                            if (.not. m%covers(fam, cp_at(s, start))) fam = "Times New Roman"
+                            pieces(n)%family = fam
+                            pieces(n)%rtl = .true.
+                            pieces(n)%text = rtl_visual(s(start:e))
+                            cs_size = size
+                            if (r%rp%size_cs /= UNSET .and. r%rp%size_cs > 0) cs_size = r%rp%size_cs / 2.0
+                            call m%metrics(fam, r%rp%bold == 1, r%rp%italic == 1, cs_size, a2, d2, h2)
                         end if
-                        call set_size(pieces(n), r%rp, size, a2, h2)
+                        call set_size(pieces(n), r%rp, merge(cs_size, size, rtl), a2, h2)
                         pieces(n)%w = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
-                            pieces(n)%size, s(start:e))
+                            pieces(n)%size, pieces(n)%text)
                         pieces(n)%space = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(e + 1:pos - 1))
                         tail = closing_tail(s(start:e))
@@ -2049,9 +2066,10 @@ contains
         real, intent(in) :: x_start, avail, base, label_w
         logical, intent(in) :: final, first_line
         real :: used, free, extra, x
-        integer :: i, gaps, line_align, caret_run
+        integer :: i, gaps, line_align, caret_run, n0
         logical :: has_visible
         type(rprops_t) :: shown, anchor_rp
+        n0 = L%n_items
         used = x_start
         gaps = 0
         do i = first, last
@@ -2159,7 +2177,129 @@ contains
                 end select
             end associate
         end do
+        call visual_order(L, n0 + 1, f%x0 + x_start, f%x0 + avail, d%paras(k)%pp%bidi == 1)
     end subroutine emit_line
+
+    subroutine visual_order(L, first, a, b, rtl_para)
+        !! Items first.. of a line laid out left to right in logical order,
+        !! put in visual order: a right-to-left paragraph's line is mirrored
+        !! between a and b with its left-to-right stretches mirrored back; in
+        !! a left-to-right paragraph its right-to-left stretches are mirrored.
+        !! Rectangles and pictures go with the text they stand under or after.
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: first
+        real, intent(in) :: a, b
+        logical, intent(in) :: rtl_para
+        integer, allocatable :: dir(:)
+        integer :: i, j, last, flip, s0
+        logical :: any_rtl
+        last = L%n_items
+        if (last < first) return
+        allocate (dir(first:last))
+        any_rtl = .false.
+        do i = first, last
+            dir(i) = 0
+            if (L%items(i)%kind == ITEM_TEXT) dir(i) = text_direction(L%items(i)%text)
+            if (dir(i) == 2) any_rtl = .true.
+        end do
+        if (.not. any_rtl .and. .not. rtl_para) return
+        ! other items take the direction of the text at their place, else of
+        ! the text before them, else the paragraph's
+        do i = first, last
+            if (dir(i) /= 0) cycle
+            do j = i + 1, last
+                if (dir(j) /= 0 .and. L%items(j)%kind == ITEM_TEXT .and. abs(L%items(j)%x - L%items(i)%x) < 0.01) then
+                    dir(i) = dir(j)
+                    exit
+                end if
+            end do
+            if (dir(i) /= 0) cycle
+            if (i > first) dir(i) = dir(i - 1)
+            if (dir(i) == 0) dir(i) = merge(2, 1, rtl_para)
+        end do
+        ! brackets among right-to-left text face the other way
+        do i = first, last
+            if (dir(i) == 2 .and. L%items(i)%kind == ITEM_TEXT) then
+                if (text_direction(L%items(i)%text) == 0) L%items(i)%text = mirrored(L%items(i)%text)
+            end if
+        end do
+        if (rtl_para) then
+            do i = first, last
+                L%items(i)%x = a + b - L%items(i)%x - L%items(i)%w
+            end do
+            flip = 1
+        else
+            flip = 2
+        end if
+        i = first
+        do while (i <= last)
+            if (dir(i) /= flip) then
+                i = i + 1
+                cycle
+            end if
+            s0 = i
+            do while (i < last)
+                if (dir(i + 1) /= flip) exit
+                i = i + 1
+            end do
+            call mirror(s0, i)
+            i = i + 1
+        end do
+    contains
+        subroutine mirror(p, q)
+            integer, intent(in) :: p, q
+            real :: lo, hi
+            integer :: k
+            lo = minval(L%items(p:q)%x)
+            hi = maxval(L%items(p:q)%x + L%items(p:q)%w)
+            do k = p, q
+                L%items(k)%x = lo + hi - L%items(k)%x - L%items(k)%w
+            end do
+        end subroutine mirror
+    end subroutine visual_order
+
+    function mirrored(text) result(t)
+        !! Paired punctuation in its mirrored form, read right to left.
+        character(*), intent(in) :: text
+        character(len=:), allocatable :: t
+        character(*), parameter :: OPEN = "([{<", CLOSE = ")]}>"
+        integer :: i, k
+        t = ""
+        do i = len(text), 1, -1
+            k = index(OPEN, text(i:i))
+            if (k > 0) then
+                t = t // CLOSE(k:k)
+                cycle
+            end if
+            k = index(CLOSE, text(i:i))
+            if (k > 0) then
+                t = t // OPEN(k:k)
+                cycle
+            end if
+            t = t // text(i:i)
+        end do
+        if (len(text) > 0) then
+            if (iachar(text(1:1)) >= 128) t = text
+        end if
+    end function mirrored
+
+    integer function text_direction(text) result(dir)
+        !! 2 for text with right-to-left letters, 1 for left-to-right
+        !! letters or digits, 0 for none (spaces, punctuation).
+        character(*), intent(in) :: text
+        integer :: i, c
+        dir = 0
+        i = 1
+        do while (i <= len(text))
+            c = cp_at(text, i)
+            if (is_rtl_char(c)) then
+                dir = 2
+                return
+            end if
+            if (is_strong_ltr(c) .or. (c >= 48 .and. c <= 57)) dir = 1
+            i = next_char(text, i)
+        end do
+    end function text_direction
 
     ! --- tables -------------------------------------------------------------
 

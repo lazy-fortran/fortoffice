@@ -6,7 +6,7 @@ module office_layout
     !! serves the desktop (fortfont), a browser host and tests. Every text item
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
-    use fortooxml, only: docx_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
+    use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
         CHANGE_DELETE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, LINE_AUTO, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
@@ -164,7 +164,7 @@ contains
     subroutine layout_document(d, m, L, show_markup)
         !! The pages of a document, its final text, or with `show_markup` its
         !! tracked changes and comments marked as Word's markup view shows them.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(out) :: L
         logical, intent(in), optional :: show_markup
@@ -238,7 +238,7 @@ contains
         !! The markup view's comments in a pane right of each page: each in a
         !! box at the height of the text it comments on (below the box before
         !! it), with its author, and a line from that text to the pane.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         real, parameter :: PANE = 200.0, PAD = 6.0
@@ -340,7 +340,7 @@ contains
 
     real function note_height(d, m, f, k) result(h)
         !! Height of note k's blocks in the column of flow f.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(flow_t), intent(in) :: f
         integer, intent(in) :: k
@@ -363,7 +363,7 @@ contains
     recursive subroutine reserve_notes(d, m, L, f, pieces, first, last, line_h)
         !! Footnotes referenced in a line take room at the bottom of its page;
         !! the line goes to the next page when it and its notes do not fit.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
@@ -401,7 +401,7 @@ contains
     recursive subroutine place_footnotes(d, m, L)
         !! Each page's footnotes above its bottom margin, under a separator
         !! line, in order of reference.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t) :: nf
@@ -435,7 +435,7 @@ contains
 
     recursive subroutine endnotes(d, m, L, f)
         !! Endnotes after the document's text, under a separator line.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
@@ -461,7 +461,7 @@ contains
     subroutine number_pages(d, L)
         !! Page numbers go on from page to page; a section's first page starts
         !! again where the section asks for it.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(layout_t), intent(inout) :: L
         integer :: p
         do p = 1, size(L%pages)
@@ -539,7 +539,7 @@ contains
         !! Columns of a section that ends at a continuous section break, all
         !! of about the same height when the section fits on its page: the
         !! shortest column height that still holds the text, found by halving.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
@@ -629,7 +629,7 @@ contains
         !! its end, as Word does: on the section's first page with its
         !! first-page header, and on the pages after it. Footers reaching above
         !! the bottom margin did not move Word's body in the compared documents.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(section_t), intent(in) :: sec
         type(flow_t), intent(inout) :: f
@@ -708,7 +708,7 @@ contains
         !! The section's header at its distance from the top of page p, and
         !! its footer ending at its distance from the bottom; on the section's
         !! first page those of the first page when it has a title page.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(section_t), intent(in) :: sec
@@ -749,7 +749,7 @@ contains
     end subroutine page_furniture
 
     recursive subroutine layout_blocks(d, m, L, f, blocks)
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
@@ -794,7 +794,7 @@ contains
         !! The space above a paragraph: HTML's automatic 14 pt where the
         !! paragraph asks for it and the settings allow it, else its own.
         use fortooxml, only: pprops_t
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(pprops_t), intent(in) :: pp
         sp = tw(pp%space_before)
         if (pp%auto_before == 1 .and. .not. d%no_html_spacing) sp = 14.0
@@ -802,7 +802,7 @@ contains
 
     real function space_after(d, pp) result(sp)
         use fortooxml, only: pprops_t
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(pprops_t), intent(in) :: pp
         sp = tw(pp%space_after)
         if (pp%auto_after == 1 .and. .not. d%no_html_spacing) sp = 14.0
@@ -810,7 +810,7 @@ contains
 
     logical function hidden_paragraph(d, k)
         !! An empty paragraph whose mark is hidden (w:vanish).
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         integer, intent(in) :: k
         hidden_paragraph = d%paras(k)%mark%vanish == 1 .and. d%paras(k)%n_runs == 0 .and. &
             len(d%paras(k)%label) == 0
@@ -822,7 +822,7 @@ contains
         !! or all of a paragraph of up to three lines, under widow control.
         !! A chain taller than a page cannot be kept and gives 0, as Word then
         !! breaks it where the page ends.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(flow_t), intent(in) :: f
         integer, intent(in) :: blocks(:), k
@@ -854,7 +854,7 @@ contains
 
     subroutine para_lines(d, m, f, k, ln)
         !! The lines paragraph k would take in flow f.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(flow_t), intent(in) :: f
         integer, intent(in) :: k
@@ -877,7 +877,7 @@ contains
 
     function piece_family(d, m, p, rp) result(family)
         !! The family a text piece is drawn in.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(piece_t), intent(in) :: p
         type(rprops_t), intent(in) :: rp
@@ -889,7 +889,7 @@ contains
     function text_family(d, m, rp) result(family)
         !! The family a run is drawn in: theme fonts resolved, Calibri when
         !! none, and the document's alternative for a family not installed.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(rprops_t), intent(in) :: rp
         character(len=:), allocatable :: family, alt
@@ -907,7 +907,7 @@ contains
 
     function math_text_family(d) result(f)
         !! The family of normal text in equations: the theme's body font.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         character(len=:), allocatable :: f
         f = trim(d%minor_font)
         if (len(f) == 0) f = "Calibri"
@@ -921,7 +921,7 @@ contains
 
     subroutine pieces_of(d, m, k, pieces, n)
         !! Words, tabs, breaks and images of paragraph k, measured.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         integer, intent(in) :: k
         type(piece_t), allocatable, intent(out) :: pieces(:)
@@ -1088,16 +1088,11 @@ contains
     logical function joins_next(d, k)
         !! Paragraph k's mark is deleted, so that the final text continues
         !! with the next paragraph of the same story and container.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         integer, intent(in) :: k
         joins_next = .false.
         if (markup .or. k < 1 .or. k >= d%n_paras) return
-        if (d%paras(k)%mark_change /= CHANGE_DELETE) return
-        if (d%paras(k + 1)%part /= d%paras(k)%part .or. d%paras(k)%node <= 0 .or. &
-            d%paras(k + 1)%node <= 0) return
-        associate (x => d%parts(d%paras(k)%part)%xml)
-            joins_next = x%nodes(d%paras(k)%node)%parent == x%nodes(d%paras(k + 1)%node)%parent
-        end associate
+        joins_next = d%paras(k)%joins_next
     end function joins_next
 
     integer function owner(p, k)
@@ -1214,7 +1209,7 @@ contains
 
     real function label_left(d, k, label_w) result(x)
         !! The label's left edge for its alignment at the number position.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         integer, intent(in) :: k
         real, intent(in) :: label_w
         x = tw(d%paras(k)%pp%ind_left) + tw(d%paras(k)%pp%ind_first)
@@ -1227,7 +1222,7 @@ contains
         !! (the first line's indent), and where the text after it starts: at
         !! the next tab stop (the left indent of a hanging indent), after a
         !! space, or right after the label, by the level's suffix.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         integer, intent(in) :: k
         real, intent(out) :: label_w, label_x, text_x
@@ -1264,7 +1259,7 @@ contains
     end subroutine label_place
 
     recursive subroutine layout_paragraph(d, m, L, f, k)
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
@@ -1499,7 +1494,7 @@ contains
     recursive subroutine draw_box(d, m, L, f, j, x, y)
         !! Shape run j with its top left corner at (x, y): fill, outline and
         !! its text box's blocks inside the insets.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(in) :: f
@@ -1544,7 +1539,7 @@ contains
         !! The anchored pictures and shapes of paragraph k at their positions
         !! on the current page. They take no room in the lines; one wrapped top
         !! and bottom moves the paragraph's text below it.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
@@ -1664,7 +1659,7 @@ contains
         !! The lines of paragraph k, filled greedily word by word. With
         !! `wrap`, lines from the flow's place on pass the floating pictures
         !! of the page that text wraps around.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(flow_t), intent(in) :: f
         integer, intent(in) :: k
@@ -2108,7 +2103,7 @@ contains
 
     real function grid_pitch(d, f) result(p)
         !! The line pitch of the flow's section's document grid, 0 without one.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(flow_t), intent(in) :: f
         p = 0.0
         if (.not. allocated(d%sections)) return
@@ -2137,7 +2132,7 @@ contains
 
     subroutine draw_math(d, m, L, page, x, base, p, k)
         !! The glyphs and rules of an equation with its origin at (x, base).
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: page, k
@@ -2175,7 +2170,7 @@ contains
 
     subroutine spaced_text(d, m, L, page, x, y, p, rp, k)
         !! A piece with letter spacing, one item per character.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: page, k
@@ -2206,7 +2201,7 @@ contains
             first_line, label_w)
         !! Items of one line, aligned; justified lines spread the free space
         !! over the spaces between words.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(in) :: f
@@ -2385,7 +2380,7 @@ contains
     subroutine tab_leader(d, m, L, page, x0, x1, base, rp, leader, para)
         !! The leader's characters from x0 to the stop at x1, as many as fit
         !! with a space at either end, in the tab's font.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: page, leader, para
@@ -2538,7 +2533,7 @@ contains
         !! to the table's preferred width. A row taller than the rest of the
         !! page splits between lines of its cells unless it may not split,
         !! and header rows repeat at the top of every page the table reaches.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
@@ -2734,7 +2729,7 @@ contains
     recursive subroutine layout_row(d, m, L, f, tb, r, x, colx, nhead, repeat)
         !! Row r at f%y, split over pages as needed; `repeat` draws a header
         !! row again at the top of a new page.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(layout_t), intent(inout) :: L
         type(flow_t), intent(inout) :: f
@@ -3061,7 +3056,7 @@ contains
     integer function cell_blocks_shown(d, blocks) result(n)
         !! The blocks of a cell that take room: an empty paragraph after a
         !! table at the cell's end, which Word requires there, takes none.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         integer, intent(in) :: blocks(:)
         integer :: p
         n = size(blocks)
@@ -3241,7 +3236,7 @@ contains
         !! The family of a run's Chinese, Japanese or Korean character `cp`:
         !! its East Asian font, else the one Word links for the language
         !! where that font lacks the character.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         class(measurer_t), intent(inout) :: m
         type(rprops_t), intent(in) :: rp
         integer, intent(in) :: cp
@@ -3606,7 +3601,7 @@ contains
         !! centred on a center stop; the left indent of a hanging indent; else
         !! the next default stop. Positions are from the text's left edge.
         use fortooxml, only: pprops_t, TAB_CENTER, TAB_RIGHT, TAB_DECIMAL, TAB_BAR, TAB_CLEAR
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(pprops_t), intent(in) :: pp
         real, intent(in) :: x, seg
         integer, intent(out), optional :: leader

@@ -1865,6 +1865,10 @@ contains
         call m%metrics("Malgun Gothic", .false., .false., 10.0, asc, desc, h)
         call check(abs(h - 17.25) < 0.375 .and. abs(asc + desc - h) < 0.01, &
             "lines of an East Asian font 1.3 times its Windows height")
+        ! Word's lines of Cambria 12 pt are 14.04 pt apart on average (Word
+        ! 2024), installed or not
+        call m%metrics("Cambria", .false., .false., 12.0, asc, desc, h)
+        call check(abs(h - 14.04) < 0.05, "lines of Cambria as in Word")
     end subroutine check_east_asian_lines
 
     subroutine check_pages_against_libreoffice()

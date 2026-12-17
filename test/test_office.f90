@@ -1141,6 +1141,16 @@ contains
                 abs(lay%items(first_b)%x - (72.0 + 0.5 * (468.0 - (lay%items(last_b)%x + lay%items(last_b)%w - &
                 lay%items(first_b)%x)))) < 1.0e-2, "display equations of a group left-aligned, the group centred")
         end if
+        ! normal text in an equation: one run with its spaces, in the text font
+        call layout(docx('<w:p><m:oMath ' // M // '><m:r><m:rPr><m:nor/></m:rPr><m:t>if x</m:t></m:r>' // &
+            '</m:oMath></w:p>', "Mono"), d, lay)
+        ia = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "if x") ia = i
+        end do
+        call check(ia > 0, "normal text in an equation keeps its spaces")
+        if (ia > 0) call check(lay%items(ia)%glyph == 0 .and. trim(lay%items(ia)%family) == "Calibri", &
+            "normal text in an equation in the text font")
     end subroutine check_math_spacing
 
     integer function math_item(lay, text, nth) result(k)

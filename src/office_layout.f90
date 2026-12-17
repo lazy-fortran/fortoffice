@@ -1954,7 +1954,7 @@ contains
         real, intent(in) :: mark_asc, mark_h
         real, intent(out) :: asc, h, text_h
         integer :: i
-        logical :: blank
+        logical :: blank, pictures
         asc = 0.0
         h = 0.0
         text_h = 0.0
@@ -1972,6 +1972,19 @@ contains
             h = max(h, pieces(i)%height)
             if (pieces(i)%kind /= RUN_IMAGE) text_h = max(text_h, pieces(i)%height)
         end do
+        ! a line of pictures alone ends at their bottom, without the text's
+        ! descent below it
+        pictures = .not. blank
+        do i = first, last
+            select case (pieces(i)%kind)
+            case (RUN_IMAGE, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK)
+            case (RUN_TEXT)
+                if (len_trim(pieces(i)%text) > 0) pictures = .false.
+            case default
+                pictures = .false.
+            end select
+        end do
+        if (pictures .and. asc > 0.0) h = asc
         if (h <= 0.0) then
             asc = mark_asc
             h = mark_h

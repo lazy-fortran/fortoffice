@@ -1350,9 +1350,11 @@ contains
             end if
         end do
         call check(abs(w_pic - 100.0) < 1.0e-3, "a VML picture in its style's width")
-        ! the picture's line: 50 pt picture, 4 pt descent, 6 pt of 1.5 lines
+        ! the picture's line: 50 pt picture, no descent below a line of
+        ! pictures alone, 6 pt of 1.5 lines (Word 2024: a 100 pt picture at 1.5
+        ! lines of 13.8 pt text takes 107.25 pt, alone at single lines 100.5)
         y2 = item_y(lay, "after")
-        call check(abs(y2 - (72.0 + 50.0 + 4.0 + 6.0 + 8.0)) < 1.0e-3, &
+        call check(abs(y2 - (72.0 + 50.0 + 6.0 + 8.0)) < 1.0e-3, &
             "line spacing scales the text's line, not the picture")
         ! lowered by 6 pt (w:position -12): the picture 6 pt further below the
         ! text before it than without

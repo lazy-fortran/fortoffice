@@ -13,7 +13,7 @@ module office_math
         M_DELIM, M_NARY, M_FUNC, M_ACC, M_BAR, M_GROUP, M_LIMLOW, M_LIMUPP, M_BOX, M_MATRIX, M_EQARR
     use fortmath_list, only: math_arena_t, math_arena_init, new_noad, math_field_t, MATHLIST_NULL, &
         FIELD_CHAR, FIELD_LIST, NOAD_ORD, NOAD_OP, NOAD_FRAC, NOAD_RADICAL, NOAD_ACC, NOAD_OVER, &
-        NOAD_FENCE, NOAD_MATRIX, MV_ITALIC, MV_UPRIGHT, MV_BOLD, MV_BOLDITALIC
+        NOAD_FENCE, NOAD_MATRIX, NOAD_GLUE, MV_ITALIC, MV_UPRIGHT, MV_BOLD, MV_BOLDITALIC
     use fortmath_symbols, only: symbol_class
     use fortmath_layout, only: math_layout, math_box_t, math_options_t, MATH_ITEM_GLYPH
     use office_measurer, only: measurer_t
@@ -99,6 +99,10 @@ contains
         ! spaces delimited formulas as ordinary atoms
         opt%italic_capital_greek = .true.
         opt%inner_fences = .false.
+        ! delimiters cover the whole formula; display operators grow
+        opt%delimiter_factor = 1.0_dp
+        opt%delimiter_shortfall = 0.0_dp
+        opt%display_variant = .true.
         call math_layout(font, a, head, real(size, dp), display, box, opt)
         b%w = real(box%w)
         b%asc = real(box%asc)
@@ -296,7 +300,7 @@ contains
                 r1 = row(mt, a, n%kids(1))
                 g = group(a, r1)
                 call append(a, head, tail, g)
-            case (M_MATRIX, M_EQARR)
+            case (M_MATRIX)
                 block
                     integer, allocatable :: cells(:)
                     allocate (cells(max(1, n%rows) * max(1, n%cols)))
@@ -311,9 +315,71 @@ contains
                     call move_alloc(cells, a%noads(id)%matrix_cells)
                 end block
                 call append(a, head, tail, id)
+            case (M_EQARR)
+                call equation_array(mt, a, n%kids, id)
+                call append(a, head, tail, id)
             end select
         end associate
     end subroutine node
+
+    subroutine equation_array(mt, a, rows, id)
+        !! Rows aligned at their & marks: the pieces between marks are
+        !! columns, right and left aligned in turn.
+        type(math_t), intent(in) :: mt
+        type(math_arena_t), intent(inout) :: a
+        integer, intent(in) :: rows(:)
+        integer, intent(out) :: id
+        integer, allocatable :: heads(:), cells(:, :)
+        integer :: nr, nc, i, j, cur, nxt, c
+        logical :: marked
+        nr = max(1, size(rows))
+        allocate (heads(nr))
+        heads = MATHLIST_NULL
+        nc = 1
+        marked = .false.
+        do i = 1, size(rows)
+            heads(i) = row(mt, a, rows(i))
+            c = 1
+            cur = heads(i)
+            do while (cur /= MATHLIST_NULL)
+                if (a%noads(cur)%kind == NOAD_GLUE) c = c + 1
+                cur = a%noads(cur)%next
+            end do
+            nc = max(nc, c)
+        end do
+        marked = nc > 1
+        allocate (cells(nc, nr))
+        cells = MATHLIST_NULL
+        do i = 1, size(rows)
+            ! cut the row's list at its marks
+            c = 1
+            cur = heads(i)
+            cells(1, i) = cur
+            j = MATHLIST_NULL
+            do while (cur /= MATHLIST_NULL)
+                nxt = a%noads(cur)%next
+                if (a%noads(cur)%kind == NOAD_GLUE) then
+                    if (j /= MATHLIST_NULL) then
+                        a%noads(j)%next = MATHLIST_NULL
+                    else
+                        cells(c, i) = MATHLIST_NULL
+                    end if
+                    c = c + 1
+                    cells(c, i) = nxt
+                    j = MATHLIST_NULL
+                else
+                    j = cur
+                end if
+                cur = nxt
+            end do
+        end do
+        id = new_noad(a)
+        a%noads(id)%kind = NOAD_MATRIX
+        a%noads(id)%matrix_nrows = nr
+        a%noads(id)%matrix_ncols = nc
+        a%noads(id)%matrix_align = marked
+        a%noads(id)%matrix_cells = reshape(cells, [nr * nc])
+    end subroutine equation_array
 
     integer function base(mt, a, k) result(id)
         !! The nucleus for scripts: a single character's own noad (so its
@@ -358,6 +424,13 @@ contains
         do while (pos <= len(s))
             call utf8_next(s, pos, cp)
             if (cp == 32) cycle
+            if (cp == 38) then
+                ! an alignment mark of an equation array
+                id = new_noad(a)
+                a%noads(id)%kind = NOAD_GLUE
+                call append(a, head, tail, id)
+                cycle
+            end if
             variant = MV_UPRIGHT
             if (letter(cp)) then
                 if (plain) then

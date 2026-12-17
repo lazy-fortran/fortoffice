@@ -22,6 +22,7 @@ The same views serve as document kinds in
 fortoffice report.docx                        # the document in a window
 fortoffice report.odt                         # OpenDocument texts too (shown, printed, not yet edited)
 fortoffice talk.pptx                          # PowerPoint slides as pages (shown, printed)
+fortoffice data.xlsx                          # Excel sheets as Excel prints them (shown, printed)
 fortoffice docx read report.docx [--json]     # body paragraphs, as helpy prints them
 fortoffice docx outline|info report.docx [--json]
 fortoffice docx find report.docx "coil" [--json]

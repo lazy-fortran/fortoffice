@@ -960,6 +960,9 @@ contains
                             ! the run starts inside a word the run before ended
                             pieces(n)%glued = pieces(n - 1)%kind == RUN_TEXT .and. &
                                 pieces(n - 1)%spaces == 0 .and. .not. pieces(n - 1)%opens
+                            ! unless the word may break there, as after a hyphen
+                            if (pieces(n)%glued) pieces(n)%glued = .not. breaks_after(pieces(n - 1)%text // &
+                                s, 1, len(pieces(n - 1)%text) + 1)
                         end if
                         if (start > 1) pieces(n)%glued = glue_next
                         ! a change of script with no line break allowed between

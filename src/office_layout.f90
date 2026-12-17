@@ -161,7 +161,7 @@ contains
         type(layout_t), intent(out) :: L
         logical, intent(in), optional :: show_markup
         type(flow_t) :: f
-        integer :: s, first, last, p, n
+        integer :: s, first, last, shown, p, n
         markup = .false.
         if (present(show_markup)) markup = show_markup
         n_wraps = 0
@@ -185,15 +185,25 @@ contains
             end if
             last = min(d%sections(s)%last_block, size(d%body))
             if (s == size(d%sections)) last = size(d%body)
-            if (last >= first) then
+            shown = last
+            ! an empty paragraph that only carries the break to a continuous
+            ! section takes no room, its spacing neither
+            if (s < size(d%sections) .and. last >= first) then
+                if (trim(d%sections(s + 1)%start) == "continuous" .and. &
+                    d%blocks(d%body(last))%kind == BLOCK_PARA) then
+                    if (d%paras(d%blocks(d%body(last))%index)%n_runs == 0 .and. &
+                        len(d%paras(d%blocks(d%body(last))%index)%label) == 0) shown = last - 1
+                end if
+            end if
+            if (shown >= first) then
                 if (f%ncol > 1 .and. s < size(d%sections)) then
                     if (trim(d%sections(s + 1)%start) == "continuous") then
-                        call balanced_columns(d, m, L, f, d%body(first:last))
+                        call balanced_columns(d, m, L, f, d%body(first:shown))
                     else
-                        call layout_blocks(d, m, L, f, d%body(first:last))
+                        call layout_blocks(d, m, L, f, d%body(first:shown))
                     end if
                 else
-                    call layout_blocks(d, m, L, f, d%body(first:last))
+                    call layout_blocks(d, m, L, f, d%body(first:shown))
                 end if
             end if
             first = last + 1

@@ -1742,6 +1742,22 @@ contains
             end do
             if (last < first .and. first <= n) last = first
             call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h)
+            ! a bullet of a symbol font takes that font's height in the first line
+            ! (Word 2024: a Symbol bullet makes lines of 10 pt Calibri 12.75 pt
+            ! high, a Calibri one 12.25 pt)
+            if (ln%n == 0 .and. len(d%paras(k)%label) > 0 .and. len_trim(d%paras(k)%label_face) > 0) then
+                block
+                    real :: la, ld, lh, dsc
+                    associate (lr => d%paras(k)%label_rp)
+                        call m%metrics(trim(d%paras(k)%label_face), lr%bold == 1, lr%italic == 1, font_size(lr), &
+                            la, ld, lh)
+                    end associate
+                    dsc = max(h - asc, lh - la)
+                    asc = max(asc, la)
+                    h = asc + dsc
+                    text_h = max(text_h, h)
+                end block
+            end if
             if (ln%n + 2 > size(ln%first)) call alloc_lines(ln, 2 * size(ln%first))
             ln%n = ln%n + 1
             ln%first(ln%n) = first
@@ -2001,6 +2017,9 @@ contains
         do i = first, last
             if (blank) exit
             if (pieces(i)%kind == RUN_PAGE_BREAK .or. pieces(i)%kind == RUN_COLUMN_BREAK) cycle
+            ! spaces leave the line's height alone, whatever their size (Word
+            ! 2024: a 20 pt space between 7 pt words keeps a 7 pt line)
+            if (pieces(i)%kind == RUN_TEXT .and. len_trim(pieces(i)%text) == 0) cycle
             asc = max(asc, pieces(i)%ascent)
             h = max(h, pieces(i)%height)
             if (pieces(i)%kind /= RUN_IMAGE) text_h = max(text_h, pieces(i)%height)

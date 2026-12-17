@@ -3,6 +3,8 @@ module office_measure
     use fortui, only: ui_text_advance, ui_font_metrics
     use fortui_measure, only: ui_font_substitute
     use fortui_fonts, only: font_lookup
+    use fortfont, only: font_t, font_open_file, font_has
+    use fortfont_find, only: font_find_office
     use office_layout, only: measurer_t
     implicit none
     private
@@ -13,7 +15,17 @@ module office_measure
         procedure :: metrics => ui_metrics
         procedure :: has_family => ui_has_family
         procedure :: installed => ui_installed
+        procedure :: covers => ui_covers
     end type ui_measurer_t
+
+    ! the fonts asked whether they have a character
+    type :: cover_t
+        character(len=64) :: family = ""
+        logical :: ok = .false.
+        type(font_t) :: font
+    end type cover_t
+    type(cover_t), save :: covering(16)
+    integer, save :: n_covering = 0
 
     ! families asked before, and whether they are installed
     character(len=64), save :: known(256)
@@ -37,7 +49,29 @@ contains
         real, intent(in) :: size
         real, intent(out) :: ascent, descent, height
         call ui_font_metrics(family, bold, italic, size, ascent, descent, height)
+        if (chinese_standard(family)) then
+            ! Word's lines of SimSun and its kin are 1.3 times the size (their
+            ! em of 0.859 ascent and 0.141 descent and Word's East Asian
+            ! leading); Noto CJK, which stands in, is 1.448 high
+            if (self%installed(family)) return
+            ascent = 1.009 * size
+            descent = 0.291 * size
+            height = 1.3 * size
+        end if
     end subroutine ui_metrics
+
+    logical function chinese_standard(family)
+        !! The simplified Chinese standard fonts of Windows.
+        character(*), intent(in) :: family
+        select case (family)
+        case ("SimSun", "NSimSun", "宋体", "新宋体", "SimHei", "黑体", "FangSong", "仿宋", "KaiTi", "楷体", &
+                "仿宋_GB2312", "楷体_GB2312", "MS Gothic", "MS Mincho", "MS PGothic", "MS PMincho", &
+                "ＭＳ ゴシック", "ＭＳ 明朝", "ＭＳ Ｐゴシック", "ＭＳ Ｐ明朝")
+            chinese_standard = .true.
+        case default
+            chinese_standard = .false.
+        end select
+    end function chinese_standard
 
     logical function ui_has_family(self, family) result(yes)
         !! Installed, or replaced by a metric-compatible font.
@@ -68,5 +102,28 @@ contains
         call font_lookup(family, "", 0, path)
         yes = len(path) > 0
     end function ui_installed
+
+    logical function ui_covers(self, family, codepoint) result(yes)
+        class(ui_measurer_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        integer, intent(in) :: codepoint
+        character(len=:), allocatable :: path, used
+        integer :: k, idx
+        do k = 1, n_covering
+            if (covering(k)%family == family) then
+                yes = covering(k)%ok
+                if (yes) yes = font_has(covering(k)%font, codepoint)
+                return
+            end if
+        end do
+        yes = .false.
+        if (n_covering == size(covering)) return
+        n_covering = n_covering + 1
+        covering(n_covering)%family = family
+        call font_find_office(family, "", path, idx, used)
+        if (len(path) > 0) covering(n_covering)%ok = font_open_file(covering(n_covering)%font, path, 16, idx)
+        yes = covering(n_covering)%ok
+        if (yes) yes = font_has(covering(n_covering)%font, codepoint)
+    end function ui_covers
 
 end module office_measure

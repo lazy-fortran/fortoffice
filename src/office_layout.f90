@@ -11,7 +11,7 @@ module office_layout
         CHANGE_DELETE, BLOCK_PARA, BLOCK_TABLE, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, LINE_EXACT, LINE_AT_LEAST, VMERGE_CONTINUE, WIDTH_TWIPS, WIDTH_PCT, docx_font_alternative, &
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
-        BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font
+        BORDER_DASHED, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font, docx_font_ea, docx_font_ea_default
     use office_measurer, only: measurer_t
     use office_math, only: mbox_t, math_box, math_family, MOP_TEXT, MOP_RULE
     implicit none
@@ -78,6 +78,8 @@ module office_layout
         integer :: spaces = 0
         real :: size = 0.0, shift = 0.0, ascent = 0.0, height = 0.0, img_h = 0.0
         logical :: label = .false.
+        ! the family of Chinese, Japanese and Korean text, "" for the run's
+        character(len=64) :: family = ""
     end type piece_t
 
     type :: lines_t
@@ -846,6 +848,17 @@ contains
     ! --- paragraphs ---------------------------------------------------------
 
 
+    function piece_family(d, m, p, rp) result(family)
+        !! The family a text piece is drawn in.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(piece_t), intent(in) :: p
+        type(rprops_t), intent(in) :: rp
+        character(len=:), allocatable :: family
+        family = trim(p%family)
+        if (len(family) == 0) family = text_family(d, m, rp)
+    end function piece_family
+
     function text_family(d, m, rp) result(family)
         !! The family a run is drawn in: theme fonts resolved, Calibri when
         !! none, and the document's alternative for a family not installed.
@@ -874,9 +887,10 @@ contains
         type(piece_t), allocatable, intent(out) :: pieces(:)
         integer, intent(out) :: n
         integer :: j, pos, start, e, tail
-        real :: size, asc, desc, h
-        character(len=:), allocatable :: family, s
+        real :: size, asc, desc, h, a2, d2, h2
+        character(len=:), allocatable :: family, s, fam
         integer :: kk, n0
+        logical :: east, glue_next
         allocate (pieces(64))
         n = 0
         kk = k
@@ -894,12 +908,17 @@ contains
                     if (len_trim(r%field) > 0) s = field_value(r%field)
                     if (r%rp%caps == 1) s = upper(s)
                     pos = 1
+                    glue_next = .false.
                     do while (pos <= len(s))
                         start = pos
+                        east = is_cjk(cp_at(s, pos))
                         do while (pos <= len(s))
                             if (s(pos:pos) == ' ') exit
-                            pos = pos + 1
+                            pos = next_char(s, pos)
+                            if (pos > len(s)) exit
                             if (breaks_after(s, start, pos)) exit
+                            ! East Asian characters take their own font
+                            if (is_cjk(cp_at(s, pos)) .neqv. east) exit
                         end do
                         e = pos - 1
                         do while (pos <= len(s))
@@ -916,19 +935,31 @@ contains
                             pieces(n)%glued = pieces(n - 1)%kind == RUN_TEXT .and. &
                                 pieces(n - 1)%spaces == 0 .and. .not. pieces(n - 1)%opens
                         end if
+                        if (start > 1) pieces(n)%glued = glue_next
+                        ! a change of script with no line break allowed between
+                        glue_next = pos == e + 1 .and. pos <= len(s)
+                        if (glue_next) glue_next = .not. breaks_after(s, start, pos)
                         pieces(n)%opens = pos <= len(s) .and. pos - 1 == e .and. pos > start
                         pieces(n)%text = s(start:e)
                         pieces(n)%spaces = pos - 1 - e
-                        call set_size(pieces(n), r%rp, size, asc, h)
-                        pieces(n)%w = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
+                        fam = family
+                        a2 = asc
+                        h2 = h
+                        if (east) then
+                            fam = east_family(d, m, r%rp, cp_at(s, start))
+                            pieces(n)%family = fam
+                            call m%metrics(fam, r%rp%bold == 1, r%rp%italic == 1, size, a2, d2, h2)
+                        end if
+                        call set_size(pieces(n), r%rp, size, a2, h2)
+                        pieces(n)%w = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(start:e))
-                        pieces(n)%space = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
+                        pieces(n)%space = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(e + 1:pos - 1))
                         tail = closing_tail(s(start:e))
                         if (r%rp%cjk_lang == 1 .and. r%rp%cjk_font == 1 .and. tail > 0) &
-                            pieces(n)%hang = m%advance(family, r%rp%bold == 1, r%rp%italic == 1, &
+                            pieces(n)%hang = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(e - tail + 1:e))
-                        if (r%rp%small_caps == 1 .and. r%rp%caps /= 1) call small_caps(pieces, n, m, family, r%rp)
+                        if (r%rp%small_caps == 1 .and. r%rp%caps /= 1) call small_caps(pieces, n, m, fam, r%rp)
                         if (r%rp%spacing /= UNSET .and. r%rp%spacing /= 0) then
                             pieces(n)%w = pieces(n)%w + tw(r%rp%spacing) * code_points(pieces(n)%text)
                             pieces(n)%space = pieces(n)%space + tw(r%rp%spacing) * pieces(n)%spaces
@@ -1953,7 +1984,7 @@ contains
         character(len=:), allocatable :: family
         integer :: i, next
         real :: cx, w
-        family = text_family(d, m, rp)
+        family = piece_family(d, m, p, rp)
         cx = x
         i = 1
         do while (i <= len(p%text))
@@ -2068,7 +2099,7 @@ contains
                                 call spaced_text(d, m, L, f%page, x, base + p%shift, p, shown, owner(p, k))
                             else
                                 call add_text(L, f%page, x, base + p%shift, p%w - p%hyphen_w, p%size, &
-                                    text_family(d, m, r%rp), shown, p%text, owner(p, k), p%run, p%offset)
+                                    piece_family(d, m, p, r%rp), shown, p%text, owner(p, k), p%run, p%offset)
                                 if (p%hyphen_w > 0.0) call add_text(L, f%page, x + p%w - p%hyphen_w, &
                                     base + p%shift, p%hyphen_w, p%size, text_family(d, m, r%rp), shown, "-", &
                                     owner(p, k), 0, 0)
@@ -2679,14 +2710,118 @@ contains
         end if
     end function closing_tail
 
+    function east_family(d, m, rp, cp) result(family)
+        !! The family of a run's Chinese, Japanese or Korean character `cp`:
+        !! its East Asian font, else the one Word links for the language
+        !! where that font lacks the character.
+        type(docx_t), intent(in) :: d
+        class(measurer_t), intent(inout) :: m
+        type(rprops_t), intent(in) :: rp
+        integer, intent(in) :: cp
+        character(len=:), allocatable :: family
+        family = docx_font_ea(d, rp)
+        if (.not. m%covers(family, cp)) family = docx_font_ea_default(d, rp)
+    end function east_family
+
+    pure integer function cp_at(s, i) result(c)
+        !! The code point of the UTF-8 character at byte i.
+        character(*), intent(in) :: s
+        integer, intent(in) :: i
+        integer :: b0, n, k
+        c = 0
+        if (i < 1 .or. i > len(s)) return
+        b0 = iachar(s(i:i))
+        if (b0 < 128) then
+            c = b0
+            return
+        else if (b0 >= 240) then
+            n = 3
+            c = iand(b0, 7)
+        else if (b0 >= 224) then
+            n = 2
+            c = iand(b0, 15)
+        else
+            n = 1
+            c = iand(b0, 31)
+        end if
+        do k = 1, n
+            if (i + k > len(s)) exit
+            c = c * 64 + iand(iachar(s(i + k:i + k)), 63)
+        end do
+    end function cp_at
+
+    pure integer function next_char(s, i) result(j)
+        !! The byte after the UTF-8 character at byte i.
+        character(*), intent(in) :: s
+        integer, intent(in) :: i
+        j = i + 1
+        do while (j <= len(s))
+            if (iand(iachar(s(j:j)), 192) /= 128) exit
+            j = j + 1
+        end do
+    end function next_char
+
+    pure logical function is_cjk(c)
+        !! Han, kana, Hangul, bopomofo, CJK punctuation and full-width forms:
+        !! the characters Word draws in the East Asian font.
+        integer, intent(in) :: c
+        is_cjk = (c >= int(z'1100') .and. c <= int(z'11FF')) .or. (c >= int(z'2E80') .and. c <= int(z'2FFF')) &
+            .or. (c >= int(z'3000') .and. c <= int(z'4DBF')) .or. (c >= int(z'4E00') .and. c <= int(z'9FFF')) &
+            .or. (c >= int(z'A960') .and. c <= int(z'A97F')) .or. (c >= int(z'AC00') .and. c <= int(z'D7AF')) &
+            .or. (c >= int(z'F900') .and. c <= int(z'FAFF')) .or. (c >= int(z'FE30') .and. c <= int(z'FE4F')) &
+            .or. (c >= int(z'FF00') .and. c <= int(z'FFEF')) .or. (c >= int(z'20000') .and. c <= int(z'3FFFF'))
+    end function is_cjk
+
+    pure logical function east_break(a, b)
+        !! A line may break between characters a and b where either is
+        !! Chinese or Japanese, except before closing and after opening marks
+        !! (kinsoku); Korean breaks at spaces.
+        integer, intent(in) :: a, b
+        integer, parameter :: NO_BEFORE(*) = [int(z'3001'), int(z'3002'), int(z'FF0C'), int(z'FF0E'), &
+            int(z'FF1A'), int(z'FF1B'), int(z'FF1F'), int(z'FF01'), int(z'FF09'), int(z'300D'), int(z'300F'), &
+            int(z'3011'), int(z'3015'), int(z'3009'), int(z'300B'), int(z'3017'), int(z'3019'), int(z'301B'), &
+            int(z'FF5D'), int(z'FF3D'), int(z'30FC'), int(z'3005'), int(z'309D'), int(z'309E'), int(z'30FD'), &
+            int(z'30FE'), int(z'3063'), int(z'3083'), int(z'3085'), int(z'3087'), int(z'30C3'), int(z'30E3'), &
+            int(z'30E5'), int(z'30E7'), int(z'30A1'), int(z'30A3'), int(z'30A5'), int(z'30A7'), int(z'30A9'), &
+            int(z'3041'), int(z'3043'), int(z'3045'), int(z'3047'), int(z'3049'), int(z'30FB'), int(z'2026'), &
+            int(z'2025'), int(z'301C'), int(z'2019'), int(z'201D'), int(z'FF05'), int(z'2030'), int(z'2103'), &
+            41, 44, 46, 58, 59, 33, 63, 93, 125, 37]
+        integer, parameter :: NO_AFTER(*) = [int(z'FF08'), int(z'300C'), int(z'300E'), int(z'3010'), &
+            int(z'3014'), int(z'3008'), int(z'300A'), int(z'3016'), int(z'3018'), int(z'301A'), int(z'FF5B'), &
+            int(z'FF3B'), int(z'2018'), int(z'201C'), int(z'FF04'), int(z'FFE5'), 40, 91, 123]
+        east_break = .false.
+        if (.not. (han_kana(a) .or. han_kana(b))) return
+        if (any(NO_BEFORE == b) .or. any(NO_AFTER == a)) return
+        east_break = .true.
+    contains
+        pure logical function han_kana(c)
+            integer, intent(in) :: c
+            han_kana = is_cjk(c) .and. .not. (c >= int(z'AC00') .and. c <= int(z'D7AF')) .and. &
+                .not. (c >= int(z'1100') .and. c <= int(z'11FF'))
+        end function han_kana
+    end function east_break
+
     pure logical function breaks_after(s, start, pos)
         !! A line may break before byte `pos`: after a hyphen that follows a
-        !! letter and precedes no digit, or after an en or em dash.
+        !! letter and precedes no digit, after an en or em dash, or between
+        !! Chinese and Japanese characters.
         character(*), intent(in) :: s
         integer, intent(in) :: start, pos
+        integer :: prev
         breaks_after = .false.
         if (pos > len(s)) return
         if (s(pos:pos) == ' ') return
+        if (pos > start .and. (iachar(s(pos:pos)) >= 128 .or. iachar(s(pos - 1:pos - 1)) >= 128)) then
+            prev = pos - 1
+            do while (prev > start)
+                if (iand(iachar(s(prev:prev)), 192) /= 128) exit
+                prev = prev - 1
+            end do
+            if (east_break(cp_at(s, prev), cp_at(s, pos))) then
+                breaks_after = .true.
+                return
+            end if
+        end if
         if (pos - 1 > start .and. s(pos - 1:pos - 1) == '-') then
             breaks_after = .not. (s(pos:pos) >= '0' .and. s(pos:pos) <= '9') .and. &
                 s(pos - 2:pos - 2) /= ' '

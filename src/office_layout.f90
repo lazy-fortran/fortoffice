@@ -1958,13 +1958,16 @@ contains
         asc = 0.0
         h = 0.0
         text_h = 0.0
-        ! a line of nothing but spaces is as high as the paragraph mark
+        ! a line of nothing but spaces or a page break is as high as the
+        ! paragraph mark
         blank = .true.
         do i = first, last
+            if (pieces(i)%kind == RUN_PAGE_BREAK .or. pieces(i)%kind == RUN_COLUMN_BREAK) cycle
             if (pieces(i)%kind /= RUN_TEXT .or. len(pieces(i)%text) > 0) blank = .false.
         end do
         do i = first, last
             if (blank) exit
+            if (pieces(i)%kind == RUN_PAGE_BREAK .or. pieces(i)%kind == RUN_COLUMN_BREAK) cycle
             asc = max(asc, pieces(i)%ascent)
             h = max(h, pieces(i)%height)
             if (pieces(i)%kind /= RUN_IMAGE) text_h = max(text_h, pieces(i)%height)

@@ -1974,7 +1974,7 @@ contains
         end do
         ! a line of pictures alone ends at their bottom, without the text's
         ! descent below it
-        pictures = .not. blank
+        pictures = .not. blank .and. any(pieces(first:last)%kind == RUN_IMAGE)
         do i = first, last
             select case (pieces(i)%kind)
             case (RUN_IMAGE, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK)

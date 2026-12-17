@@ -81,6 +81,7 @@ program test_office
     call check_grid_and_layers()
     call check_right_to_left()
     call check_chart()
+    call check_diagram()
     call check_leaders()
     call check_form_blanks()
     call check_empty_file()
@@ -1218,6 +1219,30 @@ contains
             abs(mod(lay%items(k)%x, 5.0)) < 1.0e-3 .and. len(lay%items(k)%text) > 80, &
             "dots from after the text to the stop on their grid")
     end subroutine check_leaders
+
+    subroutine check_diagram()
+        !! A SmartArt drawing of one red ellipse filling it, drawn 100 by 100
+        !! points: red in the middle, nothing in the corners.
+        use office_picture, only: picture_decode
+        use fortimg, only: image_convert
+        type(docx_t) :: d
+        type(image_t) :: img
+        integer :: status, cx, cy
+        character(len=:), allocatable :: xml
+        xml = '<?xml version="1.0"?><dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/' // &
+            '2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:spTree>' // &
+            '<dsp:sp><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm>' // &
+            '<a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></dsp:spPr>' // &
+            '</dsp:sp></dsp:spTree></dsp:drawing>'
+        call picture_decode(d, xml, 100.0, 100.0, img, status)
+        call check(status == 0 .and. img%width > 50, "a SmartArt drawing is drawn")
+        if (status /= 0) return
+        call image_convert(img, 4)
+        cx = img%width / 2
+        cy = img%height / 2
+        call check(iand(int(img%pixels(1, cx, cy)), 255) > 200 .and. iand(int(img%pixels(2, cx, cy)), 255) < 60 &
+            .and. iand(int(img%pixels(4, 2, 2)), 255) == 0, "its ellipse in red, the corners empty")
+    end subroutine check_diagram
 
     subroutine check_chart()
         !! A line chart of one red series rising over two points, drawn 200

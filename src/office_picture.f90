@@ -7,6 +7,7 @@ module office_picture
     use fortooxml, only: docx_t
     use office_metatext, only: metatext_install
     use office_chart, only: is_chart, chart_emf
+    use office_diagram, only: is_diagram, diagram_emf
     implicit none
     private
 
@@ -26,6 +27,9 @@ contains
         if (is_chart(data)) then
             call chart_emf(data, d%theme_colors(5:10), max(w, 10.0), max(h, 10.0), emf)
             ! about 150 dots per inch
+            call metafile_decode(emf, img, status, max_side=max(64, nint(2.1 * max(w, h))))
+        else if (is_diagram(data)) then
+            call diagram_emf(data, d%theme_colors, max(w, 10.0), max(h, 10.0), emf)
             call metafile_decode(emf, img, status, max_side=max(64, nint(2.1 * max(w, h))))
         else
             call image_decode(str_to_bytes(data), img, status, upright=.true.)

@@ -2685,7 +2685,8 @@ contains
                     cf%cell = .true.
                     first(c) = L%n_items + 1
                     lines0(c) = L%n_lines + 1
-                    if (cell%vmerge /= VMERGE_CONTINUE) call layout_blocks(d, m, L, cf, cell%blocks)
+                    if (cell%vmerge /= VMERGE_CONTINUE) call layout_blocks(d, m, L, cf, &
+                        cell%blocks(1:cell_blocks_shown(d, cell%blocks)))
                     last(c) = L%n_items
                     lines1(c) = L%n_lines
                     content(c) = cf%y
@@ -2971,6 +2972,19 @@ contains
         w = b%size / 8.0
         if (b%style == BORDER_DOUBLE) w = 3.0 * w
     end function border_width
+
+    integer function cell_blocks_shown(d, blocks) result(n)
+        !! The blocks of a cell that take room: an empty paragraph after a
+        !! table at the cell's end, which Word requires there, takes none.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: blocks(:)
+        integer :: p
+        n = size(blocks)
+        if (n < 2) return
+        if (d%blocks(blocks(n))%kind /= BLOCK_PARA .or. d%blocks(blocks(n - 1))%kind /= BLOCK_TABLE) return
+        p = d%blocks(blocks(n))%index
+        if (d%paras(p)%n_runs == 0 .and. len(d%paras(p)%label) == 0) n = n - 1
+    end function cell_blocks_shown
 
     logical function spans_down(tb, r, col)
         !! The cell of row r at grid column col goes on in the row below.

@@ -1,0 +1,35 @@
+module office_picture
+    !! The pixels of a document's picture part: images and metafiles through
+    !! fortimg, charts drawn from their chart part at the size they stand in.
+    use iso_fortran_env, only: int8
+    use fortstd, only: str_to_bytes
+    use fortimg, only: image_t, image_decode, metafile_decode
+    use fortooxml, only: docx_t
+    use office_metatext, only: metatext_install
+    use office_chart, only: is_chart, chart_emf
+    implicit none
+    private
+
+    public :: picture_decode
+
+contains
+
+    subroutine picture_decode(d, data, w, h, img, status)
+        !! Part `data` of document d shown w by h points.
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: data
+        real, intent(in) :: w, h
+        type(image_t), intent(out) :: img
+        integer, intent(out) :: status
+        integer(int8), allocatable :: emf(:)
+        call metatext_install()
+        if (is_chart(data)) then
+            call chart_emf(data, d%theme_colors(5:10), max(w, 10.0), max(h, 10.0), emf)
+            ! about 150 dots per inch
+            call metafile_decode(emf, img, status, max_side=max(64, nint(2.1 * max(w, h))))
+        else
+            call image_decode(str_to_bytes(data), img, status, upright=.true.)
+        end if
+    end subroutine picture_decode
+
+end module office_picture

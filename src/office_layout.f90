@@ -148,7 +148,7 @@ module office_layout
     ! markup view: deletions shown struck, insertions underlined, comments marked
     logical, save :: markup = .false.     ! the footnote separator's paragraph
 
-    public :: layout_document, text_family
+    public :: layout_document, text_family, picture_size
 
 contains
 
@@ -3126,6 +3126,23 @@ contains
             if (behind) call to_front_of_page(L, i)
         end if
     end subroutine add_rect
+
+    subroutine picture_size(L, image, w, h)
+        !! The size in points at which image `image` first stands.
+        type(layout_t), intent(in) :: L
+        integer, intent(in) :: image
+        real, intent(out) :: w, h
+        integer :: i
+        w = 0.0
+        h = 0.0
+        do i = 1, L%n_items
+            if (L%items(i)%kind == ITEM_IMAGE .and. L%items(i)%image == image) then
+                w = L%items(i)%w
+                h = L%items(i)%h
+                return
+            end if
+        end do
+    end subroutine picture_size
 
     subroutine to_front_of_page(L, i)
         !! Item i goes behind the other items of its page once the layout is

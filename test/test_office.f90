@@ -80,6 +80,7 @@ program test_office
     call check_east_asian()
     call check_grid_and_layers()
     call check_right_to_left()
+    call check_chart()
     call check_selection()
     call check_editing()
     call check_table_editing()
@@ -1099,6 +1100,41 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_chart()
+        !! A line chart of one red series rising over two points, drawn 200
+        !! by 100 points: red pixels low on the left and high on the right,
+        !! none in the corners.
+        use office_picture, only: picture_decode
+        use fortimg, only: image_convert
+        type(docx_t) :: d
+        type(image_t) :: img
+        integer :: status, lo_left, hi_right, i, j
+        character(len=:), allocatable :: xml
+        xml = '<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/' // &
+            '2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>' // &
+            '<c:autoTitleDeleted val="1"/><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:spPr><a:ln>' // &
+            '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr><c:cat><c:strRef>' // &
+            '<c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>a</c:v></c:pt><c:pt idx="1"><c:v>b</c:v>' // &
+            '</c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="2"/>' // &
+            '<c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>9</c:v></c:pt></c:numCache></c:numRef>' // &
+            '</c:val></c:ser></c:lineChart><c:catAx/><c:valAx/></c:plotArea></c:chart></c:chartSpace>'
+        call picture_decode(d, xml, 200.0, 100.0, img, status)
+        call check(status == 0 .and. img%width > 100, "a chart is drawn")
+        if (status /= 0) return
+        call image_convert(img, 4)
+        lo_left = 0
+        hi_right = 0
+        do j = 1, img%height
+            do i = 1, img%width
+                if (iand(int(img%pixels(1, i, j)), 255) < 200 .or. iand(int(img%pixels(2, i, j)), 255) > 80 .or. &
+                    iand(int(img%pixels(4, i, j)), 255) < 200) cycle
+                if (i < img%width / 2 .and. j > img%height / 2) lo_left = lo_left + 1
+                if (i > img%width / 2 .and. j < img%height / 2) hi_right = hi_right + 1
+            end do
+        end do
+        call check(lo_left > 10 .and. hi_right > 10, "the series rises from left to right in its colour")
+    end subroutine check_chart
 
     function u8(c) result(t)
         !! Code point c (U+0080 to U+FFFF) in UTF-8.

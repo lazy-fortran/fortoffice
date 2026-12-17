@@ -1292,7 +1292,7 @@ contains
                 trim(f%last_style) == trim(pp%style)) then
                 f%y = f%y - f%last_after
                 before = 0.0
-            else
+            else if (d%para_space_max) then
                 before = max(0.0, before - f%last_after)
             end if
         end associate

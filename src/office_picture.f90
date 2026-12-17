@@ -4,7 +4,7 @@ module office_picture
     use iso_fortran_env, only: int8
     use fortstd, only: str_to_bytes
     use fortimg, only: image_t, image_decode, metafile_decode
-    use fortooxml, only: docx_t
+    use fortooxml, only: document_t
     use office_metatext, only: metatext_install
     use office_chart, only: is_chart, chart_emf
     use office_diagram, only: is_diagram, diagram_emf
@@ -17,7 +17,7 @@ contains
 
     subroutine picture_decode(d, data, w, h, img, status)
         !! Part `data` of document d shown w by h points.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         character(*), intent(in) :: data
         real, intent(in) :: w, h
         type(image_t), intent(out) :: img

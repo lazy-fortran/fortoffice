@@ -20,6 +20,7 @@ The same views serve as document kinds in
 
 ```sh
 fortoffice report.docx                        # the document in a window
+fortoffice report.odt                         # OpenDocument texts too (shown, printed, not yet edited)
 fortoffice docx read report.docx [--json]     # body paragraphs, as helpy prints them
 fortoffice docx outline|info report.docx [--json]
 fortoffice docx find report.docx "coil" [--json]

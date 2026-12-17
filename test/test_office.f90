@@ -1210,6 +1210,32 @@ contains
         end do
         call check(abs(xt - (50.4 + 2.25)) < 1.0e-3, "text at its cell's left")
         call check(abs(xn + wn - (50.4 + 96.0 - 2.25)) < 1.0e-3, "a number ends at its cell's right")
+        ! two sheets with a header of page fields; a cell of two paragraphs
+        d%sheets = [d%sheets(1), d%sheets(1)]
+        d%sheets(1)%header = "&CPage &P of &N &&"
+        d%sheets(2)%header = "&CPage &P of &N &&"
+        d%sheets(2)%cells(1)%text = "a" // achar(10) // "b"
+        call layout_sheets(d, m, lay)
+        call check(size(lay%pages) == 2, "two sheets on two pages")
+        xt = -1.0
+        xn = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT) cycle
+            if (lay%items(i)%text == "Page 2 of 2 &" .and. lay%items(i)%page == 2) xt = lay%items(i)%y
+            if (lay%items(i)%text == "b" .and. lay%items(i)%page == 2) xn = lay%items(i)%y
+            if (lay%items(i)%text == "a" .and. lay%items(i)%page == 2) wn = lay%items(i)%y
+        end do
+        call check(xt > d%sheets(1)%margins(5) .and. xt < d%sheets(1)%margins(3), "the header's fields at its margin")
+        call check(xn > wn, "a cell's paragraphs on lines of their own")
+        ! a workbook without cells: one page with its header
+        d%sheets(1)%n_cells = 0
+        d%sheets(2)%n_cells = 0
+        call layout_sheets(d, m, lay)
+        xt = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "Page 1 of 1 &") xt = 1.0
+        end do
+        call check(size(lay%pages) == 1 .and. xt > 0, "an empty workbook prints one page with its header")
     end subroutine check_sheets
 
     subroutine check_math_spacing()

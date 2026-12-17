@@ -962,6 +962,11 @@ contains
                     pieces(n)%ascent = pieces(n)%img_h
                     pieces(n)%height = pieces(n)%img_h + (h - asc)
                     pieces(n)%size = size
+                    if (r%rp%position /= UNSET .and. r%rp%position /= 0) then
+                        ! the picture's bottom lies that far off the baseline
+                        pieces(n)%ascent = pieces(n)%img_h + r%rp%position / 2.0
+                        pieces(n)%height = pieces(n)%ascent + max(h - asc, -r%rp%position / 2.0)
+                    end if
                 case default
                     call grow(pieces, n)
                     n = n + 1
@@ -1077,7 +1082,23 @@ contains
             p%size = 0.65 * size
             p%shift = 0.14 * size
         end if
+        call raise(p, rp)
     end subroutine set_size
+
+    subroutine raise(p, rp)
+        !! w:position moves the piece up (down when negative). Word keeps the
+        !! line's height for lowered text.
+        type(piece_t), intent(inout) :: p
+        type(rprops_t), intent(in) :: rp
+        real :: up
+        if (rp%position == UNSET .or. rp%position == 0) return
+        up = rp%position / 2.0
+        p%shift = p%shift - up
+        if (up > 0.0) then
+            p%ascent = p%ascent + up
+            p%height = p%height + up
+        end if
+    end subroutine raise
 
     subroutine grow(pieces, n)
         type(piece_t), allocatable, intent(inout) :: pieces(:)
@@ -2061,12 +2082,12 @@ contains
                     x = x + p%w
                 case (RUN_IMAGE)
                     if (d%runs(p%run)%kind == RUN_BOX) then
-                        call draw_box(d, m, L, f, p%run, x, base - p%img_h)
+                        call draw_box(d, m, L, f, p%run, x, base - p%ascent)
                     else
-                        call add_image(L, f%page, x, base - p%img_h, p%w, p%img_h, &
+                        call add_image(L, f%page, x, base - p%ascent, p%w, p%img_h, &
                             d%runs(p%run)%image, k, p%run)
                         L%items(L%n_items)%crop = real(d%runs(p%run)%crop) / 100000.0
-                        call picture_outline(L, f%page, d%runs(p%run), x, base - p%img_h, p%w, p%img_h)
+                        call picture_outline(L, f%page, d%runs(p%run), x, base - p%ascent, p%w, p%img_h)
                     end if
                     x = x + p%w
                 end select

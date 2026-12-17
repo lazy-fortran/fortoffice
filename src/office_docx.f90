@@ -13,6 +13,7 @@ module office_docx
         docx_insert_table, ALIGN_CENTER, &
         ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortimg, only: image_t, image_decode, image_convert
+    use office_metatext, only: metatext_install
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
         ui_clipboard_text, ui_clipboard_html, ui_time, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
@@ -307,6 +308,7 @@ contains
         self%pictures(k)%tried = .true.
         call package_part(self%doc%pkg, trim(self%lay%images(k)), data, st)
         if (.not. st%ok()) return
+        call metatext_install()
         call image_decode(str_to_bytes(data), img, status, upright=.true.)
         if (status /= 0) return
         call image_convert(img, 4)
@@ -2037,6 +2039,7 @@ contains
         end if
         dot = index(self%picker%path, ".", back=.true.)
         ext = lower(self%picker%path(dot + 1:))
+        call metatext_install()
         call image_decode(bytes, img, status)
         if (status /= 0 .or. img%width <= 0) then
             self%message = "the picture cannot be read"

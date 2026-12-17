@@ -111,8 +111,7 @@ contains
         opt%display_variant = .true.
         opt%delimiter_extent = .true.
         ! matrix rows 1.276 em apart (Word 2024, Cambria Math at 11 pt)
-        opt%row_height = 1.002_dp
-        opt%row_depth = 0.274_dp
+        opt%row_pitch = 1.276_dp
         ! normal text in the document's text font, as Word sets it
         text_fam = "Calibri"
         if (present(text_family)) then

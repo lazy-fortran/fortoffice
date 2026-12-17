@@ -16,12 +16,14 @@ module office_measurer
     end type measurer_t
 
     abstract interface
-        real function advance_i(self, family, bold, italic, size, text)
+        real function advance_i(self, family, bold, italic, size, text, kern)
+            !! The width of `text`, with `kern` the font's pair kerning.
             import :: measurer_t
             class(measurer_t), intent(inout) :: self
             character(*), intent(in) :: family, text
             logical, intent(in) :: bold, italic
             real, intent(in) :: size
+            logical, intent(in), optional :: kern
         end function advance_i
         subroutine metrics_i(self, family, bold, italic, size, ascent, descent, height)
             import :: measurer_t

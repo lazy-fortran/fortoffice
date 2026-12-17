@@ -191,7 +191,7 @@ contains
                     case (ITEM_TEXT)
                         call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, &
                             rgba=colour(it%color), bold=it%bold, italic=it%italic, &
-                            underline=it%underline, strike=it%strike, &
+                            underline=it%underline, strike=it%strike, kern=it%kern, &
                             anchor=int(it%para, int64) * 1048576_int64 + it%run)
                     case (ITEM_RECT)
                         call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color))
@@ -1348,7 +1348,7 @@ contains
         associate (it => self%lay%items(at%item))
             if (at%byte > 0) &
                 dx = self%m%advance(trim(it%family), it%bold, it%italic, it%size, &
-                    it%text(1:min(at%byte, len(it%text))))
+                    it%text(1:min(at%byte, len(it%text))), it%kern)
             if (at%item == self%focus%item .and. at%byte == self%focus%byte .and. &
                 self%focus_para == it%para .and. self%focus_para > 0) then
                 base = edit_of_index(self, at)

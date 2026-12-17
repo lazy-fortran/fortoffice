@@ -1463,6 +1463,21 @@ contains
                 labels = labels + 1
         end do
         call check(labels == 1, "a list label left of its cell is not drawn")
+        ! HTML's automatic spacing is not there between items of one list,
+        ! but before the paragraph after it (14 pt)
+        block
+            character(*), parameter :: AUTO = '<w:spacing w:before="100" w:beforeAutospacing="1" ' // &
+                'w:after="100" w:afterAutospacing="1"/>'
+            character(*), parameter :: ITEM = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+            call layout(parts_docx('<w:p><w:pPr>' // ITEM // AUTO // '</w:pPr><w:r><w:t>one</w:t></w:r></w:p>' // &
+                '<w:p><w:pPr>' // ITEM // AUTO // '</w:pPr><w:r><w:t>two</w:t></w:r></w:p>' // &
+                '<w:p><w:pPr>' // AUTO // '</w:pPr><w:r><w:t>after</w:t></w:r></w:p>', &
+                numbering='<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/>' // &
+                '<w:lvlText w:val="o"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId ' // &
+                'w:val="0"/></w:num>'), d, lay)
+            call check(abs(item_y(lay, "after") - item_y(lay, "two") - (item_y(lay, "two") - item_y(lay, "one")) &
+                - 14.0) < 1.0e-3, "no automatic spacing between items of one list")
+        end block
         ! a Symbol bullet makes its line taller by Symbol's ascent above the
         ! text's top (1.1 against 1.2 - 0.2 of 10 pt), unscaled by the spacing
         call layout(parts_docx('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>' // &

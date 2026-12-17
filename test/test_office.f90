@@ -1468,6 +1468,16 @@ contains
             para("end"), "Mono"), d, lay)
         call check(abs(item_y(lay, "b") - item_y(lay, "a")) < 1.0e-3 .and. size(lay%pages) == 1, &
             "a page break in a table cell is ignored")
+        ! a line of only a page break is as high as the paragraph mark, not as
+        ! its run (Word 2024: 9 pt mark, 11 pt run)
+        do k = 1, 2
+            call layout(docx('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:pPr>' // &
+                '<w:rPr><w:sz w:val="18"/></w:rPr></w:pPr>' // trim(merge('<w:r><w:rPr><w:sz w:val="40"/>' // &
+                '</w:rPr><w:br w:type="page"/></w:r>', repeat(' ', 65), k == 1)) // '</w:p></w:tc></w:tr>' // &
+                '</w:tbl>' // para("end"), "Mono"), d, lay)
+            if (k == 1) y1 = item_y(lay, "end")
+        end do
+        call check(abs(item_y(lay, "end") - y1) < 1.0e-3, "a line of a page break as high as its paragraph mark")
         ! spaces after a full line stand past its end and open no line
         call layout(docx('<w:p><w:r><w:t xml:space="preserve">' // repeat("a", 93) // ' </w:t></w:r><w:r>' // &
             '<w:t xml:space="preserve">  </w:t></w:r></w:p>' // para("after"), "Mono"), d, lay)

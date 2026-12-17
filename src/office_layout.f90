@@ -146,6 +146,7 @@ module office_layout
     integer, save :: n_wraps = 0, wrap_page(MAX_WRAPS) = 0
     real, save :: wrap_box(4, MAX_WRAPS) = 0.0
     character(len=16), save :: wrap_side(MAX_WRAPS) = ""
+    logical, save :: wrap_table(MAX_WRAPS) = .false.      ! a floating table's
     ! markup view: deletions shown struck, insertions underlined, comments marked
     logical, save :: markup = .false.     ! the footnote separator's paragraph
 
@@ -1594,6 +1595,7 @@ contains
                         x + w + real(r%dx + r%dist(3)) / 12700.0, y + real(r%dy - r%dist(2)) / 12700.0, &
                         y + h + real(r%dy + r%dist(4)) / 12700.0]
                     wrap_side(n_wraps) = r%wrap_side
+                    wrap_table(n_wraps) = .false.
                     if (trim(r%wrap) == "topAndBottom") wrap_side(n_wraps) = "none"
                 end if
             end associate
@@ -2504,7 +2506,12 @@ contains
             ! a floating table at its own place, out of the flow of text
             floating = tb%floating .and. f%paging
             ! a table in the flow goes below the floating tables and pictures it meets
-            if (.not. floating .and. f%paging) call below_wraps(x, x + colx(ncol + 1))
+            if (.not. floating .and. f%paging) then
+                ! beside a floating table that starts at its left, as Word does even
+                ! where it then reaches past the margin; below other floats
+                call beside_tables(x)
+                call below_wraps(x, x + colx(ncol + 1))
+            end if
             if (floating) then
                 y_flow = f%y
                 page0 = f%page
@@ -2530,6 +2537,7 @@ contains
                     wrap_box(:, n_wraps) = [x - tb%from_text(1) / 20.0, x + colx(ncol + 1) + &
                         tb%from_text(3) / 20.0, y_top - tb%from_text(2) / 20.0, f%y + tb%from_text(4) / 20.0]
                     wrap_side(n_wraps) = "bothSides"
+                    wrap_table(n_wraps) = .true.
                 end if
                 f%y = y_flow
                 f%last_after = after0
@@ -2540,6 +2548,19 @@ contains
         f%last_style = ""
         f%last_contextual = .false.
     contains
+        subroutine beside_tables(x0)
+            real, intent(inout) :: x0
+            integer :: q
+            do q = 1, n_wraps
+                if (wrap_page(q) /= f%page .or. .not. wrap_table(q)) cycle
+                if (wrap_box(3, q) > f%y + 1.0 .or. wrap_box(4, q) <= f%y + 1.0) cycle
+                if (wrap_box(1, q) > f%x0 + 1.0 .or. wrap_box(2, q) <= x0) cycle
+                ! not where too little room is left beside it
+                if (f%x0 + f%width - wrap_box(2, q) < 36.0) cycle
+                x0 = wrap_box(2, q)
+            end do
+        end subroutine beside_tables
+
         subroutine below_wraps(x0, x1)
             real, intent(in) :: x0, x1
             integer :: q, guard

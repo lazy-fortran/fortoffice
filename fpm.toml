@@ -18,13 +18,13 @@ source-form = "free"
 [dependencies]
 fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "77d04bdcdaf864cc1cda6db38113166ab55f15c4" }
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "e1d8effa5f4eb5acdd9d69e78cf1f3a03f392548" }
-fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "51ab5cb8d7b9ec855c0372921e0ff5499f67416f" }
+fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "6245eb6801090194a186f3c27d4b86549401ce12" }
 forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "57f70c24a797a2989fb891d9f47dc8be1ee9aadf" }
-fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "392d8f20240c0681bd3303e8f833912203e71c5e" }
+fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "eee28923c7b61d2ece6109735e0ef990ad0881fa" }
 fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "03494fa9b7eab68fc4136bae0293c5dbeab33960" }
 fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "dc48ce8335e36c62afc0795700e281e7837fdc67" }
 fortfont = { git = "https://github.com/lazy-fortran/fortfont.git", rev = "7f03467462d03c72461cbf803e0783cc4f30e03f" }
-fortpdf = { git = "https://github.com/lazy-fortran/fortpdf.git", rev = "0c3384fdc38771ca7b70ff92c4a4a63ac81095ba" }
+fortpdf = { git = "https://github.com/lazy-fortran/fortpdf.git", rev = "11e8867e787871999ea3979ce687a07cdd07ffc6" }
 
 [features]
 platform.macos.preprocess.cpp.macros = ["__APPLE__"]

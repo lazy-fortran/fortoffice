@@ -31,6 +31,7 @@ module office_layout
         character(len=64) :: family = ""
         logical :: bold = .false., italic = .false., underline = .false., strike = .false.
         logical :: kern = .false.     ! with the font's pair kerning
+        real :: scale = 1.0           ! width of the characters, 1 as designed
         integer :: color = 0          ! 0xRRGGBB
         character(len=:), allocatable :: text
         integer :: para = 0, run = 0, offset = 0, image = 0
@@ -129,6 +130,7 @@ module office_layout
         character(len=64) :: last_style = ""
         real :: last_after = 0.0
         logical :: last_contextual = .false.
+        logical :: cell = .false.          ! a table cell's
     end type flow_t
 
     ! What page fields show while a page's header and footer are laid out.
@@ -1005,6 +1007,9 @@ contains
                             pieces(n)%hang = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
                             pieces(n)%size, s(e - tail + 1:e))
                         if (r%rp%small_caps == 1 .and. r%rp%caps /= 1) call small_caps(pieces, n, m, fam, r%rp)
+                        pieces(n)%w = pieces(n)%w * char_scale(r%rp)
+                        pieces(n)%space = pieces(n)%space * char_scale(r%rp)
+                        pieces(n)%hang = pieces(n)%hang * char_scale(r%rp)
                         if (r%rp%spacing /= UNSET .and. r%rp%spacing /= 0) then
                             pieces(n)%w = pieces(n)%w + tw(r%rp%spacing) * code_points(pieces(n)%text)
                             pieces(n)%space = pieces(n)%space + tw(r%rp%spacing) * pieces(n)%spaces
@@ -1118,7 +1123,7 @@ contains
             pieces(n)%space = 0.0
             pieces(n)%opens = .false.
             pieces(n)%w = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(n)%size, pieces(n)%text, &
-                kerned(rp, pieces(n)%size))
+                kerned(rp, pieces(n)%size)) * char_scale(rp)
         end do
         pieces(n)%spaces = whole%spaces
         pieces(n)%space = whole%space
@@ -1274,6 +1279,8 @@ contains
         end associate
         ! HTML's automatic space before is not there at a page's or cell's top
         if (f%at_top .and. d%paras(k)%pp%auto_before == 1 .and. .not. d%no_html_spacing) before = 0.0
+        ! nor contextual spacing at a cell's top
+        if (f%cell .and. f%at_top .and. d%paras(k)%pp%contextual == 1) before = 0.0
         if (.not. (f%at_top .and. f%soft_top)) f%y = f%y + before
         call border_top(d%paras(k)%pp%border, f, L, box_top, box_page, joined)
         call anchored_pictures(d, m, L, f, k)
@@ -1804,11 +1811,11 @@ contains
                 if (np == 0) return
                 pts(1:np) = pts(1:np) + lead
                 family = text_family(d, m, rp)
-                wh = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, "-")
+                wh = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, "-") * char_scale(rp)
                 do q = np, 1, -1
                     b = pts(q)
                     wp = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, word(1:b), &
-                        kerned(rp, pieces(ip)%size))
+                        kerned(rp, pieces(ip)%size)) * char_scale(rp)
                     if (wp + wh > room + 0.01) cycle
                     if (n == size(pieces)) then
                         allocate (grown(2 * size(pieces)))
@@ -2117,7 +2124,7 @@ contains
                 if (iand(iachar(p%text(next:next)), 192) /= 128) exit
                 next = next + 1
             end do
-            w = m%advance(family, rp%bold == 1, rp%italic == 1, p%size, p%text(i:next - 1))
+            w = m%advance(family, rp%bold == 1, rp%italic == 1, p%size, p%text(i:next - 1)) * char_scale(rp)
             call add_text(L, page, cx, y, w, p%size, family, rp, p%text(i:next - 1), k, p%run, &
                 p%offset + i - 1)
             cx = cx + w + tw(rp%spacing)
@@ -2675,6 +2682,7 @@ contains
                     cf%last_after = 0.0
                     cf%last_style = ""
                     cf%last_contextual = .false.
+                    cf%cell = .true.
                     first(c) = L%n_items + 1
                     lines0(c) = L%n_lines + 1
                     if (cell%vmerge /= VMERGE_CONTINUE) call layout_blocks(d, m, L, cf, &
@@ -2682,6 +2690,8 @@ contains
                     last(c) = L%n_items
                     lines1(c) = L%n_lines
                     content(c) = cf%y
+                    ! nor at its bottom
+                    if (cf%last_contextual) content(c) = cf%y - cf%last_after
                     shift(c) = 0.0
                     split(c) = lines1(c) + 1
                 end associate
@@ -3333,6 +3343,13 @@ contains
         L%items(i) = item_t()
     end function new_item
 
+    real function char_scale(rp) result(s)
+        !! Width of a run's characters (w:w), 1 as designed.
+        type(rprops_t), intent(in) :: rp
+        s = 1.0
+        if (rp%scale /= UNSET .and. rp%scale > 0) s = rp%scale / 100.0
+    end function char_scale
+
     logical function kerned(rp, size)
         !! Whether Word kerns the run's characters at `size` points (w:kern,
         !! from a size in half points on).
@@ -3363,6 +3380,7 @@ contains
             it%underline = rp%underline == 1
             it%strike = rp%strike == 1
             it%kern = kerned(rp, size)
+            it%scale = char_scale(rp)
             it%color = 0
             if (rp%color /= UNSET .and. rp%color >= 0) it%color = rp%color
             it%text = text

@@ -74,7 +74,7 @@ contains
             associate (it => L%items(i))
                 if (len(it%text) == 0) return
                 font = font_of(trim(it%family), it%bold, it%italic)
-                call pdf_text(pdf, font, it%size, it%x, it%y, it%text, it%color, width=it%w)
+                call pdf_text(pdf, font, it%size, it%x, it%y, it%text, it%color, width=it%w, scale=it%scale)
                 ! as FortUI draws them on screen
                 thick = max(0.4, it%size / 16.0)
                 if (it%underline) call pdf_rect(pdf, it%x, it%y + 0.12 * it%size, it%w, thick, it%color)

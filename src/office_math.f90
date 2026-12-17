@@ -13,7 +13,7 @@ module office_math
         M_DELIM, M_NARY, M_FUNC, M_ACC, M_BAR, M_GROUP, M_LIMLOW, M_LIMUPP, M_BOX, M_MATRIX, M_EQARR
     use fortmath_list, only: math_arena_t, math_arena_init, new_noad, math_field_t, MATHLIST_NULL, &
         FIELD_CHAR, FIELD_LIST, NOAD_ORD, NOAD_OP, NOAD_FRAC, NOAD_RADICAL, NOAD_ACC, NOAD_OVER, &
-        NOAD_FENCE, NOAD_MATRIX, NOAD_GLUE, MV_ITALIC, MV_UPRIGHT, MV_BOLD, MV_BOLDITALIC
+        NOAD_FENCE, NOAD_MATRIX, NOAD_GLUE, MV_ITALIC, MV_UPRIGHT, MV_BOLD, MV_BOLDITALIC, MV_CAL, MV_FRAK, MV_BB, MV_SANS, MV_MONO
     use fortmath_symbols, only: symbol_class
     use fortmath_layout, only: math_layout, math_box_t, math_options_t, MATH_ITEM_GLYPH
     use office_measurer, only: measurer_t
@@ -167,7 +167,7 @@ contains
                     call node(mt, a, n%kids(j), head, tail)
                 end do
             case (M_TEXT)
-                call text(a, n%text, n%plain, n%bold, head, tail)
+                call text(a, n%text, n%plain, n%bold, n%normal, trim(n%script), head, tail)
             case (M_FRAC)
                 r1 = row(mt, a, n%kids(1))
                 r2 = row(mt, a, n%kids(2))
@@ -412,18 +412,19 @@ contains
         end if
     end function empty
 
-    subroutine text(a, s, plain, bold, head, tail)
-        !! A math run: one noad per character, letters italic unless plain,
-        !! each with the class of its character.
+    subroutine text(a, s, plain, bold, normal, script, head, tail)
+        !! A math run: one noad per character, letters italic unless plain or
+        !! in another alphabet, each with the class of its character; spaces
+        !! count only in normal text.
         type(math_arena_t), intent(inout) :: a
-        character(*), intent(in) :: s
-        logical, intent(in) :: plain, bold
+        character(*), intent(in) :: s, script
+        logical, intent(in) :: plain, bold, normal
         integer, intent(inout) :: head, tail
         integer :: pos, cp, variant, id
         pos = 1
         do while (pos <= len(s))
             call utf8_next(s, pos, cp)
-            if (cp == 32) cycle
+            if (cp == 32 .and. .not. normal) cycle
             if (cp == 38) then
                 ! an alignment mark of an equation array
                 id = new_noad(a)
@@ -440,6 +441,15 @@ contains
                 end if
             else if (bold) then
                 variant = MV_BOLD
+            end if
+            if (letter(cp) .or. (cp >= 48 .and. cp <= 57)) then
+                select case (script)
+                case ("script"); variant = MV_CAL
+                case ("fraktur"); variant = MV_FRAK
+                case ("double-struck"); variant = MV_BB
+                case ("sans-serif"); variant = MV_SANS
+                case ("monospace"); variant = MV_MONO
+                end select
             end if
             id = char_noad(a, cp, variant)
             a%noads(id)%kind = max(0, min(7, symbol_class(cp) - 1))

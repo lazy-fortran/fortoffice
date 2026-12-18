@@ -11,6 +11,7 @@ module office_prefs
     private
 
     public :: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, recovery_ready, prefs_use_dir
+    public :: setting_get, setting_set, log_action, settings_dir
 
     ! a folder for both, instead of the platform's (tests, portable use)
     character(len=:), allocatable, save :: root
@@ -110,6 +111,79 @@ contains
         if (.not. file_make_dirs(config_dir())) return
         call write_file(config_dir() // "/recent", str_to_bytes(text), st)
     end subroutine recent_add
+
+    function setting_get(name, default) result(v)
+        !! A setting kept as a line `name=value` in the settings file, or
+        !! `default`.
+        character(*), intent(in) :: name, default
+        character(len=:), allocatable :: v, text
+        integer :: pos, eol
+        v = default
+        text = settings_text()
+        pos = 1
+        do while (pos <= len(text))
+            eol = index(text(pos:), achar(10))
+            if (eol == 0) eol = len(text) - pos + 2
+            if (eol - 1 > len(name)) then
+                if (text(pos:pos + len(name)) == name // "=") then
+                    v = text(pos + len(name) + 1:pos + eol - 2)
+                    return
+                end if
+            end if
+            pos = pos + eol
+        end do
+    end function setting_get
+
+    subroutine setting_set(name, value)
+        !! Keeps `name=value`, replacing an earlier value.
+        character(*), intent(in) :: name, value
+        character(len=:), allocatable :: text, out
+        integer :: pos, eol
+        type(status_t) :: st
+        text = settings_text()
+        out = name // "=" // value // achar(10)
+        pos = 1
+        do while (pos <= len(text))
+            eol = index(text(pos:), achar(10))
+            if (eol == 0) eol = len(text) - pos + 2
+            if (eol > 1) then
+                if (.not. (eol - 1 > len(name) .and. text(pos:min(len(text), pos + len(name))) == name // "=")) &
+                    out = out // text(pos:pos + eol - 2) // achar(10)
+            end if
+            pos = pos + eol
+        end do
+        if (.not. file_make_dirs(config_dir())) return
+        call write_file(config_dir() // "/settings", str_to_bytes(out), st)
+    end subroutine setting_set
+
+    function settings_dir() result(dir)
+        !! Where the settings, the actions log and the API's address live.
+        character(len=:), allocatable :: dir
+        dir = config_dir()
+    end function settings_dir
+
+    subroutine log_action(who, what, detail)
+        !! A line `who<TAB>what<TAB>detail` added to the actions log, which
+        !! records every command Punchy or an outside agent ran.
+        character(*), intent(in) :: who, what, detail
+        integer :: u, ios
+        if (.not. file_make_dirs(config_dir())) return
+        open (newunit=u, file=config_dir() // "/actions.log", position="append", action="write", iostat=ios)
+        if (ios /= 0) return
+        write (u, '(a)', iostat=ios) who // achar(9) // what // achar(9) // detail(1:min(len(detail), 400))
+        close (u)
+    end subroutine log_action
+
+    function settings_text() result(text)
+        character(len=:), allocatable :: text
+        integer(int8), allocatable :: bytes(:)
+        type(status_t) :: st
+        text = ""
+        call read_file(config_dir() // "/settings", bytes, st)
+        if (.not. st%ok()) return
+        text = repeat(" ", size(bytes))
+        text = transfer(bytes, text)
+    end function settings_text
 
     function recovery_path(path) result(r)
         !! The recovery copy of the document at `path` ("" an untitled one).

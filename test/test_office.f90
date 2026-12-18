@@ -110,6 +110,9 @@ program test_office
     call check_pdf()
     call check_pages_against_libreoffice()
     call check_window()
+    call check_punchy()
+    call check_punchy_model()
+    call check_api()
     call check_c_interface()
     call check_mcp()
     if (failures > 0) then
@@ -2308,8 +2311,238 @@ contains
             "a status bar at the window's bottom")
         call check(count(all(iand(int(px(1:3, 1:w, 1:24)), 255) < 100, dim=1)) > 50, &
             "a menu bar at the window's top")
+        ! Punchy's cream card in the bottom right corner, above the status bar
+        k = 0
+        do y = h - 150, h - 30
+            do x = w - 160, w - 10
+                if (abs(iand(int(px(1, x, y)), 255) - 243) < 6 .and. abs(iand(int(px(2, x, y)), 255) - 231) < 6 &
+                    .and. abs(iand(int(px(3, x, y)), 255) - 192) < 8) k = k + 1
+            end do
+        end do
+        call check(k > 2000, "Punchy stands in the bottom right corner")
         call dump(px, w, h, dir // "/window.ppm")
     end subroutine check_window
+
+    subroutine check_punchy()
+        !! Punchy: the help a text calls for, poses within the stage, reactions
+        !! that move it, and no frames while it stands still.
+        use office_punchy, only: punchy_t, punchy_hint_for, punchy_quads, punchy_react, punchy_next_frame, &
+            punchy_offer, punchy_set_cheek, HINT_NONE, HINT_LETTER, HINT_LIST, HINT_REPEAT, HINT_TABS
+        type(punchy_t) :: p
+        real :: c(2, 4, 80), uv(2, 4, 80), a(80), eye_open, eye_shut
+        integer :: n, m
+        call check(punchy_hint_for([character(40) :: "Dear Anna,", ""], [.false., .false.]) == HINT_LETTER, &
+            "a letter just begun")
+        call check(punchy_hint_for([character(40) :: "1. eggs", "2. milk"], [.false., .false.]) == HINT_LIST, &
+            "a list typed by hand")
+        call check(punchy_hint_for([character(40) :: "1. eggs", "2. milk"], [.true., .true.]) == HINT_NONE, &
+            "not a list that is numbered already")
+        call check(punchy_hint_for([character(40) :: "the cats and the cats with cats"], [.false.]) == HINT_REPEAT, &
+            "one word three times")
+        call check(punchy_hint_for([character(40) :: "a" // achar(9) // "b" // achar(9) // "c", &
+            "d" // achar(9) // "e" // achar(9) // "f"], [.false., .false.]) == HINT_TABS, "a table made of tabs")
+        call check(punchy_hint_for([character(40) :: "Plain text here."], [.false.]) == HINT_NONE, "plain text")
+        call punchy_quads("idle", 0.0, c, uv, a, n)
+        call check(n > 20 .and. all(c(:, :, 1:n) > -5.0) .and. all(c(1, :, 1:n) < 245.0) .and. &
+            all(c(2, :, 1:n) < 195.0), "standing, every part on the stage")
+        call check(all(uv(:, :, 1:n) >= 0.0 .and. uv(:, :, 1:n) <= 1.0), "parts inside the texture")
+        ! the eyes (parts 9 and 10 in drawing order) close in a blink
+        eye_open = c(2, 4, 9) - c(2, 1, 9)
+        call punchy_quads("blink", 0.1, c, uv, a, m)
+        eye_shut = c(2, 4, 9) - c(2, 1, 9)
+        call check(m == n .and. eye_shut < 0.2 * eye_open, "a blink closes the eyes")
+        call punchy_quads("celebrate", 0.5, c, uv, a, m)
+        call check(m > n + 10, "confetti when it celebrates")
+        p%last_input = 0.0d0
+        call punchy_react(p, "save", 1.0d0)
+        call check(p%anim == "save" .and. abs(punchy_next_frame(p, 1.0d0) - 1.0 / 30.0) < 1e-6, &
+            "saving makes it move, thirty frames a second")
+        p%anim = "idle"
+        p%next_blink = 5.0d0
+        p%next_antic = 50.0d0
+        call check(abs(punchy_next_frame(p, 2.0d0) - 3.0) < 1e-4, "standing still: no frame until the next blink")
+        call punchy_set_cheek(p, 0)
+        p%next_blink = 500.0d0
+        call check(punchy_next_frame(p, 2.0d0) > 400.0, "calm: no antics and no sleep wake it")
+        call punchy_offer(p, HINT_LIST, 3.0d0)
+        call check(p%offer_kind == HINT_NONE, "calm: no hints")
+        call punchy_set_cheek(p, 1)
+        call punchy_offer(p, HINT_LIST, 3.0d0)
+        call check(p%offer_kind == HINT_LIST .and. len(p%bubble) > 0 .and. p%offer_cmd == "format.numbering", &
+            "playful: a hint with the command it offers")
+    end subroutine check_punchy
+
+    subroutine check_punchy_model()
+        !! A question to Punchy against a scripted model: its tool call adds a
+        !! paragraph, the answer streams in, one Undo takes the edit back, and
+        !! the model saw the document and the tools.
+        use iso_c_binding, only: c_int, c_char, c_null_char
+        use fortui, only: ui_init, ui_frame_begin, ui_present, ui_shutdown
+        use fortui_gui, only: gui_backend_t
+        use office_app, only: app_setup, app_open, app_frame, app_ask, app_answer, app_text, app_command
+        use office_prefs, only: setting_set
+        interface
+            integer(c_int) function model_server(log, pid) bind(C, name="fortoffice_model_server")
+                import :: c_int, c_char
+                character(kind=c_char), intent(in) :: log(*)
+                integer(c_int), intent(out) :: pid
+            end function model_server
+            subroutine model_server_stop(pid) bind(C, name="fortoffice_model_server_stop")
+                import :: c_int
+                integer(c_int), value :: pid
+            end subroutine model_server_stop
+        end interface
+        type(gui_backend_t) :: b
+        type(status_t) :: st
+        integer(c_int) :: port, pid
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: said, text, asked
+        logical :: busy
+        integer :: stat, k
+        call execute_command_line("rm -f " // dir // "/model.log")
+        port = model_server(dir // "/model.log" // c_null_char, pid)
+        call check(port > 0, "a scripted model listens")
+        if (port <= 0) return
+        call setting_set("punchy.endpoint", "http://127.0.0.1:" // itoa_t(int(port)) // "/v1")
+        call setting_set("punchy.key_file", "")
+        b%offscreen = .true.
+        b%cpu_only = .true.
+        call ui_init(b, 700, 700, "punchy", stat=stat)
+        call check(stat == 0, "offscreen window for Punchy")
+        if (stat /= 0) return
+        call app_setup()
+        call app_open(dir // "/sample.docx")
+        call app_frames(2)
+        call app_ask("Sign the document")
+        do k = 1, 400
+            call app_frames(1)
+            said = app_answer(busy)
+            if (.not. busy) exit
+            call execute_command_line("sleep 0.02")
+        end do
+        text = app_text()
+        call check(.not. busy .and. said == "Done.", "the answer streamed in: [" // said // "]")
+        call check(index(text, achar(10) // "Reviewed by Punchy." // achar(10)) > 0, &
+            "the tool call added a paragraph")
+        call app_command("edit.undo", st)
+        call check(index(app_text(), "Reviewed by Punchy.") == 0 .and. len(app_text()) < len(text), &
+            "one Undo takes Punchy's edit back")
+        call ui_shutdown()
+        call model_server_stop(pid)
+        call read_file(dir // "/model.log", bytes, st)
+        asked = ""
+        if (st%ok()) asked = transfer(bytes, repeat(" ", size(bytes)))
+        call check(index(asked, '"stream":true') > 0 .and. index(asked, 'Coil design review') > 0 .and. &
+            index(asked, '"name":"add_paragraph"') > 0 .and. index(asked, '"role":"tool"') > 0, &
+            "the model got the document, the tools and the tool's result")
+    end subroutine check_punchy_model
+
+    subroutine check_api()
+        !! The window's API for outside agents: a tool call with the token
+        !! edits the document and is logged, one without is refused, saving
+        !! waits for the user's leave, and a C client (through the MCP code)
+        !! reads the edit back while the window goes on drawing.
+        use iso_c_binding, only: c_int, c_char, c_null_char
+        use fortui, only: ui_init, ui_shutdown, net_request_t, net_fetch, NET_DONE
+        use fortui_gui, only: gui_backend_t
+        use office_app, only: app_setup, app_open, app_text
+        use office_prefs, only: setting_set, settings_dir
+        use office_api, only: api_address
+        interface
+            integer(c_int) function test_client(name, arguments, out) bind(C, name="fortoffice_test_client")
+                import :: c_int, c_char
+                character(kind=c_char), intent(in) :: name(*), arguments(*), out(*)
+            end function test_client
+        end interface
+        type(gui_backend_t) :: b
+        type(net_request_t) :: req
+        type(status_t) :: st
+        integer(int8), allocatable :: bytes(:), before(:)
+        character(len=:), allocatable :: url, key, auth, got, log
+        logical :: ok
+        integer :: stat, k
+        integer(c_int) :: pid
+        call setting_set("api", "on")
+        call execute_command_line("cp " // dir // "/sample.docx " // dir // "/api.docx")
+        b%offscreen = .true.
+        b%cpu_only = .true.
+        call ui_init(b, 700, 700, "api", stat=stat)
+        call check(stat == 0, "offscreen window for the API")
+        if (stat /= 0) return
+        call app_setup()
+        call app_open(dir // "/api.docx")
+        call app_frames(2)
+        call api_address(url, key, ok)
+        call check(ok .and. len(key) == 32, "the API's address and token in the settings folder")
+        if (.not. ok) return
+        auth = "Authorization: Bearer " // key // achar(13) // achar(10)
+        call net_fetch(req, url // "/tool?name=add_paragraph", body='{"text":"From outside.","after":-1}', &
+            content_type="application/json", headers=auth)
+        call api_wait(req)
+        call check(req%status == NET_DONE .and. req%code == 200 .and. index(app_text(), "From outside.") > 0, &
+            "a tool call with the token edits the document: " // itoa_t(req%status) // " " // itoa_t(req%code) // &
+            " " // req%body(1:min(80, len(req%body))) // req%message)
+        call net_fetch(req, url // "/text", headers="")
+        call api_wait(req)
+        call check(req%code == 401, "without the token: refused")
+        call read_file(dir // "/api.docx", before, st)
+        call net_fetch(req, url // "/tool?name=run_command", body='{"id":"file.save"}', &
+            content_type="application/json", headers=auth)
+        call api_wait(req)
+        call read_file(dir // "/api.docx", bytes, st)
+        call check(index(req%body, "Not done") > 0 .and. size(bytes) == size(before), &
+            "saving waits for the user's leave")
+        call execute_command_line("rm -f " // dir // "/client.out")
+        pid = test_client("add_paragraph" // c_null_char, '{"text":"Via C.","after":-1}' // c_null_char, &
+            dir // "/client.out" // c_null_char)
+        got = ""
+        do k = 1, 300
+            call app_frames(1)
+            call read_file(dir // "/client.out", bytes, st)
+            if (st%ok()) then
+                if (size(bytes) > 0) then
+                    got = transfer(bytes, repeat(" ", size(bytes)))
+                    exit
+                end if
+            end if
+            call execute_command_line("sleep 0.02")
+        end do
+        call check(index(got, "0 ") == 1 .and. index(got, "tracked change") > 0 .and. &
+            index(app_text(), achar(10) // "Via C." // achar(10)) > 0, &
+            "a C client adds a paragraph through the window: " // got(1:min(len(got), 80)))
+        call ui_shutdown()
+        call setting_set("api", "off")
+        call read_file(settings_dir() // "/actions.log", bytes, st)
+        log = ""
+        if (st%ok()) log = transfer(bytes, repeat(" ", size(bytes)))
+        call check(index(log, "api" // achar(9) // "add_paragraph" // achar(9) // '{"text":"Via C."') > 0, &
+            "every call is logged with its arguments")
+    end subroutine check_api
+
+    subroutine api_wait(r)
+        !! Frames of the window until request r is answered.
+        use fortui, only: net_request_t, net_poll
+        type(net_request_t), intent(inout) :: r
+        integer :: j
+        do j = 1, 300
+            call app_frames(1)
+            if (net_poll(r)) return
+            call execute_command_line("sleep 0.01")
+        end do
+    end subroutine api_wait
+
+    subroutine app_frames(n)
+        !! n frames of the app's window.
+        use fortui, only: ui_frame_begin, ui_present
+        use office_app, only: app_frame
+        integer, intent(in) :: n
+        integer :: j
+        do j = 1, n
+            call ui_frame_begin()
+            call app_frame()
+            call ui_present()
+        end do
+    end subroutine app_frames
 
     subroutine check_c_interface()
         use iso_c_binding, only: c_int, c_char, c_size_t, c_null_char

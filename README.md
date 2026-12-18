@@ -14,7 +14,7 @@ available without a window:
 | Fortran | The reader packages [fortooxml](https://github.com/lazy-fortran/fortooxml) and [fortodf](https://github.com/lazy-fortran/fortodf), the model in [fortdoc](https://github.com/lazy-fortran/fortdoc), and fortoffice's layout and views |
 | C | `libfortoffice` with a header and pkg-config file, for C, C++, Python, Go, Julia and Rust |
 | Command line | `fortoffice docx read report.docx --json`, and the same verbs as [helpy](https://github.com/sloppy-org/helpy) |
-| AI agents | `fortoffice mcp`, MCP over stdio, with helpy's tool names |
+| AI agents | `fortoffice mcp`, MCP over stdio, with helpy's tool names; the `app_*` actions work in the open window |
 | Desktop | `fortoffice report.docx` opens a window |
 
 The same views serve as document kinds in
@@ -33,6 +33,23 @@ fortoffice mcp                                # one MCP tool, actions docx_read,
 
 C programs include [include/fortoffice.h](include/fortoffice.h): documents
 behind integer handles, paragraph texts and the command outputs as UTF-8.
+
+Punchy, a punch card in the window's corner, reacts to what you do, offers
+help and answers questions through a local model with the document's commands
+as tools. Its edits are tracked changes by Punchy, undone at once; saving and
+exporting need your leave per document. With the setting `api=on` the window
+also serves outside agents (`fortoffice mcp`, `fortoffice_app_tool` in C,
+HTTP on 127.0.0.1 with the token from the `api` file) with the same tools and
+rules. Every call is logged in `actions.log`. The settings live in
+`~/.config/fortoffice/settings` (macOS: `~/Library/Application
+Support/fortoffice/settings`), one `name=value` a line:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `punchy.endpoint` | an OpenAI-compatible endpoint (llama.cpp, vLLM, Ollama, a gateway) | `http://127.0.0.1:8080/v1` |
+| `punchy.model` | the model name it takes | `qwen` |
+| `punchy.key_file` | a file holding its API key | none |
+| `api` | `on` serves outside agents | `off` |
 
 [DESIGN.md](DESIGN.md) describes the kinds and the layout, and
 [PLAN.md](PLAN.md) the milestones, which file types each one covers and what

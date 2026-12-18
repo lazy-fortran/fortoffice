@@ -11,13 +11,22 @@ module office_app
     use fortui_files, only: file_name, file_parent
     use fortui_layout, only: layout_available
     use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions, &
-        docx_kind_headings, docx_kind_go_para
+        docx_kind_headings, docx_kind_go_para, docx_kind_edit, docx_kind_selection, docx_kind_undo_group, &
+        docx_kind_caret
     use fortooxml, only: rprops_t, docx_font, docx_t
     use office_blank, only: blank_docx
     use fortui_print, only: print_document, print_result_t, PRINT_OK
     use office_pdf, only: export_pdf
     use iso_fortran_env, only: int8
-    use office_prefs, only: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, recovery_ready
+    use office_prefs, only: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, recovery_ready, &
+        setting_get, setting_set, log_action
+    use office_api, only: api_request_t, api_open, api_take, api_answer
+    use fortstd_json_build, only: json_escape_string
+    use office_punchy_brain, only: brain_t, brain_ask, brain_poll, brain_results, brain_cancel, brain_tools, &
+        json_value, BRAIN_BUSY, BRAIN_DONE, BRAIN_FAILED, BRAIN_CALLS, BRAIN_IDLE
+    use office_punchy, only: punchy_t, punchy_react, punchy_frame, punchy_offer, punchy_hint_for, &
+        punchy_set_cheek, punchy_say, punchy_busy, punchy_question, HINT_NONE
+    use fortdoc, only: doc_body_paras, doc_para_text
     implicit none
     private
 
@@ -44,6 +53,21 @@ module office_app
         logical :: outline = .false.
         logical, allocatable :: outline_open(:)
         integer :: outline_sel = 0
+        ! Punchy in the corner; what it last saw of the document (words, the
+        ! word at the caret misspelled) and when it last looked for hints
+        type(punchy_t) :: punchy
+        logical :: punchy_ready = .false.
+        integer :: punchy_words = -1
+        logical :: punchy_typo = .false.
+        double precision :: punchy_looked = -1.0d0
+        ! the model at work on a question; the undo stack when it began; may
+        ! it save and export this document (0 not asked, 1 yes), and did it
+        ! want to
+        type(brain_t) :: brain
+        integer :: punchy_mark = 0, may_save = 0
+        logical :: wants_save = .false.
+        ! the local API for outside agents is on (setting `api`)
+        logical :: api = .false.
     end type office_window_t
 
     type(office_window_t), save :: default_win
@@ -61,7 +85,7 @@ module office_app
         "format.justify", "format.bullets", "format.numbering", "format.outdent", "format.indent", "|", &
         "insert.picture", "insert.table", "view.zoom_out", "view.zoom_in"]
 
-    public :: app_setup, app_open, app_frame, office_run
+    public :: app_setup, app_open, app_frame, office_run, app_ask, app_answer, app_text, app_command
 
 contains
 
@@ -71,6 +95,8 @@ contains
             kinds_ready = .true.
         end if
         if (allocated(default_win%doc)) deallocate (default_win%doc)
+        ! a window as new, Punchy and the settings read afresh
+        default_win = office_window_t()
         default_win%message = ""
         default_win%title = "fortoffice"
     end subroutine app_setup
@@ -83,6 +109,38 @@ contains
     subroutine app_frame()
         call window_frame(default_win)
     end subroutine app_frame
+
+    subroutine app_ask(question)
+        !! A question to Punchy, as typed into its bubble (tests, scripts).
+        character(*), intent(in) :: question
+        call start_question(default_win, question)
+    end subroutine app_ask
+
+    subroutine app_command(id, st)
+        !! A command of the open document, as its menu runs it.
+        character(*), intent(in) :: id
+        type(status_t), intent(out) :: st
+        call run_command(default_win, id, st)
+    end subroutine app_command
+
+    function app_text() result(text)
+        !! The open document's text, paragraphs on lines (tests, scripts).
+        character(len=:), allocatable :: text
+        text = ""
+        select type (d => default_win%doc)
+        type is (docx_kind_t)
+            text = read_part(d, "text")
+        end select
+    end function app_text
+
+    function app_answer(busy) result(text)
+        !! What Punchy says now, and whether its model is still at work.
+        logical, intent(out) :: busy
+        character(len=:), allocatable :: text
+        busy = default_win%brain%state == BRAIN_BUSY .or. default_win%brain%state == BRAIN_CALLS
+        text = ""
+        if (allocated(default_win%punchy%bubble)) text = default_win%punchy%bubble
+    end function app_answer
 
     subroutine window_open_doc(w, path)
         type(office_window_t), intent(inout) :: w
@@ -103,7 +161,442 @@ contains
         call ui_set_title(w%title)
         call recent_add(path)
         w%recover_offer = recovery_exists(path)
+        call punchy_init(w)
+        call punchy_react(w%punchy, "open", ui_time())
     end subroutine window_open_doc
+
+    subroutine punchy_init(w)
+        !! Punchy as the user left it: shown or filed away, how cheeky.
+        type(office_window_t), intent(inout) :: w
+        if (w%punchy_ready) return
+        w%punchy_ready = .true.
+        w%punchy%shown = setting_get("punchy.shown", "yes") /= "no"
+        w%api = setting_get("api", "off") == "on"
+        select case (setting_get("punchy.cheek", "playful"))
+        case ("calm"); call punchy_set_cheek(w%punchy, 0)
+        case ("full"); call punchy_set_cheek(w%punchy, 2)
+        case default; call punchy_set_cheek(w%punchy, 1)
+        end select
+        w%punchy%last_input = ui_time()
+    end subroutine punchy_init
+
+    subroutine punchy_corner(w)
+        !! Punchy above the bottom right of the pages: it learns what changed
+        !! (much text gone, a typo at the caret, typing), looks for help the
+        !! text calls for every few seconds, and does what the user chose.
+        type(office_window_t), intent(inout) :: w
+        real, parameter :: ZOOM = 0.6
+        character(len=:), allocatable :: action
+        character(len=64) :: words(5)
+        double precision :: now
+        real :: ww, wh
+        integer :: n
+        type(status_t) :: st
+        call punchy_init(w)
+        if (.not. w%punchy%shown) return
+        now = ui_time()
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            if (w%punchy_words >= 0) then
+                if (w%punchy_words - d%words >= 30) then
+                    call punchy_react(w%punchy, "delete", now)
+                else if (d%words /= w%punchy_words) then
+                    call punchy_react(w%punchy, "type", now)
+                end if
+            end if
+            w%punchy_words = d%words
+            if (w%brain%state == BRAIN_BUSY .or. w%brain%state == BRAIN_CALLS) call think(w, d, now)
+            call docx_kind_suggestions(d, words, n)
+            if (n > 0 .and. .not. w%punchy_typo) call punchy_react(w%punchy, "spelling", now)
+            w%punchy_typo = n > 0
+            if (now - w%punchy_looked > 4.0d0) then
+                w%punchy_looked = now
+                call punchy_offer(w%punchy, hint_in(d), now)
+            end if
+        end select
+        call ui_window_size(ww, wh)
+        action = punchy_frame(w%punchy, now, ww - 240.0 * ZOOM - 12.0, wh - STATUS_H - 190.0 * ZOOM - 4.0, ZOOM)
+        select case (action)
+        case ("")
+            continue
+        case ("hide")
+            call setting_set("punchy.shown", "no")
+        case ("cheek:0")
+            call setting_set("punchy.cheek", "calm")
+        case ("cheek:1")
+            call setting_set("punchy.cheek", "playful")
+        case ("cheek:2")
+            call setting_set("punchy.cheek", "full")
+        case ("app:replace")
+            w%replacing = .true.
+        case ("allow:save")
+            w%may_save = 1
+            call punchy_say(w%punchy, "Thanks! Ask me again and I'll save it.", now, 4.0)
+        case default
+            if (len(action) > 4) then
+                if (action(1:4) == "ask:") then
+                    call start_question(w, action(5:))
+                    return
+                end if
+            end if
+            call run_command(w, action, st)
+        end select
+    end subroutine punchy_corner
+
+    subroutine api_serve(w)
+        !! A request of an outside agent, if one waits: the document's
+        !! commands (GET /commands), its text (GET /text), or a tool as Punchy
+        !! has them (POST /tool?name=..., its arguments as the JSON body),
+        !! under the same rules and logged. `path=` in the query must name this
+        !! window's document. The window looks four times a second, and
+        !! reads a request on over frames without waiting for it.
+        type(office_window_t), intent(inout) :: w
+        type(api_request_t) :: req
+        type(command_t), allocatable :: cmds(:)
+        character(len=:), allocatable :: out, want
+        integer :: k
+        call ui_wake_after(0.25)
+        if (.not. api_open()) return
+        if (.not. api_take(req, ui_time())) return
+        if (.not. req%authorised) then
+            call api_answer(req, 401, '{"error":"the token from the api file is missing"}')
+            return
+        end if
+        want = query_value(req%query, "path")
+        if (len(want) > 0 .and. want /= doc_path(w)) then
+            call api_answer(req, 409, '{"error":"that document is not in this window"}')
+            return
+        end if
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            if (req%method == "GET" .and. req%path == "/commands") then
+                cmds = w%doc%commands()
+                out = '{"path":' // json_text(doc_path(w)) // ',"commands":['
+                do k = 1, size(cmds)
+                    if (k > 1) out = out // ","
+                    out = out // json_text(trim(cmds(k)%id))
+                end do
+                call api_answer(req, 200, out // ']}')
+            else if (req%method == "GET" .and. req%path == "/text") then
+                call api_answer(req, 200, '{"text":' // json_text(read_part(d, "text")) // '}')
+            else if (req%method == "POST" .and. req%path == "/tool") then
+                out = run_tool(w, d, query_value(req%query, "name"), req%body, "api")
+                call api_answer(req, 200, '{"result":' // json_text(out) // '}')
+                call ui_request_frame()
+            else
+                call api_answer(req, 404, '{"error":"GET /commands, GET /text or POST /tool?name=..."}')
+            end if
+        class default
+            call api_answer(req, 409, '{"error":"no document"}')
+        end select
+    end subroutine api_serve
+
+    function query_value(query, name) result(v)
+        !! The decoded value of `name` in a query string ("" without it).
+        character(*), intent(in) :: query, name
+        character(len=:), allocatable :: v, raw
+        integer :: a, e, k, code, ios
+        v = ""
+        a = 1
+        do while (a <= len(query))
+            e = index(query(a:), "&")
+            if (e == 0) then
+                e = len(query) + 1
+            else
+                e = a + e - 1
+            end if
+            if (e - a > len(name)) then
+                if (query(a:a + len(name)) == name // "=") then
+                    raw = query(a + len(name) + 1:e - 1)
+                    k = 1
+                    do while (k <= len(raw))
+                        if (raw(k:k) == "%" .and. k + 2 <= len(raw)) then
+                            read (raw(k + 1:k + 2), '(z2)', iostat=ios) code
+                            if (ios == 0) then
+                                v = v // achar(code)
+                                k = k + 3
+                                cycle
+                            end if
+                        end if
+                        if (raw(k:k) == "+") then
+                            v = v // " "
+                        else
+                            v = v // raw(k:k)
+                        end if
+                        k = k + 1
+                    end do
+                    return
+                end if
+            end if
+            a = e + 1
+        end do
+    end function query_value
+
+    function json_text(t) result(s)
+        character(*), intent(in) :: t
+        character(len=:), allocatable :: s
+        s = '"' // json_escape_string(t) // '"'
+    end function json_text
+
+    subroutine start_question(w, question)
+        !! The question to the model set in the settings (by default the
+        !! llama.cpp server on this machine), with the document as context.
+        type(office_window_t), intent(inout) :: w
+        character(*), intent(in) :: question
+        type(command_t), allocatable :: cmds(:)
+        character(len=64), allocatable :: ids(:)
+        character(len=:), allocatable :: key_file, ctx
+        integer(int8), allocatable :: bytes(:)
+        type(status_t) :: st
+        integer :: k
+        w%brain%endpoint = setting_get("punchy.endpoint", "http://127.0.0.1:8080/v1")
+        w%brain%model = setting_get("punchy.model", "qwen")
+        w%brain%key = ""
+        key_file = setting_get("punchy.key_file", "")
+        if (len(key_file) > 0) then
+            call read_file(key_file, bytes, st)
+            if (st%ok()) w%brain%key = trim(adjustl(strip(transfer(bytes, repeat(" ", size(bytes))))))
+        end if
+        cmds = w%doc%commands()
+        allocate (ids(size(cmds)))
+        do k = 1, size(cmds)
+            ids(k) = cmds(k)%id
+        end do
+        w%brain%tools = brain_tools(ids)
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            w%punchy_mark = d%n_undo
+            ctx = read_part(d, "outline") // achar(10) // "Text:" // achar(10) // read_part(d, "text")
+            if (len(docx_kind_selection(d)) > 0) ctx = ctx // achar(10) // "Selected: " // docx_kind_selection(d)
+        class default
+            ctx = ""
+        end select
+        w%wants_save = .false.
+        call log_action("punchy", "ask", question)
+        call brain_ask(w%brain, question, ctx)
+        call punchy_busy(w%punchy, .true., "", ui_time())
+    contains
+        pure function strip(t) result(r)
+            character(*), intent(in) :: t
+            character(len=len(t)) :: r
+            integer :: j
+            r = t
+            do j = 1, len(r)
+                if (iachar(r(j:j)) < 32) r(j:j) = " "
+            end do
+        end function strip
+    end subroutine start_question
+
+    subroutine think(w, d, now)
+        !! The model's progress: its words into the bubble, the tools it
+        !! called run here, and once it is done its edits undone as one step.
+        type(office_window_t), intent(inout) :: w
+        type(docx_kind_t), intent(inout) :: d
+        double precision, intent(in) :: now
+        character(len=8000), allocatable :: outs(:)
+        integer :: k
+        select case (brain_poll(w%brain))
+        case (BRAIN_BUSY)
+            call punchy_busy(w%punchy, .true., w%brain%answer, now)
+        case (BRAIN_CALLS)
+            allocate (outs(w%brain%n_calls))
+            do k = 1, w%brain%n_calls
+                outs(k) = run_tool(w, d, w%brain%calls(k)%name, w%brain%calls(k)%args)
+            end do
+            call brain_results(w%brain, outs)
+        case (BRAIN_DONE)
+            call docx_kind_undo_group(d, w%punchy_mark)
+            w%brain%state = BRAIN_IDLE
+            if (w%wants_save .and. w%may_save == 0) then
+                call punchy_busy(w%punchy, .false., "", now)
+                call punchy_question(w%punchy, trim(w%brain%answer) // " May I save and export this " // &
+                    "document when you ask me to?", "allow:save", now)
+            else if (len_trim(w%brain%answer) > 0) then
+                call punchy_busy(w%punchy, .false., trim(w%brain%answer), now)
+            else
+                call punchy_busy(w%punchy, .false., "Done!", now)
+            end if
+        case (BRAIN_FAILED)
+            call docx_kind_undo_group(d, w%punchy_mark)
+            w%brain%state = BRAIN_IDLE
+            call punchy_busy(w%punchy, .false., "I can't reach my brain at " // w%brain%endpoint // ": " // &
+                w%brain%error, now)
+        end select
+    end subroutine think
+
+    function run_tool(w, d, name, args, who) result(out)
+        !! A tool the model called. Its typing is a tracked change by Punchy;
+        !! saving and exporting need the user's leave for this document; it
+        !! has no tools beyond the document. Every call is logged.
+        type(office_window_t), intent(inout) :: w
+        type(docx_kind_t), intent(inout) :: d
+        character(*), intent(in) :: name, args
+        character(*), intent(in), optional :: who
+        character(len=:), allocatable :: out, id, t, author
+        type(status_t) :: st
+        logical :: tracking
+        integer :: a, b, st_io
+        integer, allocatable :: body(:)
+        if (present(who)) then
+            call log_action(who, name, args)
+        else
+            call log_action("punchy", name, args)
+        end if
+        select case (name)
+        case ("run_command")
+            id = json_value(args, "id")
+            if (id == "file.save" .or. id == "file.export_pdf") then
+                if (w%may_save /= 1) then
+                    w%wants_save = .true.
+                    out = "Not done: the user has not allowed saving or exporting yet; they are asked now."
+                    return
+                end if
+            end if
+            call run_command(w, id, st)
+            out = "done"
+            if (.not. st%ok()) out = "failed: " // st%message
+        case ("read_document")
+            out = read_part(d, json_value(args, "part"))
+        case ("insert_text")
+            t = json_value(args, "text")
+            tracking = d%tracking
+            author = "Author"
+            if (allocated(d%author)) author = d%author
+            d%tracking = .true.
+            d%author = "Punchy"
+            a = 1
+            do
+                b = index(t(a:), achar(10))
+                if (b == 0) then
+                    if (a <= len(t)) call docx_kind_edit(d, "type", t(a:))
+                    exit
+                end if
+                if (b > 1) call docx_kind_edit(d, "type", t(a:a + b - 2))
+                call docx_kind_edit(d, "split", "")
+                a = a + b
+            end do
+            d%tracking = tracking
+            d%author = author
+            out = "typed as a tracked change"
+        case ("add_paragraph")
+            body = doc_body_paras(d%doc)
+            t = json_value(args, "after")
+            b = -1
+            read (t, *, iostat=st_io) b
+            if (b < 0 .or. b > size(body)) b = size(body)
+            tracking = d%tracking
+            author = "Author"
+            if (allocated(d%author)) author = d%author
+            d%tracking = .true.
+            d%author = "Punchy"
+            if (b == 0 .and. size(body) > 0) then
+                call docx_kind_caret(d, body(1), 0)
+                call docx_kind_edit(d, "split", "")
+                call docx_kind_caret(d, body(1), 0)
+            else if (size(body) > 0) then
+                call docx_kind_caret(d, body(b), len(doc_para_text(d%doc, body(b))))
+                call docx_kind_edit(d, "split", "")
+            end if
+            call docx_kind_edit(d, "type", json_value(args, "text"))
+            d%tracking = tracking
+            d%author = author
+            out = "added as paragraph " // itoa(b + 1) // ", a tracked change"
+        case ("go_to")
+            body = doc_body_paras(d%doc)
+            out = "no paragraphs"
+            if (size(body) == 0) return
+            a = size(body)
+            select case (json_value(args, "where"))
+            case ("document_start")
+                a = 1
+            case ("paragraph_start", "paragraph_end")
+                b = 0
+                t = json_value(args, "paragraph")
+                read (t, *, iostat=st_io) b
+                if (b < 1 .or. b > size(body)) then
+                    out = "no paragraph " // itoa(b) // "; there are " // itoa(size(body))
+                    return
+                end if
+                a = b
+            end select
+            select case (json_value(args, "where"))
+            case ("document_start", "paragraph_start")
+                call docx_kind_caret(d, body(a), 0)
+            case default
+                call docx_kind_caret(d, body(a), len(doc_para_text(d%doc, body(a))))
+            end select
+            out = "the caret is in paragraph " // itoa(a) // " of " // itoa(size(body))
+        case ("find")
+            if (d%find(json_value(args, "text"))) then
+                out = "found and selected"
+            else
+                out = "not found"
+            end if
+        case default
+            out = "no such tool: " // name
+        end select
+    end function run_tool
+
+    function read_part(d, part) result(out)
+        !! The outline (headings by level), the text (paragraphs, at most
+        !! 6000 characters) or the selection.
+        type(docx_kind_t), intent(in) :: d
+        character(*), intent(in) :: part
+        character(len=:), allocatable :: out
+        character(len=120), allocatable :: labels(:)
+        integer, allocatable :: levels(:), paras(:), body(:)
+        integer :: n, k
+        out = ""
+        select case (part)
+        case ("outline")
+            call docx_kind_headings(d, labels, levels, paras, n)
+            out = "Outline:"
+            do k = 1, n
+                out = out // achar(10) // repeat("  ", max(0, levels(k) - 1)) // trim(labels(k))
+            end do
+        case ("selection")
+            out = docx_kind_selection(d)
+            if (len(out) == 0) out = "(nothing selected)"
+        case default
+            if (.not. allocated(d%doc)) return
+            body = doc_body_paras(d%doc)
+            do k = 1, size(body)
+                out = out // doc_para_text(d%doc, body(k)) // achar(10)
+                if (len(out) > 6000) then
+                    out = out(1:6000) // "..."
+                    exit
+                end if
+            end do
+        end select
+    end function read_part
+
+    integer function hint_in(d) result(kind)
+        !! The help the paragraphs before the caret call for (the whole text
+        !! while it is short).
+        type(docx_kind_t), intent(in) :: d
+        integer, allocatable :: body(:)
+        character(len=400), allocatable :: texts(:)
+        logical, allocatable :: labelled(:)
+        integer :: k, at, lo, j
+        kind = HINT_NONE
+        if (.not. allocated(d%doc)) return
+        body = doc_body_paras(d%doc)
+        if (size(body) == 0) return
+        at = size(body)
+        do k = 1, size(body)
+            if (body(k) == d%focus_para) at = k
+        end do
+        lo = max(1, at - 6)
+        if (d%words < 60) lo = 1
+        allocate (texts(at - lo + 1), labelled(at - lo + 1))
+        do k = lo, at
+            j = k - lo + 1
+            texts(j) = doc_para_text(d%doc, body(k))
+            labelled(j) = .false.
+            if (allocated(d%doc%paras(body(k))%label)) labelled(j) = len(d%doc%paras(body(k))%label) > 0
+        end do
+        kind = punchy_hint_for(texts, labelled)
+    end function hint_in
 
     function doc_path(w) result(path)
         type(office_window_t), intent(in) :: w
@@ -240,6 +733,8 @@ contains
                 call w%doc%view("pages")
             end if
             call status_bar(w)
+            call punchy_corner(w)
+            if (w%api) call api_serve(w)
         else
             call text("Open a Word document with Open or " // mod_key() // &
                 "+O, or start fortoffice FILE.docx.")
@@ -489,6 +984,13 @@ contains
             end if
             call menu_end()
         end do
+        call menu_begin("&Help")
+        if (menu_item("Show &Punchy", checked=w%punchy%shown)) then
+            w%punchy%shown = .not. w%punchy%shown
+            call setting_set("punchy.shown", trim(merge("yes", "no ", w%punchy%shown)))
+            if (w%punchy%shown) call punchy_react(w%punchy, "open", ui_time())
+        end if
+        call menu_end()
         call menu_bar_end()
     end subroutine menu_bar
 
@@ -569,6 +1071,7 @@ contains
         call print_document(w%printing%job, bytes, "application/pdf", res)
         if (res%status == PRINT_OK) then
             w%message = "Sent to " // w%printing%job%printer
+            call punchy_react(w%punchy, "print", ui_time())
         else
             w%message = "Printing failed: " // res%message
         end if
@@ -719,6 +1222,13 @@ contains
         end if
         call w%doc%run(id, st)
         if (.not. st%ok()) w%message = st%message
+        if (st%ok()) then
+            select case (id)
+            case ("file.save"); call punchy_react(w%punchy, "save", ui_time())
+            case ("file.export_pdf"); call punchy_react(w%punchy, "print", ui_time())
+            case ("edit.undo"); call punchy_react(w%punchy, "undo", ui_time())
+            end select
+        end if
         if (id == "file.save" .and. st%ok()) then
             call recovery_drop(doc_path(w))
             w%autosaved = -1.0

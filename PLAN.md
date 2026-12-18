@@ -218,29 +218,33 @@ Punchy is a punch card with a face that sits in the corner of the window,
 reacts to what the user does, offers help and does any task through a local
 model. Outside agents get the same commands through MCP and a local API.
 
-- [ ] The character: an 80-column card with punched holes as eyes and mouth,
+- [x] The character: an 80-column card with punched holes as eyes and mouth,
       in poses (idle, blink, wave, think, point, celebrate, sleep, puzzled)
-      drawn as vector paths and animated on the window's timer only while it
-      moves; still where the system asks for reduced motion.
-- [ ] Idle antics every 20 to 60 seconds, and reactions to saving, printing,
+      drawn once into a texture and animated as GPU sprites on the window's
+      timer only while it moves.
+- [ ] Still where the system asks for reduced motion (FortUI does not report
+      that setting yet).
+- [x] Idle antics every 20 to 60 seconds, and reactions to saving, printing,
       large deletions, undo, spelling errors, pauses and closing.
-- [ ] One list of named commands with typed arguments that menus, toolbar,
-      keys, Punchy, MCP and the API all run; each run is one undo step.
-- [ ] `fortoffice mcp` attached to the running window or headless: tools to
-      list and run commands, read structure, text, selection and page images,
-      and list open documents. The same calls over HTTP on 127.0.0.1 with a
-      token, and through the C interface.
-- [ ] Punchy's model: any OpenAI-compatible local endpoint with tool calls,
+- [x] Menus, toolbar, keys, Punchy and outside agents run the document's one
+      list of commands; Punchy's edits for one request undo as one step.
+- [ ] Commands with typed arguments (font, size, colour) for Punchy and agents.
+- [x] `fortoffice mcp` in the running window (`app_*` actions): its commands,
+      its text, and Punchy's tools; the same over HTTP on 127.0.0.1 with a
+      token, and as `fortoffice_app_tool` in C.
+- [ ] Page images and the list of open documents for agents, and requests
+      routed to the window that holds a document when several are open.
+- [x] Punchy's model: any OpenAI-compatible local endpoint with tool calls,
       set in the preferences, with the selection, outline and page as context
       and the command list as tools; answers stream into the bubble.
-- [ ] Safety: Punchy's edits are tracked changes by "Punchy" and one undo
-      step per request; reading is free, saving and opening other files ask
-      once per document, anything that leaves the machine asks each time; no
-      shell; files only in allowed folders; a log of every command run.
-- [ ] Help nobody asked for: a letter, a hand-typed list, a repeated word, a
+- [x] Safety: Punchy's edits are tracked changes by "Punchy" and one undo
+      step per request; reading is free; saving and exporting ask once per
+      document; there are no tools to open files, run programs or reach the
+      network; a log of every command run.
+- [x] Help nobody asked for: a letter, a hand-typed list, a repeated word, a
       table made of tabs; an ignored hint returns once, then stops. A
       cheekiness setting: calm (reactions only), playful (default), full card.
-- [ ] Hiding files Punchy away in the card drawer; the Help menu brings it
+- [x] Hiding files Punchy away in the card drawer; the Help menu brings it
       back.
 
 Acceptance: a headless test drives each command through Punchy, MCP, HTTP

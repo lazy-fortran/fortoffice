@@ -111,7 +111,8 @@ module office_docx
     end type docx_kind_t
 
     public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
-        docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para
+        docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
+        docx_kind_selection, docx_kind_undo_group
 
 contains
 
@@ -796,6 +797,23 @@ contains
         ! the paste is undone at once: the steps after the first one go
         if (self%n_undo > n0 + 1) self%n_undo = n0 + 1
     end subroutine paste
+
+    function docx_kind_selection(self) result(text)
+        !! The selected text, "" with none.
+        type(docx_kind_t), intent(in) :: self
+        character(len=:), allocatable :: text
+        text = ""
+        if (.not. selected(self)) return
+        text = selection_text(self%doc, self%lay, self%anchor, self%focus)
+    end function docx_kind_selection
+
+    subroutine docx_kind_undo_group(self, mark)
+        !! The edits since the undo stack held `mark` entries undone at once,
+        !! as one step (the first holds the text before them all).
+        type(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: mark
+        if (self%n_undo > mark + 1) self%n_undo = mark + 1
+    end subroutine docx_kind_undo_group
 
     subroutine docx_kind_headings(self, labels, levels, paras, n)
         !! The document's headings: their text, outline level (1 at the top)

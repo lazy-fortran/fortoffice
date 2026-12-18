@@ -32,7 +32,7 @@ module office_punchy
         real :: a = 1.0, b = 0.0, c = 0.0, d = 1.0, tx = 0.0, ty = 0.0
     end type aff_t
 
-    type, public :: punchy_t
+    type :: punchy_t
         logical :: shown = .true.
         integer :: cheek = CHEEK_PLAYFUL
         ! no motion beyond what an event needs (the system asks for less)

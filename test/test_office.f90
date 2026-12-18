@@ -1179,7 +1179,9 @@ contains
         !! column's left with 2.25 pt of padding, the number ending 2.25 pt
         !! before the second column's right edge.
         use fortooxml, only: xlsx_t
-        use fortdoc, only: sheet_t, sheet_cell_t, cell_style_t, sheet_add_cell, CELL_STRING, CELL_NUMBER
+        use fortdoc, only: sheet_t, sheet_cell_t, cell_style_t, sheet_add_cell, CELL_STRING, CELL_NUMBER, &
+            shape_t, doc_add_shape, SHAPE_CHART
+        use iso_fortran_env, only: int64
         type(xlsx_t) :: d
         type(layout_t) :: lay
         type(fixed_t) :: m
@@ -1210,6 +1212,21 @@ contains
         end do
         call check(abs(xt - (50.4 + 2.25)) < 1.0e-3, "text at its cell's left")
         call check(abs(xn + wn - (50.4 + 96.0 - 2.25)) < 1.0e-3, "a number ends at its cell's right")
+        ! a chart from 10 pt into B3 (x 58 pt, y 30 pt), 100 by 60 pt: on the
+        ! page at the margins plus its offset; the used range grows to hold it
+        allocate (d%shapes(0), d%sheets(1)%shapes(0))
+        i = doc_add_shape(d, shape_t(kind=SHAPE_CHART, x=58_int64 * 12700, y=30_int64 * 12700, &
+            cx=100_int64 * 12700, cy=60_int64 * 12700, image="xl/charts/chart1.xml"))
+        d%sheets(1)%shapes = [i]
+        call layout_sheets(d, m, lay)
+        xt = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_IMAGE) cycle
+            if (abs(lay%items(i)%x - (50.4 + 58.0)) < 1.0e-3 .and. abs(lay%items(i)%y - (54.0 + 30.0)) < 1.0e-3 &
+                .and. abs(lay%items(i)%w - 100.0) < 1.0e-3) xt = 1.0
+        end do
+        call check(xt > 0, "a sheet's chart at its place on the page")
+        deallocate (d%sheets(1)%shapes)
         ! two sheets with a header of page fields; a cell of two paragraphs
         d%sheets = [d%sheets(1), d%sheets(1)]
         d%sheets(1)%header = "&CPage &P of &N &&"

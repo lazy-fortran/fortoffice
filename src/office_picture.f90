@@ -25,7 +25,7 @@ contains
         integer(int8), allocatable :: emf(:)
         call metatext_install()
         if (is_chart(data)) then
-            call chart_emf(data, d%theme_colors(5:10), max(w, 10.0), max(h, 10.0), emf)
+            call chart_emf(data, d%theme_colors, max(w, 10.0), max(h, 10.0), emf)
             ! about 150 dots per inch
             call metafile_decode(emf, img, status, max_side=max(64, nint(2.1 * max(w, h))))
         else if (is_diagram(data)) then

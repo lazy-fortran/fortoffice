@@ -129,6 +129,7 @@ contains
         self%slides = ends_with(path, ".pptx")
         self%book = ends_with(path, ".xlsx") .or. ends_with(path, ".ods")
         if (ends_with(path, ".ods")) then
+            self%odf = .true.
             call odt_open_file(path, self%odt, st)
             if (.not. st%ok()) return
             call layout_sheets(self%odt, m, self%lay)
@@ -350,6 +351,8 @@ contains
             call self%pptx%image(trim(self%lay%images(k)), data, st)
         else if (self%odf) then
             call self%odt%image(trim(self%lay%images(k)), data, st)
+        else if (self%book) then
+            call self%xlsx%image(trim(self%lay%images(k)), data, st)
         else
             call package_part(self%doc%pkg, trim(self%lay%images(k)), data, st)
         end if
@@ -359,6 +362,8 @@ contains
             call picture_decode(self%pptx, data, w, h, img, status)
         else if (self%odf) then
             call picture_decode(self%odt, data, w, h, img, status)
+        else if (self%book) then
+            call picture_decode(self%xlsx, data, w, h, img, status)
         else
             call picture_decode(self%doc, data, w, h, img, status)
         end if

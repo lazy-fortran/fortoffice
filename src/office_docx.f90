@@ -8,9 +8,9 @@ module office_docx
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
-    use fortodf, only: odt_t, odt_open_file
+    use fortodf, only: odt_t, odt_open_file, odt_write
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale
-    use fortooxml, only: docx_t, docx_open_file, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
+    use fortooxml, only: docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
         doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
         PROP_FONT, P_ALIGN => PARA_ALIGN, P_INDENT_LEFT => PARA_INDENT_LEFT, document_t
@@ -860,11 +860,54 @@ contains
     ! --- editing -----------------------------------------------------------------
 
     subroutine docx_kind_save(self, path, st)
+        !! The text saved as `path`: in its own format by patching the file it
+        !! was read from, in the other one (by the extension) written anew
+        !! from the model and opened from there, so that later edits patch
+        !! the new file.
         class(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: path
         type(status_t), intent(out) :: st
-        call self%doc%save(path, st)
-        if (st%ok()) self%modified = .false.
+        type(docx_t) :: word
+        type(odt_t) :: odt
+        type(ui_measurer_t) :: m
+        logical :: as_odt
+        as_odt = ends_with(path, ".odt")
+        select type (doc => self%doc)
+        type is (odt_t)
+            if (as_odt) then
+                call doc%save(path, st)
+            else
+                call docx_write(doc, path, st)
+            end if
+        type is (docx_t)
+            if (as_odt) then
+                call odt_write(doc, path, st)
+            else
+                call doc%save(path, st)
+            end if
+        class default
+            call self%doc%save(path, st)
+        end select
+        if (.not. st%ok()) return
+        self%modified = .false.
+        select type (doc => self%doc)
+        type is (odt_t)
+            if (as_odt) return
+            call docx_open_file(path, word, st)
+            if (.not. st%ok()) return
+            deallocate (self%doc)
+            allocate (self%doc, source=word)
+        type is (docx_t)
+            if (.not. as_odt) return
+            call odt_open_file(path, odt, st)
+            if (.not. st%ok()) return
+            deallocate (self%doc)
+            allocate (self%doc, source=odt)
+        end select
+        self%path = path
+        self%n_undo = 0
+        self%n_redo = 0
+        call layout_document(self%doc, m, self%lay)
     end subroutine docx_kind_save
 
     subroutine take_keys(self)

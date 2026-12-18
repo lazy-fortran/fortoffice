@@ -163,8 +163,12 @@ share the layout's types.
       by patching only the edited elements, for Word and OpenDocument texts.
 - [ ] OpenDocument editing of tracked changes, lists, tables, rows and
       pictures, and page breaks.
-- [ ] Writers from the model for Save as, conversion between Word and
-      OpenDocument and new documents, on fortstd's XML writer.
+- [x] Writers from the model for Save as and conversion between Word and
+      OpenDocument: Save as in the other format writes the text anew and goes
+      on editing the new file.
+- [ ] Equations written (OMML and MathML from fortmath's lists), page and
+      column breaks inside a paragraph in OpenDocument, new documents from
+      the writers.
 - [ ] tx's model on fortdoc's.
 
 Acceptance: a document's layout does not depend on whether its content came

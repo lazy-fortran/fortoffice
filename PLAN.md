@@ -1,5 +1,9 @@
 # fortoffice delivery plan
 
+Status: O0 and O1 are done apart from the shared undo history. Word,
+Excel, PowerPoint, OpenDocument text and OpenDocument spreadsheet files are
+shown, printed and exported. Only Word files are edited.
+
 [DESIGN.md](DESIGN.md) describes the kinds. Each milestone lands with headless
 tests, offscreen renders in the classic and Fluent themes, and a desktop check
 on Linux and macOS.
@@ -70,10 +74,11 @@ U2 and U4.
 - [x] Spelling marked by the installed Hunspell dictionaries of each run's
       language, compounds of German, Dutch and the Nordic languages included.
 
-References are LibreOffice and OnlyOffice in headless mode, run on the same
-documents with the same fonts installed. Where both agree, fortoffice matches
-them. Where they disagree, both results are recorded, and a PDF exported by
-Word decides where one exists. Confidential documents used for checks stay
+References are PDFs exported by Word, Excel and PowerPoint, and by
+LibreOffice and OnlyOffice in headless mode, from the same documents with the
+same fonts installed. The application that wrote a file decides: Office for
+Office files, LibreOffice for OpenDocument files. Layouts are compared with
+the references page by page as images. Confidential documents used for checks stay
 outside every repository, and no detail of them appears in issues, pull
 requests or logs.
 
@@ -128,4 +133,50 @@ values of their dependents.
 
 ## O5: PowerPoint decks
 
-Depends on O3 and fortooxml X5.
+Depends on O3 and fortooxml X5. Showing and printing do not, and come first.
+
+- [x] Slides laid out from the masters, layouts and placeholders: text,
+      pictures, shapes, SmartArt and charts, shown and printed as pages.
+- [ ] Tables (`a:tbl` in graphic frames).
+- [ ] Editing of slide text.
+
+Acceptance: printed slides match PowerPoint's PDF of the same deck.
+
+## O6: common model and OpenDocument
+
+Word, OpenDocument, Excel and PowerPoint readers fill fortdoc's model
+(paragraphs, tables, sheets, slides, shapes, charts), and one layout serves
+them all. tx's document model joins the same model, so LaTeX and Typst pages
+share the layout's types.
+
+- [x] Layout of fortdoc's model, with Word files read into it.
+- [x] OpenDocument texts (`.odt`) shown and printed, with LibreOffice's font
+      fallback.
+- [x] One chart model, filled from DrawingML charts and from OpenDocument
+      chart objects, drawn by one chart renderer in documents, sheets and
+      slides.
+- [ ] OpenDocument presentations (`.odp`).
+- [ ] Editing of OpenDocument texts.
+- [ ] tx's model on fortdoc's.
+
+Acceptance: a document's layout does not depend on whether its content came
+from Office XML or OpenDocument.
+
+## O7: workbooks printed as Excel and LibreOffice print them
+
+Precedes O4: the sheet kind's grid view reuses this layout.
+
+- [x] Excel and OpenDocument workbooks laid out into printed pages: print
+      areas, page order, scaling, headers and footers, merged cells, borders,
+      text that runs into empty neighbours, charts and pictures across page
+      breaks, and the application's column and row metrics in print.
+- [x] Numbers formatted in the locale's separators.
+- [ ] Excel tables (table styles of `ListObject`s).
+- [ ] Conditional formats.
+- [ ] Accounting formats with fill characters, and built-in date formats in
+      the locale's order.
+- [ ] Automatic row heights for fonts other than Calibri.
+- [ ] Chart gradients, data labels and scatter axes as Excel draws them.
+
+Acceptance: printed pages match Excel's PDF for Excel workbooks and
+LibreOffice's PDF for OpenDocument workbooks.

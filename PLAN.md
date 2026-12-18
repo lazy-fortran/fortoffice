@@ -3,8 +3,7 @@
 Status: O0 and O1 are done apart from the shared undo history. Word,
 Excel, PowerPoint, OpenDocument text and OpenDocument spreadsheet files are
 shown, printed and exported. Word and OpenDocument texts are edited through
-one format-independent interface. OpenDocument editing still lacks tracked
-changes, lists, tables and pictures.
+one format-independent interface and converted into each other by Save as.
 
 [DESIGN.md](DESIGN.md) describes the kinds. Each milestone lands with headless
 tests, offscreen renders in the classic and Fluent themes, and a desktop check
@@ -161,14 +160,15 @@ share the layout's types.
 - [x] Editing through fortdoc's `editable_t`: typing, deleting, splitting
       and joining paragraphs, run and paragraph properties and styles, saved
       by patching only the edited elements, for Word and OpenDocument texts.
-- [ ] OpenDocument editing of tracked changes, lists, tables, rows and
-      pictures, and page breaks.
+- [x] OpenDocument editing of tracked changes, lists, tables, rows,
+      pictures and page breaks.
 - [x] Writers from the model for Save as and conversion between Word and
       OpenDocument: Save as in the other format writes the text anew and goes
       on editing the new file.
-- [ ] Equations written (OMML and MathML from fortmath's lists), page and
-      column breaks inside a paragraph in OpenDocument, new documents from
-      the writers.
+- [x] Equations written (Office Math and MathML from fortmath's lists, and
+      OpenDocument formula objects read), page and column breaks inside a
+      paragraph, note number formats and marks, and lists nested by level in
+      both formats.
 - [ ] tx's model on fortdoc's.
 
 Acceptance: a document's layout does not depend on whether its content came

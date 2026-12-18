@@ -56,7 +56,7 @@ program test_office
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
     use office_docx, only: docx_kind_headings, docx_kind_go_para
-    use fortdoc, only: doc_para_text, doc_body_paras, ALIGN_CENTER
+    use fortdoc, only: doc_para_text, doc_body_paras, ALIGN_CENTER, doc_diff
     use fortodf, only: odt_t, odt_open_file
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
         docx_kind_spell, docx_kind_suggestions, docx_kind_caret_x
@@ -569,6 +569,7 @@ contains
         !! document: typing, bold, centring, undo, saved and read again.
         type(docx_kind_t) :: k
         type(odt_t) :: o
+        type(docx_t) :: w
         type(status_t) :: st
         type(zip_writer_t) :: z
         integer(int8), allocatable :: bytes(:)
@@ -601,6 +602,15 @@ contains
         call odt_open_file(dir // "/edited.odt", o, st)
         call check(st%ok() .and. doc_para_text(o, 1) == "one, two" .and. &
             o%runs(o%paras(1)%first_run)%rp%bold == 1, "the saved OpenDocument text holds the edits")
+        call k%save(dir // "/converted.docx", st)
+        call docx_open_file(dir // "/converted.docx", w, st)
+        call check(st%ok() .and. doc_diff(o, w) == "" .and. k%path == dir // "/converted.docx", &
+            "Save as Word writes the text as a Word document")
+        call docx_kind_caret(k, 2, 5)
+        call docx_kind_edit(k, "type", "!")
+        call k%save(k%path, st)
+        call docx_open_file(dir // "/converted.docx", w, st)
+        call check(st%ok() .and. doc_para_text(w, 2) == "three!", "editing goes on in the Word document")
     end subroutine check_odt_editing
 
     subroutine check_editing()

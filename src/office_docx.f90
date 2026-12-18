@@ -1,20 +1,19 @@
 module office_docx
-    !! The Word document kind: a docx file read by fortooxml, laid out into
-    !! pages and shown in FortUI's page view. It offers view and navigation
-    !! commands, and typing at the caret with fortooxml's edits, each of
-    !! which the document is laid out again after.
+    !! The page kind: a Word or OpenDocument text (read by fortooxml or
+    !! fortodf), a presentation or a workbook, laid out into pages and shown
+    !! in FortUI's page view. It offers view and navigation commands, and
+    !! for texts typing and formatting through fortdoc's format-independent
+    !! editing interface, after each of which the text is laid out again.
     use iso_fortran_env, only: int8, int32, int64
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
     use fortodf, only: odt_t, odt_open_file
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale
-    use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
-        docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
-        docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
-        docx_delete_row, docx_next_cell, docx_para_prop, docx_para_text, docx_body_paras, docx_list, &
-        docx_insert_table, ALIGN_CENTER, &
-        ALIGN_RIGHT, ALIGN_BOTH, UNSET
+    use fortooxml, only: docx_t, docx_open_file, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
+    use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
+        doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
+        PROP_FONT, P_ALIGN => PARA_ALIGN, P_INDENT_LEFT => PARA_INDENT_LEFT, document_t
     use fortimg, only: image_t, image_decode, image_convert
     use office_metatext, only: metatext_install
     use office_picture, only: picture_decode
@@ -52,8 +51,10 @@ module office_docx
 
     type, extends(kind_t), public :: docx_kind_t
         character(len=:), allocatable :: path
-        type(docx_t) :: doc
-        ! an OpenDocument text, shown and printed but not edited yet
+        ! a text document, Word or OpenDocument, edited through fortdoc's
+        ! format-independent interface
+        class(editable_t), allocatable :: doc
+        ! an OpenDocument spreadsheet, its sheets printed as pages
         type(odt_t) :: odt
         logical :: odf = .false.
         ! a PowerPoint presentation, its slides shown and printed as pages
@@ -124,8 +125,10 @@ contains
         character(*), intent(in) :: path
         type(status_t), intent(out) :: st
         type(ui_measurer_t) :: m
+        type(docx_t) :: word
+        type(odt_t) :: odt
         self%path = path
-        self%odf = ends_with(path, ".odt")
+        self%odf = .false.
         self%slides = ends_with(path, ".pptx")
         self%book = ends_with(path, ".xlsx") .or. ends_with(path, ".ods")
         if (ends_with(path, ".ods")) then
@@ -145,14 +148,17 @@ contains
             if (.not. st%ok()) return
             call layout_slides(self%pptx, m, self%lay)
             self%words = 0
-        else if (self%odf) then
-            call odt_open_file(path, self%odt, st)
-            if (.not. st%ok()) return
-            call layout_document(self%odt, m, self%lay)
-            self%words = 0
         else
-            call open_docx_file(path, self%doc, st)
-            if (.not. st%ok()) return
+            if (allocated(self%doc)) deallocate (self%doc)
+            if (ends_with(path, ".odt")) then
+                call odt_open_file(path, odt, st)
+                if (.not. st%ok()) return
+                allocate (self%doc, source=odt)
+            else
+                call open_docx_file(path, word, st)
+                if (.not. st%ok()) return
+                allocate (self%doc, source=word)
+            end if
             call layout_document(self%doc, m, self%lay)
             self%words = word_count(self%doc)
         end if
@@ -355,7 +361,7 @@ contains
         else if (self%book) then
             call self%xlsx%image(trim(self%lay%images(k)), data, st)
         else
-            call package_part(self%doc%pkg, trim(self%lay%images(k)), data, st)
+            call self%doc%image(trim(self%lay%images(k)), data, st)
         end if
         if (.not. st%ok()) return
         call picture_size(self%lay, k, w, h)
@@ -529,23 +535,23 @@ contains
                 html=selection_html(self%doc, self%lay, self%anchor, self%focus))
             call edit(self, "back", "")
         case ("format.align_left")
-            call format(self, "para:jc", "")
+            call format(self, "align", "left")
         case ("format.align_center")
-            call format(self, "para:jc", "val=center")
+            call format(self, "align", "center")
         case ("format.align_right")
-            call format(self, "para:jc", "val=right")
+            call format(self, "align", "right")
         case ("format.justify")
-            call format(self, "para:jc", "val=both")
+            call format(self, "align", "justify")
         case ("format.indent")
-            call format(self, "para:indent", "720")
+            call format(self, "indent", "36")
         case ("format.outdent")
-            call format(self, "para:indent", "-720")
+            call format(self, "indent", "-36")
         case ("format.grow", "format.shrink")
             rp = start_rp(self)
-            call format(self, "sz", itoa(next_size(rp%size, merge(1, -1, id == "format.grow"))))
+            call format(self, "size", points(next_size(rp%size, merge(1, -1, id == "format.grow")) / 2.0))
         case ("format.strike")
             rp = start_rp(self)
-            call format(self, "strike", merge("0", " ", rp%strike == 1))
+            call format(self, "strike", merge("off", "on ", rp%strike == 1))
         case ("insert.page_break")
             call edit(self, "type", achar(12))
         case ("review.spelling")
@@ -595,27 +601,28 @@ contains
             call file_dialog_open(self%picker, "Insert picture", extensions=".png,.jpg,.jpeg,.gif,.bmp")
         case ("format.bold")
             rp = start_rp(self)
-            call format(self, "b", merge("0", " ", rp%bold == 1))
+            call format(self, "bold", merge("off", "on ", rp%bold == 1))
         case ("format.italic")
             rp = start_rp(self)
-            call format(self, "i", merge("0", " ", rp%italic == 1))
+            call format(self, "italic", merge("off", "on ", rp%italic == 1))
         case ("format.underline")
             rp = start_rp(self)
-            call format(self, "u", merge("none  ", "single", rp%underline > 0))
+            call format(self, "underline", merge("off", "on ", rp%underline > 0))
         case ("format.style.normal")
-            call format(self, "pStyle", "")
+            call format(self, "style", "")
         case ("format.style.heading1", "format.style.heading2", "format.style.heading3")
-            call format(self, "pStyle", "Heading" // id(len(id):len(id)))
+            call format(self, "style", "Heading " // id(len(id):len(id)))
         case default
-            ! parametrised: format.font:FAMILY, format.size:HALF_POINTS,
-            ! format.color:RRGGBB (auto), format.highlight:NAME (none)
+            ! parametrised: format.font:FAMILY, format.size:POINTS,
+            ! format.color:RRGGBB ("" automatic), format.highlight:RRGGBB
+            ! ("" none)
             k = index(id, ":")
             if (k > 0) then
                 select case (id(1:k - 1))
                 case ("format.font")
-                    call format(self, "rFonts", id(k + 1:))
+                    call format(self, "font", id(k + 1:))
                 case ("format.size")
-                    call format(self, "sz", id(k + 1:))
+                    call format(self, "size", id(k + 1:))
                 case ("format.color")
                     call format(self, "color", id(k + 1:))
                 case ("format.highlight")
@@ -777,13 +784,13 @@ contains
             call move_to(self, pb, ib, .true.)
             rp = start_rp(self)
             if ((iand(pieces(k)%marks, HTML_BOLD) /= 0) .neqv. rp%bold == 1) &
-                call format(self, "b", merge(" ", "0", iand(pieces(k)%marks, HTML_BOLD) /= 0))
+                call format(self, "bold", merge("on ", "off", iand(pieces(k)%marks, HTML_BOLD) /= 0))
             if ((iand(pieces(k)%marks, HTML_ITALIC) /= 0) .neqv. rp%italic == 1) &
-                call format(self, "i", merge(" ", "0", iand(pieces(k)%marks, HTML_ITALIC) /= 0))
+                call format(self, "italic", merge("on ", "off", iand(pieces(k)%marks, HTML_ITALIC) /= 0))
             if ((iand(pieces(k)%marks, HTML_UNDERLINE) /= 0) .neqv. rp%underline > 0) &
-                call format(self, "u", merge("single", "none  ", iand(pieces(k)%marks, HTML_UNDERLINE) /= 0))
+                call format(self, "underline", merge("on ", "off", iand(pieces(k)%marks, HTML_UNDERLINE) /= 0))
             if ((iand(pieces(k)%marks, HTML_STRIKE) /= 0) .neqv. rp%strike == 1) &
-                call format(self, "strike", merge(" ", "0", iand(pieces(k)%marks, HTML_STRIKE) /= 0))
+                call format(self, "strike", merge("on ", "off", iand(pieces(k)%marks, HTML_STRIKE) /= 0))
             call move_to(self, pb, ib, .false.)
         end do
         ! the paste is undone at once: the steps after the first one go
@@ -804,7 +811,7 @@ contains
         do k = 1, self%doc%n_paras
             if (self%doc%paras(k)%level < 0 .or. self%doc%paras(k)%part /= 1) cycle
             n = n + 1
-            labels(n) = docx_para_text(self%doc, k)
+            labels(n) = doc_para_text(self%doc, k)
             levels(n) = self%doc%paras(k)%level + 1
             paras(n) = k
         end do
@@ -856,7 +863,7 @@ contains
         class(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: path
         type(status_t), intent(out) :: st
-        call docx_save(self%doc, path, st)
+        call self%doc%save(path, st)
         if (st%ok()) self%modified = .false.
     end subroutine docx_kind_save
 
@@ -1030,33 +1037,33 @@ contains
         call sync(self)
         if (self%focus_para == 0) return
         if (.not. allocated(self%author)) self%author = author_name()
-        a = docx_place_at(self%doc, self%anchor_para, self%anchor_index)
-        b = docx_place_at(self%doc, self%focus_para, self%focus_index)
+        a = doc_place_at(self%doc, self%anchor_para, self%anchor_index)
+        b = doc_place_at(self%doc, self%focus_para, self%focus_index)
         if (self%focus_para < self%anchor_para .or. (self%focus_para == self%anchor_para .and. &
             self%focus_index < self%anchor_index)) then
-            a = docx_place_at(self%doc, self%focus_para, self%focus_index)
-            b = docx_place_at(self%doc, self%anchor_para, self%anchor_index)
+            a = doc_place_at(self%doc, self%focus_para, self%focus_index)
+            b = doc_place_at(self%doc, self%anchor_para, self%anchor_index)
         end if
         if (a%para == 0) a = b
         part = self%doc%paras(a%para)%part
-        before = self%doc%parts(part)%xml%text
+        before = part_xml(self, part)
         para = a%para
-        index = docx_place_index(self%doc, a)
+        index = doc_place_index(self%doc, a)
         if (same_place(self, a, b)) then
             ! no selection: Backspace and Delete take one character
             if (what == "back") then
                 if (index > 0) then
-                    a = docx_place_at(self%doc, para, prior(self, para, index))
+                    a = doc_place_at(self%doc, para, prior(self, para, index))
                 else if (para > 1) then
-                    a = docx_place_at(self%doc, para - 1, para_length(self, para - 1))
+                    a = doc_place_at(self%doc, para - 1, para_length(self, para - 1))
                 else
                     return
                 end if
                 para = a%para
-                index = docx_place_index(self%doc, a)
+                index = doc_place_index(self%doc, a)
             else if (what == "forward") then
                 if (index < para_length(self, para)) then
-                    b = docx_place_at(self%doc, para, following(self, para, index))
+                    b = doc_place_at(self%doc, para, following(self, para, index))
                 else if (para < self%doc%n_paras) then
                     b = edit_place_t(para + 1, 0, 0)
                 else
@@ -1066,11 +1073,11 @@ contains
         end if
         if (.not. same_place(self, a, b)) then
             para_b = b%para
-            index_b = docx_place_index(self%doc, b)
+            index_b = doc_place_index(self%doc, b)
             if (self%tracking) then
-                call docx_delete(self%doc, a, b, st, author=self%author)
+                call self%doc%delete(a, b, st, author=self%author)
             else
-                call docx_delete(self%doc, a, b, st)
+                call self%doc%delete(a, b, st)
             end if
             if (.not. st%ok()) then
                 self%message = st%message
@@ -1081,23 +1088,23 @@ contains
                 para = para_b
                 index = index_b
             end if
-            a = docx_place_at(self%doc, para, index)
+            a = doc_place_at(self%doc, para, index)
         end if
         select case (what)
         case ("type")
             if (len(text) > 0) then
                 if (self%tracking) then
-                    call docx_insert(self%doc, a, text, st, author=self%author)
+                    call self%doc%insert(a, text, st, author=self%author)
                 else
-                    call docx_insert(self%doc, a, text, st)
+                    call self%doc%insert(a, text, st)
                 end if
                 index = index + len(text)
             end if
         case ("split")
             if (self%tracking) then
-                call docx_split(self%doc, a, st, author=self%author)
+                call self%doc%split(a, st, author=self%author)
             else
-                call docx_split(self%doc, a, st)
+                call self%doc%split(a, st)
             end if
             para = para + 1
             index = 0
@@ -1106,7 +1113,7 @@ contains
             self%message = st%message
             return
         end if
-        call push_undo(self%undo, self%n_undo, self%doc%parts(part)%name, before, &
+        call push_undo(self%undo, self%n_undo, part_name(self, part), before, &
             self%anchor_para, self%anchor_index)
         self%n_redo = 0
         self%modified = .true.
@@ -1125,13 +1132,13 @@ contains
         if (n_from == 0) return
         u = from(n_from)
         n_from = n_from - 1
-        do part = 1, self%doc%n_parts
-            if (self%doc%parts(part)%name == u%part) exit
+        do part = 1, self%doc%part_count()
+            if (part_name(self, part) == u%part) exit
         end do
-        if (part > self%doc%n_parts) return
+        if (part > self%doc%part_count()) return
         call sync(self)
-        call push_undo(to, n_to, u%part, self%doc%parts(part)%xml%text, self%focus_para, self%focus_index)
-        call docx_restore(self%doc, u%part, u%text, st)
+        call push_undo(to, n_to, u%part, part_xml(self, part), self%focus_para, self%focus_index)
+        call self%doc%restore(u%part, u%text, st)
         self%modified = .true.
         call relayout(self)
         call set_caret(self, u%para, u%index)
@@ -1235,13 +1242,13 @@ contains
     integer function edit_of_index(self, at) result(k)
         class(docx_kind_t), intent(in) :: self
         type(place_t), intent(in) :: at
-        k = docx_place_index(self%doc, edit_of(self, at))
+        k = doc_place_index(self%doc, edit_of(self, at))
     end function edit_of_index
 
     logical function same_place(self, a, b)
         class(docx_kind_t), intent(in) :: self
         type(edit_place_t), intent(in) :: a, b
-        same_place = a%para == b%para .and. docx_place_index(self%doc, a) == docx_place_index(self%doc, b)
+        same_place = a%para == b%para .and. doc_place_index(self%doc, a) == doc_place_index(self%doc, b)
     end function same_place
 
     type(place_t) function place_of(self, para, index) result(at)
@@ -1257,7 +1264,7 @@ contains
             if (self%lay%items(i)%run == 0) then
                 lo = 0
             else
-                lo = docx_place_index(self%doc, edit_place_t(para, self%lay%items(i)%run, &
+                lo = doc_place_index(self%doc, edit_place_t(para, self%lay%items(i)%run, &
                     self%lay%items(i)%offset))
             end if
             if (lo > index .and. at%item > 0) return
@@ -1634,19 +1641,20 @@ contains
         if (self%focus_para == 0) return
         if (self%anchor_para < self%focus_para .or. (self%anchor_para == self%focus_para .and. &
             self%anchor_index <= self%focus_index)) then
-            a = docx_place_at(self%doc, self%anchor_para, self%anchor_index + 1)
+            a = doc_place_at(self%doc, self%anchor_para, self%anchor_index + 1)
         else
-            a = docx_place_at(self%doc, self%focus_para, self%focus_index + 1)
+            a = doc_place_at(self%doc, self%focus_para, self%focus_index + 1)
         end if
         if (a%run > 0) rp = self%doc%runs(a%run)%rp
     end function start_rp
 
     subroutine format(self, name, value)
-        !! Run property `name` set to `value` ("" or blank for on) on the
-        !! selection; with name "pStyle" the paragraph style `value`, with
-        !! "para:NAME" the paragraph property NAME with attributes `value`
-        !! (docx_para_prop) and with "para:indent" the left indent moved by
-        !! `value` twips on the paragraphs of the selection; one undo step.
+        !! Run property `name` (bold, italic, underline, strike, size,
+        !! color, highlight, font) set to `value` (on, off, points, RRGGBB,
+        !! a family) on the selection; with "style" the paragraph style
+        !! shown as `value`, with "align" the alignment, with "indent" the
+        !! left indent moved by `value` points, with "list" and "table" a
+        !! list or table, on the paragraphs of the selection; one undo step.
         class(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: name, value
         type(status_t) :: st
@@ -1665,40 +1673,41 @@ contains
             ib = self%anchor_index
         end if
         part = self%doc%paras(pa)%part
-        before = self%doc%parts(part)%xml%text
-        if (name == "pStyle") then
+        before = part_xml(self, part)
+        select case (name)
+        case ("style")
             do k = pa, pb
-                if (self%doc%paras(k)%part == part) call docx_para_style(self%doc, k, value, st)
+                if (self%doc%paras(k)%part == part) call self%doc%para_style(k, value, st)
                 if (.not. st%ok()) exit
             end do
-        else if (name == "para:indent") then
-            ! the left indent of each paragraph moved by `value` twips, not
+        case ("indent")
+            ! the left indent of each paragraph moved by `value` points, not
             ! below 0, its first line or hanging indent kept
             do k = pa, pb
                 if (self%doc%paras(k)%part /= part) cycle
-                call docx_para_prop(self%doc, k, "ind", indent_attrs(self%doc%paras(k)%pp%ind_left, &
-                    self%doc%paras(k)%pp%ind_right, self%doc%paras(k)%pp%ind_first, value), st)
+                call self%doc%para_prop(k, P_INDENT_LEFT, points(max(0.0, &
+                    real(max(0, self%doc%paras(k)%pp%ind_left)) / 20 + real_of(value))), st)
                 if (.not. st%ok()) exit
             end do
-        else if (name == "list") then
-            call docx_list(self%doc, pa, pb, trim(value), st)
-        else if (name == "table") then
-            call docx_insert_table(self%doc, pb, 3, 3, st)
-        else if (name(1:min(5, len(name))) == "para:") then
+        case ("align")
             do k = pa, pb
-                if (self%doc%paras(k)%part == part) call docx_para_prop(self%doc, k, name(6:), value, st)
+                if (self%doc%paras(k)%part == part) call self%doc%para_prop(k, P_ALIGN, value, st)
                 if (.not. st%ok()) exit
             end do
-        else
-            call docx_format(self%doc, docx_place_at(self%doc, pa, ia), docx_place_at(self%doc, pb, ib), &
-                name, trim(value), st)
-        end if
+        case ("list")
+            call self%doc%list(pa, pb, trim(value), st)
+        case ("table")
+            call self%doc%insert_table(pb, 3, 3, st)
+        case default
+            call self%doc%format(doc_place_at(self%doc, pa, ia), doc_place_at(self%doc, pb, ib), &
+                run_prop(name), trim(value), st)
+        end select
         if (.not. st%ok()) then
             self%message = st%message
             return
         end if
-        if (self%doc%parts(part)%xml%text == before) return
-        call push_undo(self%undo, self%n_undo, self%doc%parts(part)%name, before, self%anchor_para, &
+        if (part_xml(self, part) == before) return
+        call push_undo(self%undo, self%n_undo, part_name(self, part), before, self%anchor_para, &
             self%anchor_index)
         self%n_redo = 0
         self%modified = .true.
@@ -1717,28 +1726,30 @@ contains
         class(docx_kind_t), intent(inout) :: self
         logical, intent(in) :: accept, all
         type(status_t) :: st
-        type(docx_t), allocatable :: old
+        type(undo_t), allocatable :: old(:)
         integer :: pa, pb, k
         call sync(self)
         pa = min(self%anchor_para, self%focus_para)
         pb = max(self%anchor_para, self%focus_para)
         if (.not. all .and. pa == 0) return
-        allocate (old, source=self%doc)
+        allocate (old(self%doc%part_count()))
+        do k = 1, size(old)
+            call self%doc%part_text(k, old(k)%part, old(k)%text)
+        end do
         if (all) then
-            call docx_review(self%doc, accept, 0, 0, st)
+            call self%doc%review(accept, 0, 0, st)
         else
-            call docx_review(self%doc, accept, pa, pb, st)
+            call self%doc%review(accept, pa, pb, st)
         end if
         if (.not. st%ok()) then
             self%message = st%message
             return
         end if
         ! every part that changed is one entry; undo restores them in turn
-        do k = 1, old%n_parts
-            if (k > self%doc%n_parts) exit
-            if (old%parts(k)%xml%text == self%doc%parts(k)%xml%text) cycle
-            call push_undo(self%undo, self%n_undo, old%parts(k)%name, old%parts(k)%xml%text, &
-                self%focus_para, self%focus_index)
+        do k = 1, size(old)
+            if (k > self%doc%part_count()) exit
+            if (old(k)%text == part_xml(self, k)) cycle
+            call push_undo(self%undo, self%n_undo, old(k)%part, old(k)%text, self%focus_para, self%focus_index)
         end do
         self%n_redo = 0
         self%modified = .true.
@@ -1865,7 +1876,7 @@ contains
         logical, intent(in) :: extend
         integer, allocatable :: body(:)
         integer :: k
-        body = docx_body_paras(self%doc)
+        body = doc_body_paras(self%doc)
         if (size(body) == 0) return
         if (dir < 0) then
             call move_to(self, body(1), 0, extend)
@@ -1909,22 +1920,53 @@ contains
         if (a == UNSET) a = 0
     end function para_align
 
-    function indent_attrs(left, right, first, by) result(s)
-        !! w:ind attributes with the left indent moved by `by` twips.
-        integer, intent(in) :: left, right, first
-        character(*), intent(in) :: by
+    integer function run_prop(name) result(prop)
+        !! The run property a format command names.
+        character(*), intent(in) :: name
+        select case (name)
+        case ("bold"); prop = PROP_BOLD
+        case ("italic"); prop = PROP_ITALIC
+        case ("underline"); prop = PROP_UNDERLINE
+        case ("strike"); prop = PROP_STRIKE
+        case ("size"); prop = PROP_SIZE
+        case ("color"); prop = PROP_COLOR
+        case ("highlight"); prop = PROP_HIGHLIGHT
+        case default; prop = PROP_FONT
+        end select
+    end function run_prop
+
+    function points(v) result(s)
+        !! A length in points as text: 36, 10.5.
+        real, intent(in) :: v
         character(len=:), allocatable :: s
-        integer :: l, d, ios
-        read (by, *, iostat=ios) d
-        if (ios /= 0) d = 0
-        l = 0
-        if (left /= UNSET) l = left
-        l = max(0, l + d)
-        s = "left=" // itoa(l)
-        if (right /= UNSET .and. right /= 0) s = s // " right=" // itoa(right)
-        if (first /= UNSET .and. first < 0) s = s // " hanging=" // itoa(-first)
-        if (first /= UNSET .and. first > 0) s = s // " firstLine=" // itoa(first)
-    end function indent_attrs
+        character(len=24) :: buf
+        write (buf, '(f0.2)') v
+        s = trim(buf)
+        if (s(1:1) == ".") s = "0" // s
+    end function points
+
+    real function real_of(s)
+        character(*), intent(in) :: s
+        integer :: ios
+        read (s, *, iostat=ios) real_of
+        if (ios /= 0) real_of = 0
+    end function real_of
+
+    function part_xml(self, part) result(text)
+        !! The current text of one of the document's parts, for undo.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: part
+        character(len=:), allocatable :: text, name
+        call self%doc%part_text(part, name, text)
+    end function part_xml
+
+    function part_name(self, part) result(name)
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: part
+        character(len=:), allocatable :: text, name
+        call self%doc%part_text(part, name, text)
+    end function part_name
+
 
     integer function next_size(sz, dir) result(v)
         !! Word's next font size up (dir 1) or down (-1), in half points.
@@ -1955,15 +1997,15 @@ contains
 
     integer function word_count(d) result(n)
         !! Words of the main text: stretches without spaces.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         integer, allocatable :: body(:)
         character(len=:), allocatable :: t
         integer :: k, i
         logical :: inside
         n = 0
-        body = docx_body_paras(d)
+        body = doc_body_paras(d)
         do k = 1, size(body)
-            t = docx_para_text(d, body(k))
+            t = doc_para_text(d, body(k))
             inside = .false.
             do i = 1, len(t)
                 if (t(i:i) == " " .or. t(i:i) == achar(9) .or. t(i:i) == achar(10)) then
@@ -2027,8 +2069,8 @@ contains
         class(docx_kind_t), intent(in) :: self
         in_table = .false.
         if (self%focus_para < 1 .or. self%focus_para > self%doc%n_paras) return
-        in_table = docx_next_cell(self%doc, self%focus_para, 1) > 0 .or. &
-            docx_next_cell(self%doc, self%focus_para, -1) > 0
+        in_table = doc_next_cell(self%doc, self%focus_para, 1) > 0 .or. &
+            doc_next_cell(self%doc, self%focus_para, -1) > 0
     end function in_table
 
     logical function to_cell(self, dir) result(moved)
@@ -2041,10 +2083,10 @@ contains
         call sync(self)
         if (.not. in_table(self)) return
         moved = .true.
-        k = docx_next_cell(self%doc, self%focus_para, dir)
+        k = doc_next_cell(self%doc, self%focus_para, dir)
         if (k == 0 .and. dir > 0) then
             call table_edit(self, "table.insert_row_below")
-            k = docx_next_cell(self%doc, self%focus_para, dir)
+            k = doc_next_cell(self%doc, self%focus_para, dir)
         end if
         if (k > 0) call set_caret(self, k, 0)
     end function to_cell
@@ -2062,22 +2104,22 @@ contains
         index = self%focus_index
         if (para == 0) return
         part = self%doc%paras(para)%part
-        before = self%doc%parts(part)%xml%text
+        before = part_xml(self, part)
         ! after a deleted row the caret goes to the cell before it
-        prev = docx_next_cell(self%doc, para, -1)
+        prev = doc_next_cell(self%doc, para, -1)
         select case (id)
         case ("table.insert_row_above")
-            call docx_insert_row(self%doc, para, .false., st)
+            call self%doc%insert_row(para, .false., st)
         case ("table.insert_row_below")
-            call docx_insert_row(self%doc, para, .true., st)
+            call self%doc%insert_row(para, .true., st)
         case ("table.delete_row")
-            call docx_delete_row(self%doc, para, st)
+            call self%doc%delete_row(para, st)
         end select
         if (.not. st%ok()) then
             self%message = st%message
             return
         end if
-        call push_undo(self%undo, self%n_undo, self%doc%parts(part)%name, before, para, index)
+        call push_undo(self%undo, self%n_undo, part_name(self, part), before, para, index)
         self%n_redo = 0
         self%modified = .true.
         ! a row above moves the caret's paragraph down by the new row's
@@ -2095,7 +2137,7 @@ contains
         class(docx_kind_t), intent(in) :: self
         character(*), intent(in) :: before
         integer, intent(in) :: part
-        n = count_of(self%doc%parts(part)%xml%text) - count_of(before)
+        n = count_of(part_xml(self, part)) - count_of(before)
     contains
         integer function count_of(s) result(c)
             character(*), intent(in) :: s
@@ -2156,13 +2198,13 @@ contains
         para = self%focus_para
         offset = self%focus_index
         part = self%doc%paras(para)%part
-        before = self%doc%parts(part)%xml%text
-        call docx_insert_picture(self%doc, docx_place_at(self%doc, para, offset), bytes, ext, cx, cy, st)
+        before = part_xml(self, part)
+        call self%doc%insert_picture(doc_place_at(self%doc, para, offset), bytes, ext, cx, cy, st)
         if (.not. st%ok()) then
             self%message = st%message
             return
         end if
-        call push_undo(self%undo, self%n_undo, self%doc%parts(part)%name, before, para, offset)
+        call push_undo(self%undo, self%n_undo, part_name(self, part), before, para, offset)
         self%n_redo = 0
         self%modified = .true.
         call relayout(self)

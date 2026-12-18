@@ -5,7 +5,7 @@ module office_select
     !! place, and a selection gives its text from the document's runs and the
     !! rectangles that show it on a page.
     use fortstd, only: builder_t, utf8_find_fold
-    use fortooxml, only: docx_t, rprops_t, RUN_TEXT, RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK
+    use fortdoc, only: document_t, rprops_t, RUN_TEXT, RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK
     use office_html, only: html_escape
     use office_layout, only: layout_t, measurer_t, ITEM_TEXT
     implicit none
@@ -194,7 +194,7 @@ contains
     function selection_text(d, L, p, q) result(s)
         !! The document's text between two places: runs as written (tabs as
         !! TAB, line breaks and paragraph ends as LF), in document order.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(layout_t), intent(in) :: L
         type(place_t), intent(in) :: p, q
         character(len=:), allocatable :: s
@@ -242,7 +242,7 @@ contains
         !! The text between two places as HTML for other programs: paragraphs
         !! and headings, and in them the runs' bold, italic, underline,
         !! strikethrough, size, colour and font as written on the runs.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(layout_t), intent(in) :: L
         type(place_t), intent(in) :: p, q
         character(len=:), allocatable :: s, tag
@@ -365,7 +365,7 @@ contains
     logical function find_next(d, L, from, needle, a, b) result(found)
         !! The next match of `needle` (case-insensitive, within one run) after
         !! place `from`, wrapping around to the document's start.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(layout_t), intent(in) :: L
         type(place_t), intent(in) :: from
         character(*), intent(in) :: needle

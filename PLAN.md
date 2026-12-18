@@ -2,7 +2,9 @@
 
 Status: O0 and O1 are done apart from the shared undo history. Word,
 Excel, PowerPoint, OpenDocument text and OpenDocument spreadsheet files are
-shown, printed and exported. Only Word files are edited.
+shown, printed and exported. Word and OpenDocument texts are edited through
+one format-independent interface. OpenDocument editing still lacks tracked
+changes, lists, tables and pictures.
 
 [DESIGN.md](DESIGN.md) describes the kinds. Each milestone lands with headless
 tests, offscreen renders in the classic and Fluent themes, and a desktop check
@@ -156,11 +158,21 @@ share the layout's types.
       chart objects, drawn by one chart renderer in documents, sheets and
       slides.
 - [ ] OpenDocument presentations (`.odp`).
-- [ ] Editing of OpenDocument texts.
+- [x] Editing through fortdoc's `editable_t`: typing, deleting, splitting
+      and joining paragraphs, run and paragraph properties and styles, saved
+      by patching only the edited elements, for Word and OpenDocument texts.
+- [ ] OpenDocument editing of tracked changes, lists, tables, rows and
+      pictures, and page breaks.
+- [ ] Writers from the model for Save as, conversion between Word and
+      OpenDocument and new documents, on fortstd's XML writer.
 - [ ] tx's model on fortdoc's.
 
 Acceptance: a document's layout does not depend on whether its content came
-from Office XML or OpenDocument.
+from Office XML or OpenDocument. Every Word and OpenDocument text of the
+reference corpora that opens saves unchanged byte for byte, and after typing,
+formatting, splitting and joining a paragraph only that paragraph's element
+and its styles change and the file reads back as edited. A file written from
+the model in either format reads back as the same model.
 
 ## O7: workbooks printed as Excel and LibreOffice print them
 

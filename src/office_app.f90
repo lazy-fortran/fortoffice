@@ -12,13 +12,12 @@ module office_app
     use fortui_layout, only: layout_available
     use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions, &
         docx_kind_headings, docx_kind_go_para
-    use fortooxml, only: rprops_t, docx_font
+    use fortooxml, only: rprops_t, docx_font, docx_t
     use office_blank, only: blank_docx
     use fortui_print, only: print_document, print_result_t, PRINT_OK
     use office_pdf, only: export_pdf
     use iso_fortran_env, only: int8
     use office_prefs, only: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, recovery_ready
-    use fortooxml, only: docx_save
     implicit none
     private
 
@@ -133,7 +132,7 @@ contains
         if (.not. recovery_ready()) return
         select type (d => w%doc)
         type is (docx_kind_t)
-            call docx_save(d%doc, recovery_path(d%path), st)
+            call d%doc%save(recovery_path(d%path), st)
         end select
     end subroutine autosave
 
@@ -658,12 +657,13 @@ contains
             "14", "16", "18", "20", "22", "24", "28", "36", "48", "72"]
         character(len=16), parameter :: COLOURS(8) = [character(len=16) :: "Automatic", "Black", "Dark red", &
             "Red", "Orange", "Green", "Blue", "Purple"]
-        character(len=6), parameter :: HEXES(8) = [character(len=6) :: "auto", "000000", "C00000", "FF0000", &
+        character(len=6), parameter :: HEXES(8) = [character(len=6) :: "", "000000", "C00000", "FF0000", &
             "FFC000", "00B050", "0070C0", "7030A0"]
         character(len=16), parameter :: MARKS(6) = [character(len=16) :: "No highlight", "Yellow", "Green", &
             "Cyan", "Magenta", "Light grey"]
-        character(len=12), parameter :: MARK_NAMES(6) = [character(len=12) :: "none", "yellow", "green", "cyan", &
-            "magenta", "lightGray"]
+        ! Word's highlight colours of these names, "" none
+        character(len=6), parameter :: MARK_HEXES(6) = [character(len=6) :: "", "FFFF00", "00FF00", "00FFFF", &
+            "FF00FF", "C0C0C0"]
         type(rprops_t) :: rp
         type(status_t) :: st
         character(len=24), allocatable :: fams(:)
@@ -673,7 +673,13 @@ contains
         select type (d => w%doc)
         type is (docx_kind_t)
             rp = docx_kind_rp(d)
-            fam = docx_font(d%doc, rp)
+            ! Word resolves theme fonts; OpenDocument names the family
+            select type (doc => d%doc)
+            type is (docx_t)
+                fam = docx_font(doc, rp)
+            class default
+                fam = trim(rp%font)
+            end select
             ! the list with the text's own family where it is not in it
             f = findloc(FAMILIES, fam, 1)
             if (f == 0 .and. len_trim(fam) > 0) then
@@ -689,23 +695,12 @@ contains
                 if (buf(len_trim(buf) - 1:len_trim(buf)) == ".0") buf = buf(1:len_trim(buf) - 2)
                 if (trim(SIZES(k)) == trim(buf)) z = k
             end do
-            if (dropdown("size", SIZES, z, width=56.0)) call run_command(w, "format.size:" // &
-                half_points(SIZES(z)), st)
+            if (dropdown("size", SIZES, z, width=56.0)) call run_command(w, "format.size:" // trim(SIZES(z)), st)
             pick = menu("colour", "A", COLOURS, icon="pen")
             if (pick > 0) call run_command(w, "format.color:" // trim(HEXES(pick)), st)
             pick = menu("highlight", "", MARKS, icon="eraser")
-            if (pick > 0) call run_command(w, "format.highlight:" // trim(MARK_NAMES(pick)), st)
+            if (pick > 0) call run_command(w, "format.highlight:" // trim(MARK_HEXES(pick)), st)
         end select
-    contains
-        function half_points(pt) result(s)
-            character(*), intent(in) :: pt
-            character(len=:), allocatable :: s
-            real :: v
-            integer :: ios
-            read (pt, *, iostat=ios) v
-            if (ios /= 0) v = 11.0
-            s = itoa(nint(2.0 * v))
-        end function half_points
     end subroutine font_pickers
 
     subroutine run_command(w, id, st)

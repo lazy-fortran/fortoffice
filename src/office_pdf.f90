@@ -7,7 +7,7 @@ module office_pdf
     !! unless cropped; others are decoded and written as pixels.
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, str_to_bytes
-    use fortooxml, only: docx_t, package_part
+    use fortdoc, only: document_t
     use fortpdf, only: pdf_t, pdf_page, pdf_rect, pdf_text, pdf_font_file, pdf_image_rgba, &
         pdf_image_jpeg, pdf_draw_image, pdf_save, pdf_restore, pdf_clip_rect, pdf_write
     use fortimg, only: image_t, image_decode, image_convert
@@ -24,7 +24,7 @@ contains
 
     subroutine export_pdf(d, L, path, st)
         !! The pages of layout L of document d written to `path`.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(layout_t), intent(in) :: L
         character(*), intent(in) :: path
         type(status_t), intent(out) :: st
@@ -156,7 +156,7 @@ contains
             id = image_ids(k)
             if (id >= 0) return
             id = 0
-            call package_part(d%pkg, trim(L%images(k)), data, rst)
+            call d%image(trim(L%images(k)), data, rst)
             if (rst%ok() .and. len(data) > 3) then
                 bytes = str_to_bytes(data)
                 ! JPEG files as they are, unless EXIF would turn them

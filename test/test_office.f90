@@ -56,6 +56,8 @@ program test_office
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
     use office_docx, only: docx_kind_headings, docx_kind_go_para
+    use fortdoc, only: doc_para_text, doc_body_paras, ALIGN_CENTER
+    use fortodf, only: odt_t, odt_open_file
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
         docx_kind_spell, docx_kind_suggestions, docx_kind_caret_x
     use ooxml_sample, only: docx_sample
@@ -94,6 +96,7 @@ program test_office
     call check_sheets()
     call check_selection()
     call check_editing()
+    call check_odt_editing()
     call check_table_editing()
     call check_editor_commands()
     call check_spelling()
@@ -561,6 +564,45 @@ contains
             "no comments in the final view")
     end subroutine check_markup
 
+    subroutine check_odt_editing()
+        !! An OpenDocument text edited through the same commands as a Word
+        !! document: typing, bold, centring, undo, saved and read again.
+        type(docx_kind_t) :: k
+        type(odt_t) :: o
+        type(status_t) :: st
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        character(*), parameter :: NS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" ' // &
+            'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" ' // &
+            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" ' // &
+            'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"'
+        call zip_add(z, "mimetype", str_to_bytes("application/vnd.oasis.opendocument.text"), 0)
+        call zip_add(z, "content.xml", str_to_bytes('<office:document-content ' // NS // '><office:body>' // &
+            '<office:text><text:p>one two</text:p><text:p>three</text:p></office:text></office:body>' // &
+            '</office:document-content>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/edit.odt", bytes, st)
+        call k%open(dir // "/edit.odt", st)
+        call check(st%ok() .and. k%words == 3, "an OpenDocument text opens for editing")
+        call docx_kind_caret(k, 1, 3)
+        call docx_kind_edit(k, "type", ",")
+        call check(doc_para_text(k%doc, 1) == "one, two", "typing into an OpenDocument text")
+        call docx_kind_caret(k, 1, 0)
+        call docx_kind_caret(k, 1, 3, extend=.true.)
+        call k%run("format.bold", st)
+        call check(k%doc%runs(k%doc%paras(1)%first_run)%rp%bold == 1 .and. doc_para_text(k%doc, 1) == "one, two", &
+            "bold in an OpenDocument text")
+        call k%run("format.align_center", st)
+        call check(k%doc%paras(1)%pp%align == ALIGN_CENTER, "centred")
+        call k%run("edit.undo", st)
+        call check(k%doc%paras(1)%pp%align /= ALIGN_CENTER .and. k%doc%runs(k%doc%paras(1)%first_run)%rp%bold == 1, &
+            "undo in an OpenDocument text")
+        call k%save(dir // "/edited.odt", st)
+        call odt_open_file(dir // "/edited.odt", o, st)
+        call check(st%ok() .and. doc_para_text(o, 1) == "one, two" .and. &
+            o%runs(o%paras(1)%first_run)%rp%bold == 1, "the saved OpenDocument text holds the edits")
+    end subroutine check_odt_editing
+
     subroutine check_editing()
         !! Typing, Backspace, Enter and joining paragraphs at the caret, typing
         !! into an empty paragraph and over a selection, undo and redo, and
@@ -570,6 +612,7 @@ contains
         type(docx_t) :: e
         type(status_t) :: st
         type(command_t), allocatable :: cmds(:)
+        character(len=:), allocatable :: name1, text1
         real :: x0, x1, x2
         call write_file(dir // "/edit.docx", docx(para("ab cd") // para(""), "Liberation Serif"), st)
         call k%open(dir // "/edit.docx", st)
@@ -602,31 +645,31 @@ contains
         call docx_kind_edit(k, "back", "")
         call docx_kind_caret(k, 1, 2)
         call docx_kind_edit(k, "type", "X")
-        call check(docx_para_text(k%doc, 1) == "abX cd", "typing at the caret")
+        call check(doc_para_text(k%doc, 1) == "abX cd", "typing at the caret")
         call docx_kind_edit(k, "type", "Y")
-        call check(docx_para_text(k%doc, 1) == "abXY cd", "the caret follows the typed text")
+        call check(doc_para_text(k%doc, 1) == "abXY cd", "the caret follows the typed text")
         call docx_kind_edit(k, "back", "")
         call docx_kind_edit(k, "back", "")
-        call check(docx_para_text(k%doc, 1) == "ab cd", "Backspace deletes before the caret")
+        call check(doc_para_text(k%doc, 1) == "ab cd", "Backspace deletes before the caret")
         call docx_kind_edit(k, "split", "")
-        call check(k%doc%n_paras == 3 .and. docx_para_text(k%doc, 1) == "ab" .and. &
-            docx_para_text(k%doc, 2) == " cd", "Enter splits the paragraph")
+        call check(k%doc%n_paras == 3 .and. doc_para_text(k%doc, 1) == "ab" .and. &
+            doc_para_text(k%doc, 2) == " cd", "Enter splits the paragraph")
         call docx_kind_edit(k, "back", "")
-        call check(k%doc%n_paras == 2 .and. docx_para_text(k%doc, 1) == "ab cd", &
+        call check(k%doc%n_paras == 2 .and. doc_para_text(k%doc, 1) == "ab cd", &
             "Backspace at a paragraph's start joins it to the one before")
         call docx_kind_caret(k, 2, 0)
         call docx_kind_edit(k, "type", "Z")
-        call check(docx_para_text(k%doc, 2) == "Z", "typing into an empty paragraph")
+        call check(doc_para_text(k%doc, 2) == "Z", "typing into an empty paragraph")
         call k%run("edit.undo", st)
-        call check(docx_para_text(k%doc, 2) == "", "undo")
+        call check(doc_para_text(k%doc, 2) == "", "undo")
         call k%run("edit.redo", st)
-        call check(docx_para_text(k%doc, 2) == "Z", "redo")
+        call check(doc_para_text(k%doc, 2) == "Z", "redo")
         call docx_kind_caret(k, 1, 0)
         call docx_kind_caret(k, 1, 2, extend=.true.)
         call docx_kind_edit(k, "type", "Q")
-        call check(docx_para_text(k%doc, 1) == "Q cd", "typing replaces the selection")
+        call check(doc_para_text(k%doc, 1) == "Q cd", "typing replaces the selection")
         call docx_kind_edit(k, "forward", "")
-        call check(docx_para_text(k%doc, 1) == "Qcd", "Delete removes the character after the caret")
+        call check(doc_para_text(k%doc, 1) == "Qcd", "Delete removes the character after the caret")
         call docx_kind_caret(k, 1, 0)
         call docx_kind_caret(k, 1, 2, extend=.true.)
         call k%run("format.bold", st)
@@ -638,21 +681,22 @@ contains
         call k%run("edit.undo", st)
         call check(k%doc%runs(k%doc%paras(1)%first_run)%rp%bold == 1, "formatting is undone")
         call k%run("format.style.heading1", st)
-        call check(index(k%doc%parts(1)%xml%text, '<w:pStyle w:val="Heading1"/>') > 0, &
+        call k%doc%part_text(1, name1, text1)
+        call check(index(text1, '<w:pStyle w:val="Heading1"/>') > 0, &
             "a heading style on the selected paragraph")
         call k%run("edit.undo", st)
         call k%run("edit.undo", st)
         call k%run("review.track", st)
         call docx_kind_caret(k, 1, 0)
         call docx_kind_edit(k, "type", "N")
-        call check(docx_para_text(k%doc, 1) == "NQcd" .and. k%doc%runs(k%doc%paras(1)%first_run)%change == &
+        call check(doc_para_text(k%doc, 1) == "NQcd" .and. k%doc%runs(k%doc%paras(1)%first_run)%change == &
             CHANGE_INSERT .and. len_trim(k%doc%runs(k%doc%paras(1)%first_run)%author) > 0, &
             "typing while tracking is an insertion by the author")
         call docx_kind_edit(k, "forward", "")
         call check(any(k%doc%runs(1:k%doc%n_runs)%change == CHANGE_DELETE), &
             "Delete while tracking marks the text deleted")
         call k%run("review.reject_all", st)
-        call check(docx_para_text(k%doc, 1) == "Qcd" .and. all(k%doc%runs(1:k%doc%n_runs)%change == CHANGE_NONE), &
+        call check(doc_para_text(k%doc, 1) == "Qcd" .and. all(k%doc%runs(1:k%doc%n_runs)%change == CHANGE_NONE), &
             "rejecting all changes restores the text")
         call k%run("review.track", st)
         call k%save(dir // "/edited.docx", st)
@@ -681,19 +725,19 @@ contains
         call docx_kind_caret(k, 1, 0)
         call docx_kind_edit(k, "next_cell", "")
         call docx_kind_edit(k, "type", "X")
-        call check(docx_para_text(k%doc, 2) == "Xb", "Tab moves to the next cell")
+        call check(doc_para_text(k%doc, 2) == "Xb", "Tab moves to the next cell")
         call docx_kind_edit(k, "previous_cell", "")
         call docx_kind_edit(k, "type", "Y")
-        call check(docx_para_text(k%doc, 1) == "Ya", "Shift+Tab moves to the cell before")
+        call check(doc_para_text(k%doc, 1) == "Ya", "Shift+Tab moves to the cell before")
         call docx_kind_edit(k, "next_cell", "")
         call docx_kind_edit(k, "next_cell", "")
         call check(k%doc%n_paras == n + 2, "Tab in the last cell adds a row")
         call docx_kind_edit(k, "type", "Z")
-        call check(docx_para_text(k%doc, 3) == "Z", "and goes to its first cell")
+        call check(doc_para_text(k%doc, 3) == "Z", "and goes to its first cell")
         call k%run("table.delete_row", st)
         call check(k%doc%n_paras == n, "the row deleted")
         call k%run("table.insert_row_above", st)
-        call check(k%doc%n_paras == n + 2 .and. docx_para_text(k%doc, 1) == "", "a row inserted above")
+        call check(k%doc%n_paras == n + 2 .and. doc_para_text(k%doc, 1) == "", "a row inserted above")
         allocate (img%pixels(4, 2000, 10))
         img%width = 2000
         img%height = 10
@@ -757,15 +801,15 @@ contains
         call k%run("format.grow", st)
         call check(k%doc%runs(k%doc%paras(2)%first_run)%rp%size == 22, "10 pt text grows to 11 pt")
         call k%run("format.font:Arial", st)
-        call k%run("format.size:28", st)
+        call k%run("format.size:14", st)
         call k%run("format.color:FF0000", st)
-        call k%run("format.highlight:yellow", st)
+        call k%run("format.highlight:FFFF00", st)
         associate (rp => k%doc%runs(k%doc%paras(2)%first_run)%rp)
             call check(trim(rp%font) == "Arial" .and. rp%size == 28 .and. rp%color == int(z'FF0000') .and. &
                 rp%highlight == int(z'FFFF00'), "family, size, colour and highlight of the selection")
         end associate
         call k%run("edit.cut", st)
-        call check(docx_para_text(k%doc, 2) == " five", "cut removes the selection")
+        call check(doc_para_text(k%doc, 2) == " five", "cut removes the selection")
         call docx_kind_caret(k, 3, 0)
         call k%run("insert.page_break", st)
         found = .false.
@@ -781,7 +825,7 @@ contains
         call k%run("format.numbering", st)
         call check(k%doc%paras(1)%label == "1.", "a paragraph numbered")
         call k%replace("five", "5", .true., n)
-        call check(n == 1 .and. docx_para_text(k%doc, 2) == " 5", "replace all")
+        call check(n == 1 .and. doc_para_text(k%doc, 2) == " 5", "replace all")
         n = k%doc%n_tables
         call k%run("insert.table", st)
         call check(k%doc%n_tables == n + 1, "a table inserted")
@@ -820,7 +864,7 @@ contains
         call docx_kind_suggestions(k, words, n)
         call check(any(words(1:n) == "This"), "a suggestion for a misspelled word")
         call k%run("spell.replace:This", st)
-        call check(index(docx_para_text(k%doc, 1), "This is ") == 1, "a suggestion replaces the word")
+        call check(index(doc_para_text(k%doc, 1), "This is ") == 1, "a suggestion replaces the word")
     end subroutine check_spelling
 
     logical function marked(k, text)
@@ -2179,15 +2223,15 @@ contains
         call docx_kind_caret(k, 2, 6)
         call k%run("edit.paste", st)
         call check(k%doc%n_paras == n + 1, "the pasted paragraphs are kept")
-        call check(docx_para_text(k%doc, 2) == "strongone two" .and. docx_para_text(k%doc, 3) == &
-            "three & four", "their text, spaces and entities: " // docx_para_text(k%doc, 2))
+        call check(doc_para_text(k%doc, 2) == "strongone two" .and. doc_para_text(k%doc, 3) == &
+            "three & four", "their text, spaces and entities: " // doc_para_text(k%doc, 2))
         bold_runs = 0
         do j = k%doc%paras(3)%first_run, k%doc%paras(3)%first_run + k%doc%paras(3)%n_runs - 1
             if (k%doc%runs(j)%text == "three" .and. k%doc%runs(j)%rp%italic > 0) bold_runs = bold_runs + 1
         end do
         call check(bold_runs == 1, "italic from a span's style")
         call k%run("edit.undo", st)
-        call check(k%doc%n_paras == n .and. docx_para_text(k%doc, 2) == "strong", "one undo takes it all back")
+        call check(k%doc%n_paras == n .and. doc_para_text(k%doc, 2) == "strong", "one undo takes it all back")
         call ui_shutdown()
     end subroutine check_clipboard
 

@@ -1,12 +1,15 @@
 module office_picture
     !! The pixels of a document's picture part: images and metafiles through
-    !! fortimg, charts drawn from their chart part at the size they stand in.
+    !! fortimg, charts (DrawingML or OpenDocument) drawn from their chart part at the size they stand in.
     use iso_fortran_env, only: int8
     use fortstd, only: str_to_bytes
     use fortimg, only: image_t, image_decode, metafile_decode
     use fortooxml, only: document_t
     use office_metatext, only: metatext_install
-    use office_chart, only: is_chart, chart_emf
+    use office_chart, only: is_chart, chart_emf, model_emf
+    use fortodf, only: odf_chart_read, is_odf_chart
+    use fortdoc_chart, only: chart_t
+    use fortstd, only: status_t
     use office_diagram, only: is_diagram, diagram_emf
     implicit none
     private
@@ -23,8 +26,14 @@ contains
         type(image_t), intent(out) :: img
         integer, intent(out) :: status
         integer(int8), allocatable :: emf(:)
+        type(chart_t) :: chart
+        type(status_t) :: st
         call metatext_install()
-        if (is_chart(data)) then
+        if (is_odf_chart(data)) then
+            call odf_chart_read(data, chart, st)
+            call model_emf(chart, max(w, 10.0), max(h, 10.0), emf)
+            call metafile_decode(emf, img, status, max_side=max(64, nint(2.1 * max(w, h))))
+        else if (is_chart(data)) then
             call chart_emf(data, d%theme_colors, max(w, 10.0), max(h, 10.0), emf)
             ! about 150 dots per inch
             call metafile_decode(emf, img, status, max_side=max(64, nint(2.1 * max(w, h))))

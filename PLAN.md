@@ -211,3 +211,39 @@ Precedes O4: the sheet kind's grid view reuses this layout.
 
 Acceptance: printed pages match Excel's PDF for Excel workbooks and
 LibreOffice's PDF for OpenDocument workbooks.
+
+## O8: Punchy, the assistant
+
+Punchy is a punch card with a face that sits in the corner of the window,
+reacts to what the user does, offers help and does any task through a local
+model. Outside agents get the same commands through MCP and a local API.
+
+- [ ] The character: an 80-column card with punched holes as eyes and mouth,
+      in poses (idle, blink, wave, think, point, celebrate, sleep, puzzled)
+      drawn as vector paths and animated on the window's timer only while it
+      moves; still where the system asks for reduced motion.
+- [ ] Idle antics every 20 to 60 seconds, and reactions to saving, printing,
+      large deletions, undo, spelling errors, pauses and closing.
+- [ ] One list of named commands with typed arguments that menus, toolbar,
+      keys, Punchy, MCP and the API all run; each run is one undo step.
+- [ ] `fortoffice mcp` attached to the running window or headless: tools to
+      list and run commands, read structure, text, selection and page images,
+      and list open documents. The same calls over HTTP on 127.0.0.1 with a
+      token, and through the C interface.
+- [ ] Punchy's model: any OpenAI-compatible local endpoint with tool calls,
+      set in the preferences, with the selection, outline and page as context
+      and the command list as tools; answers stream into the bubble.
+- [ ] Safety: Punchy's edits are tracked changes by "Punchy" and one undo
+      step per request; reading is free, saving and opening other files ask
+      once per document, anything that leaves the machine asks each time; no
+      shell; files only in allowed folders; a log of every command run.
+- [ ] Help nobody asked for: a letter, a hand-typed list, a repeated word, a
+      table made of tabs; an ignored hint returns once, then stops. A
+      cheekiness setting: calm (reactions only), playful (default), full card.
+- [ ] Hiding files Punchy away in the card drawer; the Help menu brings it
+      back.
+
+Acceptance: a headless test drives each command through Punchy, MCP, HTTP
+and C with the same result; a denied permission blocks every path; a
+scripted model server runs the reference tasks deterministically, and a local
+model completes them on the desktop.

@@ -6,7 +6,7 @@ module office_layout
     !! serves the desktop (fortfont), a browser host and tests. Every text item
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
-    use fortdoc, only: SHAPE_PICTURE, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
+    use fortdoc, only: SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
         HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
@@ -2217,7 +2217,7 @@ contains
             y = real(s%y) / 12700.0
             w = real(s%cx) / 12700.0
             h = real(s%cy) / 12700.0
-            if (s%kind == SHAPE_PICTURE) then
+            if (s%kind == SHAPE_PICTURE .or. s%kind == SHAPE_CHART) then
                 if (len(s%image) > 0) call add_image(L, f%page, x, y, w, h, s%image, 0, 0)
                 return
             end if

@@ -1136,7 +1136,7 @@ contains
         !! whose text is anchored in the middle: one page of the slide's size,
         !! the box's fill, and the text's line centred in the box.
         use fortooxml, only: pptx_t, pptx_open
-        use fortdoc, only: shape_t, SHAPE_RECT, ANCHOR_MIDDLE, BLOCK_PARA, slide_t, doc_add_shape, doc_add_para, &
+        use fortdoc, only: shape_t, SHAPE_RECT, SHAPE_CHART, ANCHOR_MIDDLE, BLOCK_PARA, slide_t, doc_add_shape, doc_add_para, &
             doc_add_run, doc_add_block, pprops_t, rprops_t
         type(pptx_t) :: d
         type(layout_t) :: lay
@@ -1171,6 +1171,17 @@ contains
         call check(abs(red_y - 36.0) < 1.0e-3 .and. abs(red_h - 72.0) < 1.0e-3, "a shape's fill at its frame")
         ! a 10 pt line 12 pt high centred in 72 pt: top at 30, baseline 8 below
         call check(abs(y_text - (36.0 + 30.0 + 8.0)) < 1.0e-2, "text anchored in the middle of its shape")
+        ! a chart: its part drawn as a picture in its frame
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_CHART, x=0_8, y=12700_8 * 300, cx=12700_8 * 200, &
+            cy=12700_8 * 100, image="ppt/charts/chart1.xml"))
+        d%slides(1)%shapes = [d%slides(1)%shapes, sh]
+        call layout_slides(d, m, lay)
+        red_y = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_IMAGE .and. abs(lay%items(i)%y - 300.0) < 1.0e-3 .and. &
+                abs(lay%items(i)%w - 200.0) < 1.0e-3) red_y = 1.0
+        end do
+        call check(red_y > 0, "a slide's chart in its frame")
     end subroutine check_slides
 
     subroutine check_sheets()

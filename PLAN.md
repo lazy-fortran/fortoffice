@@ -169,6 +169,14 @@ share the layout's types.
       OpenDocument formula objects read), page and column breaks inside a
       paragraph, note number formats and marks, and lists nested by level in
       both formats.
+- [x] Writers keep character spacing, width, kerning, languages and fonts per
+      script, links, tab stops, borders, cell margins and alignment, row
+      heights, comments, first-page and even-page headers and footers, and
+      sections (OpenDocument page styles and `text:section`s).
+- [x] Editing inside table cells, notes and headers.
+- [x] Word opens the written and edited files.
+- [ ] Overlapping comments: the model holds one comment per run, so a comment
+      covered by another keeps only its place.
 - [ ] tx's model on fortdoc's.
 
 Acceptance: a document's layout does not depend on whether its content came

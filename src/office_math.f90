@@ -38,8 +38,8 @@ module office_math
     end type mbox_t
 
     ! Word's math fonts first, then free ones with a MATH table
-    character(*), parameter :: CANDIDATES(6) = [character(24) :: "Cambria Math", "STIX Two Math", &
-        "Latin Modern Math", "DejaVu Math TeX Gyre", "Noto Sans Math", "TeX Gyre Termes Math"]
+    character(*), parameter :: CANDIDATES(7) = [character(24) :: "Cambria Math", "STIX Two Math", &
+        "STIX Math", "Latin Modern Math", "DejaVu Math TeX Gyre", "Noto Sans Math", "TeX Gyre Termes Math"]
 
     ! the math font, opened once
     type(font_t), save :: font

@@ -8,7 +8,7 @@ module office_docx
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
     use fortodf, only: odt_t, odt_open_file
-    use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file
+    use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale
     use fortooxml, only: docx_t, docx_open_file, package_part, edit_place_t, docx_insert, &
         docx_delete, docx_split, docx_restore, docx_save, docx_place_index, docx_place_at, RUN_TEXT, &
         docx_format, docx_para_style, docx_review, rprops_t, docx_insert_picture, docx_insert_row, &
@@ -135,6 +135,7 @@ contains
             call layout_sheets(self%odt, m, self%lay)
             self%words = 0
         else if (self%book) then
+            call locale_separators()
             call xlsx_open_file(path, self%xlsx, st)
             if (.not. st%ok()) return
             call layout_sheets(self%xlsx, m, self%lay)
@@ -1974,6 +1975,30 @@ contains
             end do
         end do
     end function word_count
+
+    subroutine locale_separators()
+        !! Numbers in workbooks with the separators of the user's locale
+        !! (LC_ALL, LC_NUMERIC, LANG), as Excel takes them from Windows'.
+        character(len=64) :: v
+        integer :: k
+        character(*), parameter :: NBSP = achar(194) // achar(160)
+        v = ""
+        do k = 1, 3
+            call get_environment_variable(trim(merge("LC_ALL    ", "LC_NUMERIC", k == 1)), v)
+            if (k == 3) call get_environment_variable("LANG", v)
+            if (len_trim(v) > 0 .and. v /= "C" .and. v /= "POSIX") exit
+        end do
+        select case (v(1:min(5, len_trim(v))))
+        case ("de_AT", "fr_FR", "fr_BE", "cs_CZ", "pl_PL", "sv_SE", "nb_NO", "fi_FI", "ru_RU")
+            call excel_locale(",", NBSP)
+        case ("de_CH")
+            call excel_locale(".", "'")
+        case ("de_DE", "de_LU", "it_IT", "es_ES", "nl_NL", "pt_BR", "da_DK", "nl_BE")
+            call excel_locale(",", ".")
+        case default
+            call excel_locale(".", ",")
+        end select
+    end subroutine locale_separators
 
     logical function ends_with(s, tail)
         !! s ends with `tail`, letters in any case.

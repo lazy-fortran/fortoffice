@@ -1226,6 +1226,19 @@ contains
                 .and. abs(lay%items(i)%w - 100.0) < 1.0e-3) xt = 1.0
         end do
         call check(xt > 0, "a sheet's chart at its place on the page")
+        ! a chart wider than the page: its left share on the first page, the
+        ! rest on the next
+        d%shapes(d%sheets(1)%shapes(1))%cx = 800_int64 * 12700
+        call layout_sheets(d, m, lay)
+        xt = 0.0
+        xn = 0.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_IMAGE) cycle
+            if (lay%items(i)%page == 1) xt = lay%items(i)%crop(3)
+            if (lay%items(i)%page == 2) xn = lay%items(i)%crop(1)
+        end do
+        call check(size(lay%pages) == 2 .and. xt > 0.0 .and. abs(xt + xn - 1.0) < 1.0e-3, &
+            "a wide chart shared between two pages")
         deallocate (d%sheets(1)%shapes)
         ! two sheets with a header of page fields; a cell of two paragraphs
         d%sheets = [d%sheets(1), d%sheets(1)]

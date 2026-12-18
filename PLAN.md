@@ -175,8 +175,15 @@ share the layout's types.
       sections (OpenDocument page styles and `text:section`s).
 - [x] Editing inside table cells, notes and headers.
 - [x] Word opens the written and edited files.
-- [ ] Overlapping comments: the model holds one comment per run, so a comment
-      covered by another keeps only its place.
+- [x] Comments whose ranges overlap, and comments on no text at a
+      paragraph's end.
+- [x] Writers keep tracked changes: inserted and deleted text, equations and
+      paragraph marks. OpenDocument joins paragraphs at a deleted mark as
+      LibreOffice does, and the reader splits them again.
+- [ ] A paragraph that holds only an inserted page break: OpenDocument has
+      no page-break character, so its insertion is lost.
+- [ ] Editing a paragraph that a deleted mark joins in OpenDocument: both
+      paragraphs share one element, and edits refuse them.
 - [ ] tx's model on fortdoc's.
 
 Acceptance: a document's layout does not depend on whether its content came

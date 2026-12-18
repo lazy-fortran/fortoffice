@@ -18,16 +18,16 @@ source-form = "free"
 [dependencies]
 fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "b4fd5052207c8229775782816e6138fcbf94fa1b" }
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "e1d8effa5f4eb5acdd9d69e78cf1f3a03f392548" }
-fortdoc = { git = "https://github.com/lazy-fortran/fortdoc.git", rev = "6e6285ddd415eed4b5212802915d8a87b8d1bb5d" }
-fortodf = { git = "https://github.com/lazy-fortran/fortodf.git", rev = "2761cbb2924ced9aaa37a09e0668f73fdf83ac48" }
-fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "4f1545b1005b7d8a76ffd44256da711d93ba0d5b" }
+fortdoc = { git = "https://github.com/lazy-fortran/fortdoc.git", rev = "b4e4bf2955aa14258b2850ffd499df811cc11e86" }
+fortodf = { git = "https://github.com/lazy-fortran/fortodf.git", rev = "0c0fdce8d2e3b1a6db7c82cc3e86140f49f2307a" }
+fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "330dcdfeee001636c414f19c5a72f3ed52642cc2" }
 forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "57f70c24a797a2989fb891d9f47dc8be1ee9aadf" }
-fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "e3ec8a602a65f991dfca38bf2bdcfdb683e739b0" }
-fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "03494fa9b7eab68fc4136bae0293c5dbeab33960" }
-fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "26a7b084fe2b2fe00f9a414bfbedb118c674625b" }
+fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "beef315a0276239e5ee17c79272d63fc8c6980fa" }
+fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "567238234d9345e087ab7a6f3866e4ee98f50a25" }
+fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "1051e4db01d67e20da66a5a037c84ab2b36b3396" }
 fortfont = { git = "https://github.com/lazy-fortran/fortfont.git", rev = "73ec396c67ed481d958df6040293623b4a8db54d" }
-fortmath = { git = "https://github.com/lazy-fortran/fortmath.git", rev = "044f4182b4b4595d083fd1b9b85914e1c860024c" }
-fortpdf = { git = "https://github.com/lazy-fortran/fortpdf.git", rev = "d6cce7a7bbc796cf4a9183f5062cdd2235f70380" }
+fortmath = { git = "https://github.com/lazy-fortran/fortmath.git", rev = "559692bd3734adf708c523d867145f2ef79282e7" }
+fortpdf = { git = "https://github.com/lazy-fortran/fortpdf.git", rev = "8517d12997b2a3633bf3b760956f001926f0804f" }
 
 [features]
 platform.macos.preprocess.cpp.macros = ["__APPLE__"]

@@ -1,2 +1,2 @@
-# a font with a MATH table for the equation layout checks
-fonts-texgyre-math
+# a font with a MATH table, in /usr/share/fonts, for the equation layout checks
+fonts-stix

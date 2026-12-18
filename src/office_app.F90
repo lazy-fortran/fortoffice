@@ -7,7 +7,9 @@ module office_app
     use fortstd, only: status_t, read_file
     use forthost, only: kind_t, command_t, kind_open, kind_register, kind_handles
     use fortui
+#ifndef __EMSCRIPTEN__
     use fortui_backends, only: ui_window_open
+#endif
     use fortui_files, only: file_name, file_parent
     use fortui_layout, only: layout_available
     use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions, &
@@ -17,7 +19,7 @@ module office_app
     use office_blank, only: blank_docx
     use fortui_print, only: print_document, print_result_t, PRINT_OK
     use office_pdf, only: export_pdf
-    use iso_fortran_env, only: int8
+    use iso_fortran_env, only: int8, int64
     use office_prefs, only: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, recovery_ready, &
         setting_get, setting_set, log_action
     use office_api, only: api_request_t, api_open, api_take, api_answer
@@ -29,6 +31,9 @@ module office_app
     use fortdoc, only: doc_body_paras, doc_para_text
     implicit none
     private
+#ifndef __EMSCRIPTEN__
+    public :: office_run
+#endif
 
     type, public :: office_window_t
         type(ui_window_t) :: ui
@@ -85,7 +90,7 @@ module office_app
         "format.justify", "format.bullets", "format.numbering", "format.outdent", "format.indent", "|", &
         "insert.picture", "insert.table", "view.zoom_out", "view.zoom_in"]
 
-    public :: app_setup, app_open, app_frame, office_run, app_ask, app_answer, app_text, app_command
+    public :: app_setup, app_open, app_frame, app_ask, app_answer, app_text, app_command
 
 contains
 
@@ -349,7 +354,12 @@ contains
         integer(int8), allocatable :: bytes(:)
         type(status_t) :: st
         integer :: k
+#ifdef __EMSCRIPTEN__
+        ! in a browser the page's own server passes the model on
+        w%brain%endpoint = setting_get("punchy.endpoint", "v1")
+#else
         w%brain%endpoint = setting_get("punchy.endpoint", "http://127.0.0.1:8080/v1")
+#endif
         w%brain%model = setting_get("punchy.model", "qwen")
         w%brain%key = ""
         key_file = setting_get("punchy.key_file", "")
@@ -741,6 +751,7 @@ contains
         end if
     end subroutine window_frame
 
+#ifndef __EMSCRIPTEN__
     subroutine office_run(paths, stat)
         !! Run the multi-window desktop application for `paths` (or one empty
         !! window when `paths` is empty). Each document lives in its own window
@@ -873,6 +884,7 @@ contains
             if (len_trim(path) > 0) call window_open_doc(list(count)%w, trim(path))
         end subroutine spawn_window
     end subroutine office_run
+#endif
 
     logical function unsaved(w)
         type(office_window_t), intent(in) :: w
@@ -1047,9 +1059,11 @@ contains
         character(len=:), allocatable :: tmp
         character(len=1024) :: dir
         integer :: n, u, ios
+        integer(int64) :: stamp
         call get_environment_variable("TMPDIR", dir, n)
         if (n == 0) dir = "/tmp"
-        write (dir, '(a,a,i0,a)') trim(dir), "/fortoffice-print-", getpid(), ".pdf"
+        call system_clock(stamp)
+        write (dir, '(a,a,i0,a)') trim(dir), "/fortoffice-print-", stamp, ".pdf"
         tmp = trim(dir)
         select type (d => w%doc)
         type is (docx_kind_t)

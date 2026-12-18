@@ -1568,8 +1568,12 @@ contains
         integer, allocatable :: at(:, :), owner(:, :)
         real, allocatable :: cw(:), rh(:), cx(:), ry(:)
         real :: scale, availw, availh, totalw, totalh, x0, y0, used
-        integer, allocatable :: col_start(:), row_start(:)
-        if (sh%n_cells == 0) return
+        integer, allocatable :: col_start(:), row_start(:), page_of(:, :)
+        real, allocatable :: origin(:, :, :)
+        if (sh%n_cells == 0 .and. .not. allocated(sh%shapes)) return
+        if (sh%n_cells == 0 .and. allocated(sh%shapes)) then
+            if (size(sh%shapes) == 0) return
+        end if
         ! the range: the print area, else the cells with content or format
         if (all(sh%area > 0)) then
             r0 = sh%area(1)
@@ -1600,6 +1604,15 @@ contains
             ! Excel prints from the first row and column
             r0 = 1
             c0 = 1
+            ! and as far as its charts and pictures reach
+            if (allocated(sh%shapes)) then
+                do j = 1, size(sh%shapes)
+                    associate (s => d%shapes(sh%shapes(j)))
+                        c1 = max(c1, track_at(sh%col_width, sh%col_hidden, sh%default_width, (s%x + s%cx) / 12700.0))
+                        r1 = max(r1, track_at(sh%row_height, sh%row_hidden, sh%default_height, (s%y + s%cy) / 12700.0))
+                    end associate
+                end do
+            end if
         end if
         nr = r1 - r0 + 1
         nc = c1 - c0 + 1
@@ -1670,6 +1683,7 @@ contains
             used = used + rh(r) * scale
         end do
         row_start = [row_start, nr + 1]
+        allocate (page_of(size(col_start) - 1, size(row_start) - 1), origin(2, size(col_start) - 1, size(row_start) - 1))
         ! pages down, then over (Excel's default), or over, then down
         do j = 1, (size(col_start) - 1) * (size(row_start) - 1)
             if (sh%across) then
@@ -1698,8 +1712,36 @@ contains
                     ry(r + 1) = ry(r) + rh(r) * scale
                 end do
                 call sheet_page(d, m, L, sh, page, at, owner, r0, c0, rr0, rr1, cr0, cr1, cx, ry, scale)
+                page_of(pc, pr) = page
+                origin(:, pc, pr) = [cx(cr0), ry(rr0)]
         end do
+        call sheet_shapes()
     contains
+        subroutine sheet_shapes()
+            !! Charts and pictures on the page of their top left corner.
+            integer :: k, ccol, crow, a, b
+            real :: xs, ys, left, top
+            if (.not. allocated(sh%shapes)) return
+            do k = 1, size(sh%shapes)
+                associate (s => d%shapes(sh%shapes(k)))
+                    if (.not. allocated(s%image)) cycle
+                    if (len(s%image) == 0) cycle
+                    ! the shape's corner from the range's first cell, in points
+                    xs = s%x / 12700.0 - sum([(track(sh%col_width, sh%col_hidden, sh%default_width, c), c = 1, c0 - 1)])
+                    ys = s%y / 12700.0 - sum([(track(sh%row_height, sh%row_hidden, sh%default_height, r), r = 1, r0 - 1)])
+                    ccol = track_at(cw, [(.false., c = 1, nc)], sh%default_width, xs)
+                    crow = track_at(rh, [(.false., r = 1, nr)], sh%default_height, ys)
+                    if (ccol < 1 .or. crow < 1 .or. ccol > nc .or. crow > nr) cycle
+                    a = count(col_start(1:size(col_start) - 1) <= ccol)
+                    b = count(row_start(1:size(row_start) - 1) <= crow)
+                    left = sum(cw(1:col_start(a) - 1))
+                    top = sum(rh(1:row_start(b) - 1))
+                    call add_image(L, page_of(a, b), origin(1, a, b) + (xs - left) * scale, &
+                        origin(2, a, b) + (ys - top) * scale, s%cx / 12700.0 * scale, s%cy / 12700.0 * scale, &
+                        s%image, 0, 0)
+                end associate
+            end do
+        end subroutine sheet_shapes
         logical function formatted(style)
             integer, intent(in) :: style
             integer :: e
@@ -1775,6 +1817,31 @@ contains
             end do
         end subroutine band
     end subroutine sheet_header
+
+    real function track(sizes, hidden, default, k)
+        !! The width of column k (or the height of row k) in points.
+        real, intent(in) :: sizes(:), default
+        logical, intent(in) :: hidden(:)
+        integer, intent(in) :: k
+        track = default
+        if (k > size(sizes)) return
+        if (sizes(k) > 0) track = sizes(k)
+        if (hidden(k)) track = 0
+    end function track
+
+    integer function track_at(sizes, hidden, default, at) result(k)
+        !! The column (or row) holding the point `at` points from the first.
+        real, intent(in) :: sizes(:), default, at
+        logical, intent(in) :: hidden(:)
+        real :: edge
+        edge = 0.0
+        k = 1
+        do while (k < 1048576)
+            edge = edge + track(sizes, hidden, default, k)
+            if (edge > at) return
+            k = k + 1
+        end do
+    end function track_at
 
     subroutine header_sections(codes, page, pages, name, part)
         !! Excel's header codes as the text of the left, centre and right
@@ -1904,23 +1971,12 @@ contains
             h = ry(re + 1) - y
             if (.not. present(whole) .or. mg2 == 0) return
             do k = c0 + cr1, sh%merges(4, mg2)
-                w = w + track(sh%col_width, sh%col_hidden, k, sh%default_width) * scale
+                w = w + track(sh%col_width, sh%col_hidden, sh%default_width, k) * scale
             end do
             do k = r0 + rr1, sh%merges(3, mg2)
-                h = h + track(sh%row_height, sh%row_hidden, k, sh%default_height) * scale
+                h = h + track(sh%row_height, sh%row_hidden, sh%default_height, k) * scale
             end do
         end subroutine extent
-
-        real function track(sizes, hidden, k, default)
-            !! The width of column k (or the height of row k) in points.
-            real, intent(in) :: sizes(:), default
-            logical, intent(in) :: hidden(:)
-            integer, intent(in) :: k
-            track = default
-            if (k > size(sizes)) return
-            if (sizes(k) > 0) track = sizes(k)
-            if (hidden(k)) track = 0
-        end function track
 
         subroutine cell_text(j, r, c)
             integer, intent(in) :: j, r, c

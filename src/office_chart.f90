@@ -1,17 +1,21 @@
 module office_chart
-    !! Charts of Word documents (DrawingML chart parts) drawn from the values
-    !! cached in the part: line, column, bar, area, pie, doughnut and scatter
+    !! Charts of the common model (read by fortooxml from DrawingML chart
+    !! parts of Word, Excel and PowerPoint) drawn from their cached values: line, column, bar, area, pie, doughnut and scatter
     !! charts with their title, axes, gridlines and legend, laid out as Excel
     !! lays them out by default. The drawing is written as an EMF metafile,
     !! which fortimg turns into pixels like any other picture.
     use iso_fortran_env, only: int8
     use fortstd, only: status_t
-    use fortooxml, only: xml_doc_t, xml_parse, xml_local, xml_attr, xml_has_attr, xml_content, XML_ELEMENT
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+    use fortooxml, only: chart_read
+    use fortdoc_chart, only: model_chart_t => chart_t, CHART_LINE, CHART_RADAR, CHART_OTHER, CHART_COLUMN, &
+        CHART_BAR, CHART_AREA, CHART_PIE, CHART_DOUGHNUT, CHART_SCATTER, GROUP_CLUSTERED, GROUP_PERCENT, &
+        AT_NONE => LEGEND_NONE, AT_LEFT => LEGEND_LEFT, AT_TOP => LEGEND_TOP, AT_BOTTOM => LEGEND_BOTTOM
     use office_emf, only: emf_t, emf_begin, emf_end, line, polyline, polygon, rect, ellipse, text, advance
     implicit none
     private
 
-    public :: is_chart, chart_emf
+    public :: is_chart, chart_emf, model_emf
 
     type :: series_t
         character(len=:), allocatable :: name
@@ -47,285 +51,127 @@ contains
         is_chart = index(data(1:min(len(data), 600)), "chartSpace") > 0
     end function is_chart
 
-    subroutine chart_emf(data, accents, w, h, bytes)
-        !! The chart part `data` drawn into a w by h points EMF; `accents`
-        !! are the theme's six accent colours, which series take in turn.
+    subroutine chart_emf(data, theme, w, h, bytes)
+        !! The chart part `data` drawn into a w by h points EMF; `theme` holds
+        !! the theme's colours (dk1, lt1, dk2, lt2, accent1..6, hlink,
+        !! folHlink), whose accents series take in turn.
         character(*), intent(in) :: data
-        integer, intent(in) :: accents(6)
+        integer, intent(in) :: theme(12)
         real, intent(in) :: w, h
         integer(int8), allocatable, intent(out) :: bytes(:)
-        type(xml_doc_t) :: x
+        type(model_chart_t) :: m
         type(status_t) :: st
+        call chart_read(data, theme, m, st)
+        call model_emf(m, w, h, bytes)
+    end subroutine chart_emf
+
+    subroutine model_emf(m, w, h, bytes)
+        !! Chart m of the common model drawn into a w by h points EMF.
+        type(model_chart_t), intent(in) :: m
+        real, intent(in) :: w, h
+        integer(int8), allocatable, intent(out) :: bytes(:)
         type(chart_t) :: c
         type(emf_t) :: e
-        call xml_parse(data, x, st)
-        call read_chart(x, c, accents)
+        call from_model(m, c)
         call emf_begin(e, w, h)
         call draw(c, e, w, h)
         call emf_end(e)
         bytes = e%b(1:e%n)
-    end subroutine chart_emf
+    end subroutine model_emf
 
-    ! --- reading -------------------------------------------------------------
+    ! --- the model -----------------------------------------------------------
 
-    subroutine read_chart(x, c, accents)
-        type(xml_doc_t), intent(in) :: x
-        type(chart_t), intent(inout) :: c
-        integer, intent(in) :: accents(6)
-        integer :: chart, plot, k, t, s, n
+    subroutine from_model(m, c)
+        !! The drawing's view of a chart of the common model.
+        type(model_chart_t), intent(in) :: m
+        type(chart_t), intent(out) :: c
+        integer :: k, n, j
+        select case (m%kind)
+        case (CHART_LINE, CHART_RADAR, CHART_OTHER); c%kind = "line"
+        case (CHART_COLUMN, CHART_BAR); c%kind = "bar"
+        case (CHART_AREA); c%kind = "area"
+        case (CHART_PIE, CHART_DOUGHNUT); c%kind = "pie"
+        case (CHART_SCATTER); c%kind = "scatter"
+        end select
+        c%horizontal = m%kind == CHART_BAR
+        c%doughnut = m%kind == CHART_DOUGHNUT
+        c%stacked = m%grouping /= GROUP_CLUSTERED
+        c%percent = m%grouping == GROUP_PERCENT
+        c%gap = m%gap
         c%title = ""
+        if (allocated(m%title)) c%title = m%title
         c%val_title = ""
+        if (allocated(m%val_axis%title)) c%val_title = m%val_axis%title
         c%cat_format = ""
+        if (allocated(m%cat_axis%num_fmt)) c%cat_format = m%cat_axis%num_fmt
         c%val_format = ""
-        allocate (c%ser(0), c%cats(0), c%cat_num(0))
-        chart = find(x, 1, "chart")
-        if (chart == 0) return
-        t = child(x, chart, "title")
-        if (t > 0) c%title = rich_text(x, t)
-        plot = child(x, chart, "plotArea")
-        if (plot == 0) return
-        k = x%nodes(plot)%first
-        do while (k > 0)
-            if (x%nodes(k)%kind == XML_ELEMENT .and. c%kind == "") then
-                select case (xml_local(x, k))
-                case ("lineChart", "line3DChart")
-                    c%kind = "line"
-                case ("barChart", "bar3DChart")
-                    c%kind = "bar"
-                    c%horizontal = attr_val(x, child(x, k, "barDir")) == "bar"
-                case ("areaChart", "area3DChart")
-                    c%kind = "area"
-                case ("pieChart", "pie3DChart", "ofPieChart")
-                    c%kind = "pie"
-                case ("doughnutChart")
-                    c%kind = "pie"
-                    c%doughnut = .true.
-                case ("scatterChart")
-                    c%kind = "scatter"
-                end select
-                if (c%kind /= "") then
-                    c%stacked = index(attr_val(x, child(x, k, "grouping")), "tacked") > 0
-                    c%percent = attr_val(x, child(x, k, "grouping")) == "percentStacked"
-                    if (child(x, k, "gapWidth") > 0) c%gap = int_of(attr_val(x, child(x, k, "gapWidth")), 150)
-                    call read_series(x, k, c, accents)
-                end if
-            end if
-            k = x%nodes(k)%next
-        end do
-        ! axes: the value axis' range, format, gridlines and title; dates
-        k = x%nodes(plot)%first
-        do while (k > 0)
-            if (x%nodes(k)%kind == XML_ELEMENT) then
-                select case (xml_local(x, k))
-                case ("valAx")
-                    if (c%kind == "scatter" .and. attr_val(x, child(x, k, "axPos")) == "b") then
-                        k = x%nodes(k)%next
-                        cycle
-                    end if
-                    s = child(x, k, "scaling")
-                    if (child(x, s, "min") > 0) then
-                        c%have_min = .true.
-                        c%vmin = real_of(attr_val(x, child(x, s, "min")))
-                    end if
-                    if (child(x, s, "max") > 0) then
-                        c%have_max = .true.
-                        c%vmax = real_of(attr_val(x, child(x, s, "max")))
-                    end if
-                    c%gridlines = child(x, k, "majorGridlines") > 0
-                    c%val_deleted = attr_val(x, child(x, k, "delete")) == "1"
-                    if (child(x, k, "numFmt") > 0) c%val_format = xml_attr(x, child(x, k, "numFmt"), "formatCode")
-                    t = child(x, k, "title")
-                    if (t > 0) c%val_title = rich_text(x, t)
-                case ("catAx", "dateAx")
-                    c%date_axis = xml_local(x, k) == "dateAx"
-                    c%cat_deleted = attr_val(x, child(x, k, "delete")) == "1"
-                    if (child(x, k, "numFmt") > 0 .and. len(c%cat_format) == 0) &
-                        c%cat_format = xml_attr(x, child(x, k, "numFmt"), "formatCode")
-                end select
-            end if
-            k = x%nodes(k)%next
-        end do
-        ! a single series without a title of its own is titled by its name
-        if (t == 0 .and. attr_val(x, child(x, chart, "autoTitleDeleted")) == "0" .and. c%n_ser == 1) &
-            c%title = c%ser(1)%name
-        k = child(x, chart, "legend")
-        c%legend = k > 0
-        if (k > 0) then
-            if (child(x, k, "legendPos") > 0) c%legend_pos = attr_val(x, child(x, k, "legendPos"))
-        end if
-        n = c%n_cat
-        if (c%date_axis .and. n > 1 .and. size(c%cat_num) == n) call sort_by_date(c)
-    end subroutine read_chart
-
-    subroutine read_series(x, group, c, accents)
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: group, accents(6)
-        type(chart_t), intent(inout) :: c
-        type(series_t), allocatable :: more(:)
-        type(series_t) :: s
-        integer :: k, t, vals, cats, n, idx
-        k = x%nodes(group)%first
-        do while (k > 0)
-            if (x%nodes(k)%kind == XML_ELEMENT .and. xml_local(x, k) == "ser") then
-                s = series_t()
-                s%name = ""
-                t = child(x, k, "tx")
-                if (t > 0) s%name = trim(xml_content(x, find(x, t, "v")))
-                if (t > 0 .and. len(s%name) == 0) s%name = trim(xml_content(x, t))
-                idx = int_of(attr_val(x, child(x, k, "idx")), c%n_ser)
-                s%color = series_color(x, k, c%kind == "line" .or. c%kind == "scatter")
-                if (s%color < 0) s%color = accents(mod(idx, 6) + 1)
-                vals = child(x, k, "val")
-                if (vals == 0) vals = child(x, k, "yVal")
-                cats = child(x, k, "cat")
-                if (cats == 0) cats = child(x, k, "xVal")
-                n = 0
-                if (vals > 0) n = point_count(x, vals)
-                if (cats > 0) n = max(n, point_count(x, cats))
-                allocate (s%v(n), s%x(n), s%have(n))
-                s%v = 0.0
-                s%have = .false.
-                do idx = 1, n
-                    s%x(idx) = real(idx)
-                end do
-                if (vals > 0) call points(x, vals, s%v, s%have)
-                if (cats > 0 .and. c%n_cat == 0) call read_cats(x, cats, n, c)
-                if (cats > 0 .and. c%kind == "scatter") call numbers(x, cats, s%x)
-                allocate (more(c%n_ser + 1))
-                if (c%n_ser > 0) more(1:c%n_ser) = c%ser(1:c%n_ser)
-                more(c%n_ser + 1) = s
-                call move_alloc(more, c%ser)
-                c%n_ser = c%n_ser + 1
-                c%n_cat = max(c%n_cat, n)
-            end if
-            k = x%nodes(k)%next
-        end do
-    end subroutine read_series
-
-    integer function series_color(x, ser, line) result(color)
-        !! The series' own colour: its line's for lines, else its fill's.
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: ser
-        logical, intent(in) :: line
-        integer :: sp, f
-        color = -1
-        sp = child(x, ser, "spPr")
-        if (sp == 0) return
-        f = 0
-        if (line .and. child(x, sp, "ln") > 0) f = child(x, child(x, sp, "ln"), "solidFill")
-        if (f == 0) f = child(x, sp, "solidFill")
-        if (f == 0) return
-        if (child(x, f, "srgbClr") > 0) color = hex(attr_val(x, child(x, f, "srgbClr")))
-    end function series_color
-
-    integer function point_count(x, holder) result(n)
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: holder
-        integer :: pc
+        if (allocated(m%val_axis%num_fmt)) c%val_format = m%val_axis%num_fmt
+        c%date_axis = m%cat_axis%date .and. m%numeric_categories
+        c%gridlines = m%val_axis%gridlines
+        c%val_deleted = .not. m%val_axis%shown
+        c%cat_deleted = .not. m%cat_axis%shown
+        c%have_min = .not. m%val_axis%auto_min
+        c%have_max = .not. m%val_axis%auto_max
+        c%vmin = real(m%val_axis%min)
+        c%vmax = real(m%val_axis%max)
+        c%legend = m%legend /= AT_NONE
+        select case (m%legend)
+        case (AT_LEFT); c%legend_pos = "l"
+        case (AT_TOP); c%legend_pos = "t"
+        case (AT_BOTTOM); c%legend_pos = "b"
+        case default; c%legend_pos = "r"
+        end select
+        c%n_ser = 0
+        if (allocated(m%series)) c%n_ser = size(m%series)
+        allocate (c%ser(c%n_ser))
         n = 0
-        pc = find(x, holder, "ptCount")
-        if (pc > 0) n = int_of(attr_val(x, pc), 0)
-    end function point_count
-
-    subroutine points(x, holder, v, have)
-        !! The cached numbers of a reference or literal: v(idx + 1).
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: holder
-        real, intent(inout) :: v(:)
-        logical, intent(inout) :: have(:)
-        integer :: k, idx
-        do k = holder + 1, x%n
-            if (.not. inside(x, k, holder)) exit
-            if (x%nodes(k)%kind /= XML_ELEMENT) cycle
-            if (xml_local(x, k) /= "pt") cycle
-            idx = int_of(xml_attr(x, k, "idx"), -1) + 1
-            if (idx < 1 .or. idx > size(v)) cycle
-            v(idx) = real_of(xml_content(x, find(x, k, "v")))
-            have(idx) = .true.
+        do k = 1, c%n_ser
+            associate (ms => m%series(k), s => c%ser(k))
+                s%name = ""
+                if (allocated(ms%name)) s%name = ms%name
+                j = 0
+                if (allocated(ms%values)) j = size(ms%values)
+                allocate (s%v(j), s%x(j), s%have(j))
+                s%have = .false.
+                s%v = 0.0
+                if (j > 0) then
+                    s%have = .not. ieee_is_nan(ms%values)
+                    where (s%have) s%v = real(ms%values)
+                end if
+                do j = 1, size(s%x)
+                    s%x(j) = real(j)
+                end do
+                if (allocated(ms%x)) then
+                    do j = 1, min(size(s%x), size(ms%x))
+                        if (.not. ieee_is_nan(ms%x(j))) s%x(j) = real(ms%x(j))
+                    end do
+                end if
+                s%color = ms%fill
+                if (s%color < 0) s%color = m%palette(mod(ms%idx, 6) + 1)
+                n = max(n, size(s%v))
+            end associate
         end do
-    end subroutine points
-
-    subroutine numbers(x, holder, v)
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: holder
-        real, intent(inout) :: v(:)
-        logical, allocatable :: have(:)
-        allocate (have(size(v)))
-        have = .false.
-        call points(x, holder, v, have)
-    end subroutine numbers
-
-    subroutine read_cats(x, holder, n, c)
-        !! Category labels: strings, or numbers in their format.
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: holder, n
-        type(chart_t), intent(inout) :: c
-        integer :: k, idx, fc
-        logical, allocatable :: have(:)
-        deallocate (c%cats, c%cat_num)
-        allocate (c%cats(n), c%cat_num(n), have(n))
+        j = 0
+        if (allocated(m%categories)) j = size(m%categories)
+        c%n_cat = max(n, j)
+        allocate (c%cats(c%n_cat), c%cat_num(c%n_cat))
         c%cats = ""
         c%cat_num = 0.0
-        have = .false.
-        fc = find(x, holder, "formatCode")
-        if (fc > 0 .and. len(c%cat_format) == 0) c%cat_format = trim(xml_content(x, fc))
-        do k = holder + 1, x%n
-            if (.not. inside(x, k, holder)) exit
-            if (x%nodes(k)%kind /= XML_ELEMENT) cycle
-            if (xml_local(x, k) /= "pt") cycle
-            idx = int_of(xml_attr(x, k, "idx"), -1) + 1
-            if (idx < 1 .or. idx > n) cycle
-            c%cats(idx) = trim(xml_content(x, find(x, k, "v")))
-            c%cat_num(idx) = real_of(c%cats(idx))
+        do k = 1, min(j, c%n_cat)
+            c%cats(k) = m%categories(k)%s
+            c%cat_num(k) = real_of(m%categories(k)%s)
+            if (m%numeric_categories .and. len_trim(c%cats(k)) > 0) &
+                c%cats(k) = format_number(c%cat_num(k), c%cat_format)
         end do
-        if (find(x, holder, "numCache") > 0 .or. find(x, holder, "numLit") > 0) then
-            do idx = 1, n
-                if (len_trim(c%cats(idx)) > 0) c%cats(idx) = format_number(c%cat_num(idx), c%cat_format)
-            end do
-        else
-            c%date_axis = .false.
-        end if
-    end subroutine read_cats
+    end subroutine from_model
 
-    subroutine sort_by_date(c)
-        !! A date axis runs from the earliest date: points in date order.
-        type(chart_t), intent(inout) :: c
-        integer :: i, j, n, s
-        integer, allocatable :: order(:)
-        n = c%n_cat
-        allocate (order(n))
-        order = [(i, i = 1, n)]
-        do i = 2, n
-            j = i
-            do while (j > 1)
-                if (c%cat_num(order(j - 1)) <= c%cat_num(order(j))) exit
-                order(j - 1:j) = [order(j), order(j - 1)]
-                j = j - 1
-            end do
-        end do
-        c%cats = c%cats(order)
-        c%cat_num = c%cat_num(order)
-        do s = 1, c%n_ser
-            if (size(c%ser(s)%v) /= n) cycle
-            c%ser(s)%v = c%ser(s)%v(order)
-            c%ser(s)%have = c%ser(s)%have(order)
-        end do
-    end subroutine sort_by_date
-
-    function rich_text(x, t) result(s)
-        !! The text of a title: its runs, else "".
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: t
-        character(len=:), allocatable :: s
-        integer :: k
-        s = ""
-        do k = t + 1, x%n
-            if (.not. inside(x, k, t)) exit
-            if (x%nodes(k)%kind /= XML_ELEMENT) cycle
-            if (xml_local(x, k) == "t") s = s // xml_content(x, k)
-            if (xml_local(x, k) == "v" .and. len(s) == 0) s = xml_content(x, k)
-        end do
-    end function rich_text
+    real function real_of(s) result(v)
+        character(*), intent(in) :: s
+        integer :: ios
+        v = 0.0
+        read (s, *, iostat=ios) v
+        if (ios /= 0) v = 0.0
+    end function real_of
 
     ! --- drawing -------------------------------------------------------------
 
@@ -818,83 +664,5 @@ contains
         m = mp + merge(3, -9, mp < 10)
         if (m <= 2) y = y + 1
     end subroutine civil
-
-    ! --- XML -----------------------------------------------------------------
-
-    integer function child(x, parent, name) result(k)
-        !! The first child element of `parent` with local name `name`.
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: parent
-        character(*), intent(in) :: name
-        k = 0
-        if (parent <= 0) return
-        k = x%nodes(parent)%first
-        do while (k > 0)
-            if (x%nodes(k)%kind == XML_ELEMENT) then
-                if (xml_local(x, k) == name) return
-            end if
-            k = x%nodes(k)%next
-        end do
-    end function child
-
-    integer function find(x, top, name) result(k)
-        !! The first element named `name` at or below `top`.
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: top
-        character(*), intent(in) :: name
-        do k = max(1, top), x%n
-            if (k > top .and. top > 0) then
-                if (.not. inside(x, k, top)) exit
-            end if
-            if (x%nodes(k)%kind /= XML_ELEMENT) cycle
-            if (xml_local(x, k) == name) return
-        end do
-        k = 0
-    end function find
-
-    logical function inside(x, k, top)
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: k, top
-        integer :: p
-        inside = .false.
-        p = x%nodes(k)%parent
-        do while (p > 0)
-            if (p == top) then
-                inside = .true.
-                return
-            end if
-            p = x%nodes(p)%parent
-        end do
-    end function inside
-
-    function attr_val(x, node) result(v)
-        type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: node
-        character(len=:), allocatable :: v
-        v = ""
-        if (node > 0) v = xml_attr(x, node, "val")
-    end function attr_val
-
-    integer function int_of(s, default) result(v)
-        character(*), intent(in) :: s
-        integer, intent(in) :: default
-        integer :: ios
-        read (s, *, iostat=ios) v
-        if (ios /= 0) v = default
-    end function int_of
-
-    real function real_of(s) result(v)
-        character(*), intent(in) :: s
-        integer :: ios
-        read (s, *, iostat=ios) v
-        if (ios /= 0) v = 0.0
-    end function real_of
-
-    integer function hex(s) result(v)
-        character(*), intent(in) :: s
-        integer :: ios
-        read (s, '(z6)', iostat=ios) v
-        if (ios /= 0) v = 0
-    end function hex
 
 end module office_chart

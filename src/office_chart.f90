@@ -7,7 +7,7 @@ module office_chart
     use iso_fortran_env, only: int8
     use fortstd, only: status_t
     use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
-    use fortooxml, only: chart_read
+    use fortooxml, only: chart_read, excel_format
     use fortdoc_chart, only: model_chart_t => chart_t, CHART_LINE, CHART_RADAR, CHART_OTHER, CHART_COLUMN, &
         CHART_BAR, CHART_AREA, CHART_PIE, CHART_DOUGHNUT, CHART_SCATTER, GROUP_CLUSTERED, GROUP_PERCENT, &
         AT_NONE => LEGEND_NONE, AT_LEFT => LEGEND_LEFT, AT_TOP => LEGEND_TOP, AT_BOTTOM => LEGEND_BOTTOM
@@ -22,6 +22,8 @@ module office_chart
         real, allocatable :: v(:), x(:)
         logical, allocatable :: have(:)
         integer :: color = -1
+        ! markers at the points, and no line between them
+        logical :: markers = .false., no_line = .false.
     end type series_t
 
     type :: chart_t
@@ -141,13 +143,25 @@ contains
                 do j = 1, size(s%x)
                     s%x(j) = real(j)
                 end do
-                if (allocated(ms%x)) then
-                    do j = 1, min(size(s%x), size(ms%x))
-                        if (.not. ieee_is_nan(ms%x(j))) s%x(j) = real(ms%x(j))
+                if (allocated(ms%x) .and. m%kind == CHART_SCATTER) then
+                    ! a point without an x value is left out; its x is another's
+                    do j = 1, size(s%x)
+                        if (j <= size(ms%x)) then
+                            if (.not. ieee_is_nan(ms%x(j))) then
+                                s%x(j) = real(ms%x(j))
+                                cycle
+                            end if
+                        end if
+                        s%have(j) = .false.
                     end do
+                    if (any(s%have)) then
+                        where (.not. s%have) s%x = minval(s%x, mask=s%have)
+                    end if
                 end if
                 s%color = ms%fill
                 if (s%color < 0) s%color = m%palette(mod(ms%idx, 6) + 1)
+                s%markers = ms%markers
+                s%no_line = ms%no_line
                 n = max(n, size(s%v))
             end associate
         end do
@@ -306,9 +320,15 @@ contains
                 if (size(px) > 1) then
                     if (c%kind == "area") then
                         call polygon(e, [px(1), px, px(size(px))], [bottom, py, bottom], c%ser(s)%color)
-                    else
+                    else if (.not. c%ser(s)%no_line) then
                         call polyline(e, px, py, c%ser(s)%color, 2.25)
                     end if
+                end if
+                ! markers: circles of 5 pt
+                if (c%kind /= "area" .and. c%ser(s)%markers) then
+                    do i = 1, size(px)
+                        call ellipse(e, px(i) - 2.5, py(i) - 2.5, px(i) + 2.5, py(i) + 2.5, c%ser(s)%color)
+                    end do
                 end if
                 deallocate (px, py)
             end do
@@ -520,149 +540,21 @@ contains
     ! --- numbers -------------------------------------------------------------
 
     function format_number(v, fmt) result(s)
-        !! v in an Excel number format: dates (d, m, y), percentages, a
-        !! number of decimals, thousands separators; General otherwise.
+        !! v in an Excel number format (General where none), with the
+        !! locale's separators.
         real, intent(in) :: v
         character(*), intent(in) :: fmt
-        character(len=:), allocatable :: s, f
-        integer :: dot, dec, k
-        real :: x
-        character(len=32) :: buf
-        f = fmt
-        k = index(f, ";")
-        if (k > 0) f = f(1:k - 1)
-        if (scan(f, "dmy") > 0 .and. index(f, "General") == 0) then
-            s = format_date(v, f)
-            return
-        end if
-        x = v
-        if (index(f, "%") > 0) x = 100.0 * v
-        dot = index(f, ".")
-        dec = 0
-        if (dot > 0) then
-            do k = dot + 1, len(f)
-                if (f(k:k) /= "0" .and. f(k:k) /= "#") exit
-                dec = dec + 1
-            end do
-        end if
-        if (len_trim(f) == 0 .or. index(f, "General") > 0) then
-            write (buf, '(g0)') x
-            s = trim(adjustl(buf))
-            if (index(s, ".") > 0 .and. index(s, "E") == 0) then
-                do while (s(len(s):len(s)) == "0")
-                    s = s(1:len(s) - 1)
-                end do
-                if (s(len(s):len(s)) == ".") s = s(1:len(s) - 1)
-            end if
-            if (abs(x - nint(x)) < 1.0e-6 * max(1.0, abs(x))) then
-                write (buf, '(i0)') nint(x)
-                s = trim(buf)
-            else
-                write (buf, '(f0.4)') x
-                s = trim(adjustl(buf))
-                do while (s(len(s):len(s)) == "0")
-                    s = s(1:len(s) - 1)
-                end do
-                if (s(1:1) == ".") s = "0" // s
-                if (s(1:2) == "-.") s = "-0" // s(2:)
-            end if
-        else
-            write (buf, '(f0.' // achar(48 + min(9, dec)) // ')') x
-            s = trim(adjustl(buf))
-            if (s(1:1) == ".") s = "0" // s
-            if (s(1:2) == "-.") s = "-0" // s(2:)
-            if (dec == 0 .and. s(len(s):len(s)) == ".") s = s(1:len(s) - 1)
-            if (index(f, ",") > 0 .and. index(f, ",") < max(dot, len(f) + 1)) s = thousands(s)
-        end if
-        if (index(f, "%") > 0) s = s // "%"
-    end function format_number
-
-    function thousands(s) result(t)
-        character(*), intent(in) :: s
-        character(len=:), allocatable :: t
-        integer :: dot, k, n
-        dot = index(s, ".")
-        if (dot == 0) dot = len(s) + 1
-        t = s(dot:)
-        n = 0
-        do k = dot - 1, 1, -1
-            if (n == 3 .and. s(k:k) /= "-") then
-                t = "," // t
-                n = 0
-            end if
-            t = s(k:k) // t
-            n = n + 1
-        end do
-    end function thousands
-
-    function format_date(serial, f) result(s)
-        !! An Excel date serial (1900 system) in the date format f.
-        real, intent(in) :: serial
-        character(*), intent(in) :: f
         character(len=:), allocatable :: s
-        character(*), parameter :: MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
-        integer :: y, m, d, k, run
-        character(len=8) :: buf
-        call civil(int(serial), y, m, d)
-        s = ""
-        k = 1
-        do while (k <= len(f))
-            run = 1
-            do while (k + run <= len(f))
-                if (f(k + run:k + run) /= f(k:k)) exit
-                run = run + 1
-            end do
-            select case (f(k:k))
-            case ("y")
-                if (run >= 3) then
-                    write (buf, '(i4.4)') y
-                else
-                    write (buf, '(i2.2)') mod(y, 100)
-                end if
-                s = s // trim(buf)
-            case ("m")
-                if (run >= 3) then
-                    s = s // MONTHS(3 * m - 2:3 * m)
-                else if (run == 2) then
-                    write (buf, '(i2.2)') m
-                    s = s // trim(buf)
-                else
-                    write (buf, '(i0)') m
-                    s = s // trim(buf)
-                end if
-            case ("d")
-                if (run == 2) then
-                    write (buf, '(i2.2)') d
-                else
-                    write (buf, '(i0)') d
-                end if
-                s = s // trim(buf)
-            case ("\", '"', "[")
-                run = 1
-            case default
-                s = s // f(k:k + run - 1)
-            end select
-            k = k + run
-        end do
-    end function format_date
-
-    subroutine civil(serial, y, m, d)
-        !! Day `serial` of Excel's 1900 date system (1 = 1 January 1900,
-        !! with its 29 February 1900) as year, month and day.
-        integer, intent(in) :: serial
-        integer, intent(out) :: y, m, d
-        integer :: z, era, doe, yoe, doy, mp
-        ! days since 1970-01-01: serial 25569 is 1970-01-01
-        z = serial - 25569 + 719468
-        era = merge(z, z - 146096, z >= 0) / 146097
-        doe = z - era * 146097
-        yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-        y = yoe + era * 400
-        doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-        mp = (5 * doy + 2) / 153
-        d = doy - (153 * mp + 2) / 5 + 1
-        m = mp + merge(3, -9, mp < 10)
-        if (m <= 2) y = y + 1
-    end subroutine civil
+        character(len=32) :: buf
+        real(kind(1.0d0)) :: x
+        ! v to the seven digits a real holds, so that 3.7 shows as 3.7
+        write (buf, '(es15.6e3)') v
+        read (buf, *) x
+        if (len_trim(fmt) == 0) then
+            s = excel_format(x, "General", .false.)
+        else
+            s = excel_format(x, fmt, .false.)
+        end if
+    end function format_number
 
 end module office_chart

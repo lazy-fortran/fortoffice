@@ -8,6 +8,8 @@ module office_capi
     use fortooxml, only: docx_t, docx_open_file, docx_para_text, docx_body_paras
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
+    use office_mcp, only: office_mcp_action
+    use fortstd_json_build, only: json_escape_string
     implicit none
     private
 
@@ -118,6 +120,28 @@ contains
         call c_copy_out(text, out, cap, needed)
         rc = OK
     end function c_command
+
+    integer(c_int) function c_app_tool(name, arguments, out, cap, needed) &
+            bind(C, name="fortoffice_app_tool") result(rc)
+        !! A tool in the running fortoffice window (its local API on), as
+        !! `fortoffice mcp`'s app_tool: its JSON answer.
+        character(kind=c_char), intent(in) :: name(*), arguments(*)
+        character(kind=c_char), intent(out) :: out(*)
+        integer(c_size_t), value :: cap
+        integer(c_size_t), intent(out) :: needed
+        character(len=:), allocatable :: text
+        logical :: failed
+        needed = 0
+        call office_mcp_action("app_tool", '{"arguments":{"name":"' // json_escape_string(c_string(name)) // &
+            '","arguments":"' // json_escape_string(c_string(arguments)) // '"}}', text, failed)
+        if (failed) then
+            last_error = text
+            rc = ERR_COMMAND
+            return
+        end if
+        call c_copy_out(text, out, cap, needed)
+        rc = OK
+    end function c_app_tool
 
     integer(c_size_t) function c_error(out, cap) bind(C, name="fortoffice_last_error") result(needed)
         character(kind=c_char), intent(out) :: out(*)

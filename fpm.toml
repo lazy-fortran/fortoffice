@@ -22,7 +22,7 @@ fortdoc = { git = "https://github.com/lazy-fortran/fortdoc.git", rev = "6e6285dd
 fortodf = { git = "https://github.com/lazy-fortran/fortodf.git", rev = "2761cbb2924ced9aaa37a09e0668f73fdf83ac48" }
 fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "4f1545b1005b7d8a76ffd44256da711d93ba0d5b" }
 forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "57f70c24a797a2989fb891d9f47dc8be1ee9aadf" }
-fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "a88c88735feac0484bd0753f93f4608c48354238" }
+fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "e3ec8a602a65f991dfca38bf2bdcfdb683e739b0" }
 fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "03494fa9b7eab68fc4136bae0293c5dbeab33960" }
 fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "26a7b084fe2b2fe00f9a414bfbedb118c674625b" }
 fortfont = { git = "https://github.com/lazy-fortran/fortfont.git", rev = "73ec396c67ed481d958df6040293623b4a8db54d" }

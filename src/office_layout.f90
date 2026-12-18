@@ -1592,7 +1592,6 @@ contains
                 r1 = max(r1, sh%cells(j)%row)
                 c1 = max(c1, sh%cells(j)%col)
             end do
-            if (r1 == 0) return
             ! merged ranges reach as far as their last cell
             if (allocated(sh%merges)) then
                 do j = 1, size(sh%merges, 2)
@@ -1604,6 +1603,8 @@ contains
             ! Excel prints from the first row and column
             r0 = 1
             c0 = 1
+            ! and as far as text spills over empty cells to its right
+            c1 = max(c1, spill_end())
             ! and as far as its charts and pictures reach
             if (allocated(sh%shapes)) then
                 do j = 1, size(sh%shapes)
@@ -1613,6 +1614,7 @@ contains
                     end associate
                 end do
             end if
+            if (r1 == 0) return
         end if
         nr = r1 - r0 + 1
         nc = c1 - c0 + 1
@@ -1717,28 +1719,81 @@ contains
         end do
         call sheet_shapes()
     contains
+        integer function spill_end() result(last)
+            !! The last column that left-aligned text of one line reaches.
+            integer :: k, col, st2, j2, stop_col
+            real :: tw, room, sz
+            type(rprops_t) :: rp
+            character(len=:), allocatable :: fam
+            last = 0
+            do k = 1, sh%n_cells
+                if (sh%cells(k)%kind /= CELL_STRING .or. len(sh%cells(k)%text) == 0) cycle
+                st2 = sh%cells(k)%style
+                if (st2 < 1 .or. st2 > size(d%cell_styles)) cycle
+                if (d%cell_styles(st2)%h_align /= HALIGN_GENERAL .and. d%cell_styles(st2)%h_align /= HALIGN_LEFT) cycle
+                if (d%cell_styles(st2)%wrap .or. index(sh%cells(k)%text, achar(10)) > 0) cycle
+                rp = d%cell_styles(st2)%font
+                if (rp%size == UNSET .or. rp%size <= 0) rp%size = 22
+                if (len_trim(rp%font) == 0) rp%font = "Calibri"
+                sz = rp%size / 2.0
+                fam = text_family(d, m, rp)
+                tw = m%advance(fam, rp%bold == 1, rp%italic == 1, sz, sh%cells(k)%text) + 2.25
+                ! the next cell with text in the row stops the text (cells
+                ! come in reading order)
+                stop_col = 16385
+                do j2 = k + 1, sh%n_cells
+                    if (sh%cells(j2)%row /= sh%cells(k)%row) exit
+                    if (len(sh%cells(j2)%text) > 0) then
+                        stop_col = sh%cells(j2)%col
+                        exit
+                    end if
+                end do
+                col = sh%cells(k)%col
+                room = track(sh%col_width, sh%col_hidden, sh%default_width, col)
+                do while (room < tw .and. col + 1 < stop_col)
+                    col = col + 1
+                    room = room + track(sh%col_width, sh%col_hidden, sh%default_width, col)
+                end do
+                last = max(last, col)
+            end do
+        end function spill_end
+
+
         subroutine sheet_shapes()
-            !! Charts and pictures on the page of their top left corner.
-            integer :: k, ccol, crow, a, b
-            real :: xs, ys, left, top
+            !! Charts and pictures on every page they reach, each page showing
+            !! its share of them.
+            integer :: k, a, b
+            real :: xs, ys, ws, hs, left, top, right, bottom, x0s, y0s, x1s, y1s
             if (.not. allocated(sh%shapes)) return
             do k = 1, size(sh%shapes)
                 associate (s => d%shapes(sh%shapes(k)))
                     if (.not. allocated(s%image)) cycle
                     if (len(s%image) == 0) cycle
-                    ! the shape's corner from the range's first cell, in points
+                    ! the shape's frame from the range's first cell, in points
                     xs = s%x / 12700.0 - sum([(track(sh%col_width, sh%col_hidden, sh%default_width, c), c = 1, c0 - 1)])
                     ys = s%y / 12700.0 - sum([(track(sh%row_height, sh%row_hidden, sh%default_height, r), r = 1, r0 - 1)])
-                    ccol = track_at(cw, [(.false., c = 1, nc)], sh%default_width, xs)
-                    crow = track_at(rh, [(.false., r = 1, nr)], sh%default_height, ys)
-                    if (ccol < 1 .or. crow < 1 .or. ccol > nc .or. crow > nr) cycle
-                    a = count(col_start(1:size(col_start) - 1) <= ccol)
-                    b = count(row_start(1:size(row_start) - 1) <= crow)
-                    left = sum(cw(1:col_start(a) - 1))
-                    top = sum(rh(1:row_start(b) - 1))
-                    call add_image(L, page_of(a, b), origin(1, a, b) + (xs - left) * scale, &
-                        origin(2, a, b) + (ys - top) * scale, s%cx / 12700.0 * scale, s%cy / 12700.0 * scale, &
-                        s%image, 0, 0)
+                    ws = s%cx / 12700.0
+                    hs = s%cy / 12700.0
+                    if (ws <= 0 .or. hs <= 0) cycle
+                    do a = 1, size(col_start) - 1
+                        left = sum(cw(1:col_start(a) - 1))
+                        right = left + sum(cw(col_start(a):col_start(a + 1) - 1))
+                        x0s = max(xs, left)
+                        x1s = min(xs + ws, right)
+                        if (x1s <= x0s) cycle
+                        do b = 1, size(row_start) - 1
+                            top = sum(rh(1:row_start(b) - 1))
+                            bottom = top + sum(rh(row_start(b):row_start(b + 1) - 1))
+                            y0s = max(ys, top)
+                            y1s = min(ys + hs, bottom)
+                            if (y1s <= y0s) cycle
+                            call add_image(L, page_of(a, b), origin(1, a, b) + (x0s - left) * scale, &
+                                origin(2, a, b) + (y0s - top) * scale, (x1s - x0s) * scale, (y1s - y0s) * scale, &
+                                s%image, 0, 0)
+                            L%items(L%n_items)%crop = [(x0s - xs) / ws, (y0s - ys) / hs, &
+                                (xs + ws - x1s) / ws, (ys + hs - y1s) / hs]
+                        end do
+                    end do
                 end associate
             end do
         end subroutine sheet_shapes
@@ -1928,12 +1983,18 @@ contains
                 if (j == 0) cycle
                 st = sh%cells(j)%style
                 if (st < 1 .or. st > size(d%cell_styles)) cycle
-                call extent(r, c, x, y, w, h)
+                ! a cell inside a merged range draws only its edges on the
+                ! range's outline
+                mg = owner(r, c)
+                x = cx(c)
+                y = ry(r)
+                w = cx(c + 1) - x
+                h = ry(r + 1) - y
                 associate (cs => d%cell_styles(st))
-                    call hline(L, page, x, x + w, y, cs%edge(1))
-                    call vline(L, page, x, y, y + h, cs%edge(2))
-                    call hline(L, page, x, x + w, y + h, cs%edge(3))
-                    call vline(L, page, x + w, y, y + h, cs%edge(4))
+                    if (outline(mg, r, c, 1)) call hline(L, page, x, x + w, y, cs%edge(1))
+                    if (outline(mg, r, c, 2)) call vline(L, page, x, y, y + h, cs%edge(2))
+                    if (outline(mg, r, c, 3)) call hline(L, page, x, x + w, y + h, cs%edge(3))
+                    if (outline(mg, r, c, 4)) call vline(L, page, x + w, y, y + h, cs%edge(4))
                 end associate
             end do
         end do
@@ -1950,6 +2011,20 @@ contains
             end do
         end do
     contains
+        logical function outline(mg, r, c, side)
+            !! Whether edge `side` (top, left, bottom, right) of cell (r, c)
+            !! lies on the outline of merged range mg (any edge without one).
+            integer, intent(in) :: mg, r, c, side
+            outline = .true.
+            if (mg == 0) return
+            select case (side)
+            case (1); outline = r == sh%merges(1, mg) - r0 + 1
+            case (2); outline = c == sh%merges(2, mg) - c0 + 1
+            case (3); outline = r == sh%merges(3, mg) - r0 + 1
+            case default; outline = c == sh%merges(4, mg) - c0 + 1
+            end select
+        end function outline
+
         subroutine extent(r, c, x, y, w, h, whole)
             !! A cell's rectangle, a merged range's when it starts one: the
             !! part on this page, or with `whole` all of it, as its text is
@@ -2030,6 +2105,14 @@ contains
                     room = room + (cx(cc + 1) - cx(cc))
                     cc = cc + 1
                 end do
+            end if
+            ! text reaching past the page's last column is cut there
+            if (align == HALIGN_LEFT .and. sh%cells(j)%kind == CELL_STRING .and. x + pad + tw_ > cx(cr1 + 1)) then
+                do while (len(text) > 1)
+                    if (x + pad + m%advance(family, rp%bold == 1, rp%italic == 1, size, text) <= cx(cr1 + 1)) exit
+                    text = text(1:len(text) - 1)
+                end do
+                tw_ = m%advance(family, rp%bold == 1, rp%italic == 1, size, text)
             end if
             select case (align)
             case (HALIGN_RIGHT)
@@ -4192,7 +4275,7 @@ contains
     end subroutine add_rect
 
     subroutine picture_size(L, image, w, h)
-        !! The size in points at which image `image` first stands.
+        !! The size in points at which image `image` first stands, uncropped.
         type(layout_t), intent(in) :: L
         integer, intent(in) :: image
         real, intent(out) :: w, h
@@ -4201,8 +4284,9 @@ contains
         h = 0.0
         do i = 1, L%n_items
             if (L%items(i)%kind == ITEM_IMAGE .and. L%items(i)%image == image) then
-                w = L%items(i)%w
-                h = L%items(i)%h
+                ! the whole picture, of which a cropped item shows a share
+                w = L%items(i)%w / max(0.01, 1.0 - L%items(i)%crop(1) - L%items(i)%crop(3))
+                h = L%items(i)%h / max(0.01, 1.0 - L%items(i)%crop(2) - L%items(i)%crop(4))
                 return
             end if
         end do

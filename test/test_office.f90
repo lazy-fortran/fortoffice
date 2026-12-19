@@ -97,6 +97,7 @@ program test_office
     call check_slide_gradients()
     call check_hidden_slide()
     call check_unwrapped()
+    call check_long_word()
     call check_sheets()
     call check_selection()
     call check_editing()
@@ -1420,6 +1421,41 @@ contains
         end do
         call check(abs(mid - 200.0) < 1.0, "unwrapped centred text in the middle of its box")
     end subroutine check_unwrapped
+
+    subroutine check_long_word()
+        !! A word of 10 letters, 50 pt wide, in a box 30 pt wide: broken
+        !! between letters over two lines, none past the box.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, SHAPE_RECT, doc_add_shape, doc_add_para, doc_add_run, doc_add_block, &
+            pprops_t, rprops_t, BLOCK_PARA
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: sh, p, r, i, lines
+        real :: right
+        character(len=:), allocatable :: seen
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        allocate (d%slides(1), d%sections(0), d%body(0))
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, cx=12700_8 * 30, cy=12700_8 * 100, insets=0_8))
+        p = doc_add_para(d, pprops_t(space_before=0, space_after=0), rprops_t(size=20))
+        r = doc_add_run(d, RUN_TEXT, "abcdefghij", rprops_t(size=20))
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        d%slides(1)%shapes = [sh]
+        call layout_slides(d, m, lay)
+        lines = 0
+        right = 0.0
+        seen = ""
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT .or. len(lay%items(i)%text) == 0) cycle
+            lines = lines + 1
+            right = max(right, lay%items(i)%x + lay%items(i)%w)
+            seen = seen // lay%items(i)%text
+        end do
+        call check(lines == 2 .and. right <= 30.01 .and. seen == "abcdefghij", &
+            "a word wider than its line broken between letters")
+    end subroutine check_long_word
 
     integer function count_on(b, page, text) result(n)
         !! The text items on a page of layout b that read `text`.

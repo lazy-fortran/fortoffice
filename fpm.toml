@@ -20,12 +20,12 @@ fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "b4fd5052
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "e1d8effa5f4eb5acdd9d69e78cf1f3a03f392548" }
 fortdoc = { git = "https://github.com/lazy-fortran/fortdoc.git", rev = "b4e4bf2955aa14258b2850ffd499df811cc11e86" }
 fortodf = { git = "https://github.com/lazy-fortran/fortodf.git", rev = "0c0fdce8d2e3b1a6db7c82cc3e86140f49f2307a" }
-fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "330dcdfeee001636c414f19c5a72f3ed52642cc2" }
-forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "57f70c24a797a2989fb891d9f47dc8be1ee9aadf" }
-fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "beef315a0276239e5ee17c79272d63fc8c6980fa" }
-fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "567238234d9345e087ab7a6f3866e4ee98f50a25" }
-fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "1051e4db01d67e20da66a5a037c84ab2b36b3396" }
-fortfont = { git = "https://github.com/lazy-fortran/fortfont.git", rev = "73ec396c67ed481d958df6040293623b4a8db54d" }
+fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "5531dc4fafa539872c3cfe2bdca79cc28610f21f" }
+forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "88154d1e2a4fb3c27eb9102a02784e5710472477" }
+fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "533f0d796364c006d239e2b46f9786a567be1379" }
+fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "b079100404ee3f4b4a09a28a8131ccc326a3361d" }
+fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "18f7aee2a9a86cb0aecb2c3aa09f9cc039aa317b" }
+fortfont = { git = "https://github.com/lazy-fortran/fortfont.git", rev = "140f03ba2e89a38534a97a9eb27fac09eebf5d56" }
 fortmath = { git = "https://github.com/lazy-fortran/fortmath.git", rev = "559692bd3734adf708c523d867145f2ef79282e7" }
 fortpdf = { git = "https://github.com/lazy-fortran/fortpdf.git", rev = "8517d12997b2a3633bf3b760956f001926f0804f" }
 

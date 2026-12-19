@@ -167,6 +167,10 @@ module office_layout
     ! page of its first row
     real, save :: merge_need(64) = 0.0, merge_top(64) = 0.0
     integer, save :: merge_page(64) = 0
+    ! a vertical merge's items, placed at its top until its height is known,
+    ! and its vertical alignment (0 top, 0.5 middle, 1 bottom)
+    integer, save :: merge_items(2, 64) = 0
+    real, save :: merge_align(64) = 0.0
     real, parameter :: NOTE_SEPARATOR = 12.0
     ! Floating pictures that text wraps around, in page coordinates with the
     ! space kept free: page, left, right, top, bottom and the side text takes
@@ -3876,9 +3880,32 @@ contains
                 do c = 1, nc
                     associate (cell => row%cells(c))
                         k = merge(split(c) - 1, last(c), more)
-                        call place_cell(L, first(c), k, top + rule, row_h - rule, cell, content(c), shift(c), more, &
-                            f%page)
+                        if (.not. more .and. cell%vmerge /= VMERGE_CONTINUE .and. cell%col <= size(merge_need) .and. &
+                            spans_down(tb, r, cell%col)) then
+                            ! at the merge's top; aligned once its last row is laid out
+                            call place_cell(L, first(c), k, top + rule, row_h - rule, cell, content(c), shift(c), &
+                                .true., f%page)
+                            merge_items(:, cell%col) = [first(c), k]
+                            merge_align(cell%col) = 0.0
+                            if (cell%tc%valign == CELL_CENTER) merge_align(cell%col) = 0.5
+                            if (cell%tc%valign == CELL_BOTTOM) merge_align(cell%col) = 1.0
+                        else
+                            call place_cell(L, first(c), k, top + rule, row_h - rule, cell, content(c), shift(c), &
+                                more, f%page)
+                        end if
                         first(c) = k + 1
+                    end associate
+                end do
+                ! a vertical merge ending in this row: its text aligned in all its rows
+                do c = 1, nc
+                    associate (col => row%cells(c)%col)
+                        if (row%cells(c)%vmerge /= VMERGE_CONTINUE .or. more .or. col > size(merge_need)) cycle
+                        if (spans_down(tb, r, col) .or. merge_items(1, col) == 0) cycle
+                        if (merge_page(col) == f%page .and. merge_align(col) > 0.0 .and. &
+                            top + row_h - merge_top(col) > merge_need(col)) call move_items(L, merge_items(1, col), &
+                            0.0, merge_align(col) * (top + row_h - merge_top(col) - merge_need(col)), f%page, &
+                            last=merge_items(2, col))
+                        merge_items(:, col) = 0
                     end associate
                 end do
                 if (f%paging) call row_notes(.true., notes_h)

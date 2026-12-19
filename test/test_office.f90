@@ -1234,8 +1234,10 @@ contains
             if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "mid") y_text = lay%items(i)%y
         end do
         call check(abs(red_y - 36.0) < 1.0e-3 .and. abs(red_h - 72.0) < 1.0e-3, "a shape's fill at its frame")
-        ! a 10 pt line 12 pt high centred in 72 pt: top at 30, baseline 8 below
-        call check(abs(y_text - (36.0 + 30.0 + 8.0)) < 1.0e-2, "text anchored in the middle of its shape")
+        ! a 10 pt line 12 pt high centred in 72 pt: top at 30, the baseline
+        ! 9 below, PowerPoint's least (0.9 of the size) above this
+        ! measurer's ascent of 8
+        call check(abs(y_text - (36.0 + 30.0 + 9.0)) < 1.0e-2, "text anchored in the middle of its shape")
         ! a chart: its part drawn as a picture in its frame
         sh = doc_add_shape(d, shape_t(kind=SHAPE_CHART, x=0_8, y=12700_8 * 300, cx=12700_8 * 200, &
             cy=12700_8 * 100, image="ppt/charts/chart1.xml"))
@@ -1247,8 +1249,9 @@ contains
                 abs(lay%items(i)%w - 200.0) < 1.0e-3) red_y = 1.0
         end do
         call check(red_y > 0, "a slide's chart in its frame")
-        ! a 10 pt line at 90 % at the top of a shape: PowerPoint scales the
-        ! ascent (8 pt) too, so the baseline lies 7.2 pt below the top
+        ! a 10 pt line at 90 % at the top of a shape: PowerPoint moves the
+        ! baseline up with the line's foot (8 - 1.2 pt) but not above 0.9 of
+        ! the spaced size (8.1 pt)
         sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=0_8, y=12700_8 * 400, cx=12700_8 * 200, &
             cy=12700_8 * 100, insets=0_8))
         p = doc_add_para(d, pprops_t(space_before=0, space_after=0, line=216, line_rule=0), rprops_t(size=20))
@@ -1261,12 +1264,12 @@ contains
         do i = 1, lay%n_items
             if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "ninety") y_text = lay%items(i)%y
         end do
-        call check(abs(y_text - 407.2) < 1.0e-2, "proportional spacing scales a slide line's ascent")
+        call check(abs(y_text - 408.1) < 1.0e-2, "proportional spacing scales a slide line's ascent")
         ! the desktop measures slide lines as PowerPoint sets them
         pm%powerpoint = .true.
         call pm%metrics("Arial", .false., .false., 10.0, asc, desc, lh)
-        call check(abs(asc - 9.0) < 1.0e-4 .and. abs(lh - 12.0) < 1.0e-4, &
-            "PowerPoint's lines: 1.2 times the size, the baseline at 0.9")
+        call check(abs(lh - 12.0) < 1.0e-4 .and. abs(asc + desc - lh) < 1.0e-4 .and. desc >= 2.295 - 1.0e-4 .and. &
+            desc < 3.0, "PowerPoint's lines: 1.2 times the size, the baseline the font's descent above the foot")
         ! builds: the red box leaves on the second click, the 90 % paragraph
         ! appears on the first; a page per step, each with what it shows
         d%shapes(d%slides(1)%shapes(1))%leave = 2

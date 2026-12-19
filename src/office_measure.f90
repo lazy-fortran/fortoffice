@@ -1,7 +1,7 @@
 module office_measure
     !! Measurement of text by FortUI's fonts (fortfont on the desktop).
     use fortui, only: ui_text_advance, ui_font_metrics, ui_font_east_asian
-    use fortui_measure, only: ui_font_substitute
+    use fortui_measure, only: ui_font_substitute, ui_font_file
     use fortui_fonts, only: font_lookup
     use fortfont, only: font_t, font_open_file, font_has
     use fortfont_find, only: font_find_office
@@ -32,6 +32,11 @@ module office_measure
     logical, save :: present_(256)
     integer, save :: n_known = 0
 
+    ! families and their typographic descent in ems, for PowerPoint's lines
+    character(len=64), save :: descended(64)
+    real, save :: descent_em(64)
+    integer, save :: n_descended = 0
+
 contains
 
     real function ui_advance(self, family, bold, italic, size, text, kern) result(w)
@@ -51,13 +56,15 @@ contains
         real, intent(out) :: ascent, descent, height
         real :: win_ascent, win_descent, em
         if (self%powerpoint) then
-            ! PowerPoint's single line is 1.2 times the size with the baseline
-            ! at 0.9, whatever the font: the fit to PowerPoint's PDFs of the
-            ! reference decks (Aptos, Calibri, Arial; ink score 0.873 with the
-            ! fonts' own ascents, 0.878 with these)
-            ascent = 0.9 * size
-            descent = 0.3 * size
+            ! PowerPoint's single line is 1.2 times the size, whatever the
+            ! font, its baseline the font's typographic descent, at least
+            ! 0.2295 of the size, above the line's foot (PowerPoint 2024's
+            ! PDFs of text boxes in Calibri, Arial, Aptos, Cambria, Times New
+            ! Roman, Segoe UI and Georgia at 12, 24 and 48 pt: within 0.009
+            ! of the size); the layout scales it with proportional spacing
+            descent = max(0.2295, typo_descent(family, bold, italic)) * size
             height = 1.2 * size
+            ascent = height - descent
             return
         end if
         call ui_font_metrics(family, bold, italic, size, ascent, descent, height)
@@ -84,6 +91,36 @@ contains
         descent = (win_descent + 0.15 * em) * size
         height = 1.3 * em * size
     end subroutine ui_metrics
+
+    real function typo_descent(family, bold, italic) result(d)
+        !! The OS/2 typographic descender, in ems, of the font that draws
+        !! `family` (its hhea one without OS/2, 0.25 without a font).
+        character(*), intent(in) :: family
+        logical, intent(in) :: bold, italic
+        character(len=:), allocatable :: path
+        type(font_t) :: font
+        integer :: k, idx
+        do k = 1, n_descended
+            if (descended(k) == family) then
+                d = descent_em(k)
+                return
+            end if
+        end do
+        d = 0.25
+        call ui_font_file(family, bold, italic, path, idx)
+        if (len(path) > 0) then
+            if (font_open_file(font, path, 16, idx)) then
+                associate (t => font%sfnt)
+                    if (t%units_per_em > 0) d = real(abs(merge(t%typo_descender, t%descender, &
+                        t%typo_descender /= 0))) / real(t%units_per_em)
+                end associate
+            end if
+        end if
+        if (n_descended == size(descended)) return
+        n_descended = n_descended + 1
+        descended(n_descended) = family
+        descent_em(n_descended) = d
+    end function typo_descent
 
     logical function windows_latin(family, ascent, line) result(known)
         !! Baseline and line height, in ems, that Word 2024 gives Windows' and

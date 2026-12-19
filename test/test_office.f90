@@ -2524,7 +2524,7 @@ contains
         !! draws it, not where white begins, so its corners are black and the
         !! box at its place.
         use office_render, only: render_pages
-        use fortimg, only: png_decode
+        use fortimg, only: png_decode, png_encode
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
             'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -2548,8 +2548,22 @@ contains
         call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
             '<p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst><p:sldSz cx="9144000" ' // &
             'cy="6858000"/></p:presentation>'))
+        ! the second slide's picture reaches above it, over the gap to the first
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
-            '<a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:bgPr></p:bg><p:spTree/></p:cSld></p:sld>'))
+            '<a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:bgPr></p:bg><p:spTree><p:pic><p:nvPicPr>' // &
+            '<p:cNvPr id="2" name="Up"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId1"/>' // &
+            '<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="-1828800"/>' // &
+            '<a:ext cx="9144000" cy="2743200"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic></p:spTree>' // &
+            '</p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'image" Target="../media/white.png"/></Relationships>'))
+        img%width = 4
+        img%height = 4
+        img%channels = 3
+        allocate (img%pixels(3, 4, 4))
+        img%pixels = -1_int8
+        call png_encode(img, bytes)
+        call zip_add(z, "ppt/media/white.png", bytes)
         call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             '<a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:bgPr></p:bg><p:spTree><p:sp><p:nvSpPr>' // &
             '<p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" ' // &
@@ -2572,6 +2586,12 @@ contains
             all(img%pixels(1:3, 720, 540) == 0_int8), "a box over its corner cut at the page's edge")
         call check(all(img%pixels(1:3, 144, 72) == -1_int8) .and. all(img%pixels(1:3, 68, 72) == 0_int8), &
             "the white box at its place, black beside it")
+        call check(all(img%pixels(1:3, 360, 538) == 0_int8), "a picture above the next slide not over this one")
+        call read_file(dir // "/dark/page-2.png", bytes, st)
+        call png_decode(bytes, img, ios)
+        if (ios /= 0) return
+        call check(all(img%pixels(1:3, 360, 30) == -1_int8) .and. all(img%pixels(1:3, 360, 100) == 0_int8), &
+            "the part of the picture on its slide")
         call check_show(dir // "/dark.pptx")
     end subroutine check_render_dark
 

@@ -271,6 +271,7 @@ contains
         real, intent(in) :: x0, y0
         character(*), intent(in) :: key
         logical, intent(in) :: editing
+        real :: box(4), crop(4), share(2)
         select case (it%kind)
         case (ITEM_TEXT)
             if (editing) then
@@ -288,15 +289,26 @@ contains
             call draw_path(it, x0, y0)
         case (ITEM_IMAGE)
             call ensure_picture(self, it%image)
+            ! the part on its page: the editor's pages lie next to each other
+            box = [it%x, it%y, it%x + it%w, it%y + it%h]
+            crop = it%crop
+            if (editing .and. it%page >= 1 .and. it%page <= size(self%lay%pages) .and. it%w > 0 .and. it%h > 0) then
+                box = [max(0.0, it%x), max(0.0, it%y), min(self%lay%pages(it%page)%w, it%x + it%w), &
+                    min(self%lay%pages(it%page)%h, it%y + it%h)]
+                if (box(3) <= box(1) .or. box(4) <= box(2)) return
+                share = [1.0 - it%crop(1) - it%crop(3), 1.0 - it%crop(2) - it%crop(4)]
+                crop = it%crop + [share(1) * (box(1) - it%x) / it%w, share(2) * (box(2) - it%y) / it%h, &
+                    share(1) * (it%x + it%w - box(3)) / it%w, share(2) * (it%y + it%h - box(4)) / it%h]
+            end if
             if (self%pictures(it%image)%ok) then
-                if (any(it%crop > 0.0)) then
-                    call canvas_image(key, 1, cropped(self%pictures(it%image)%rgba, it%crop), x0 + it%x, &
-                        y0 + it%y, it%w, it%h)
+                if (any(crop > 0.0)) then
+                    call canvas_image(key, 1, cropped(self%pictures(it%image)%rgba, crop), x0 + box(1), &
+                        y0 + box(2), box(3) - box(1), box(4) - box(2))
                 else
                     call canvas_image(key, 1, self%pictures(it%image)%rgba, x0 + it%x, y0 + it%y, it%w, it%h)
                 end if
             else if (editing) then
-                call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, ui_rgba(220, 220, 220))
+                call canvas_rect(x0 + box(1), y0 + box(2), box(3) - box(1), box(4) - box(2), ui_rgba(220, 220, 220))
             end if
         end select
     end subroutine draw_item

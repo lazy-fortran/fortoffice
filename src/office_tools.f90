@@ -83,8 +83,9 @@ contains
                 "edited, without tracked changes and paragraph styles. Shapes on a slide (ids from office_read " // &
                 "what=shapes): add_shape (`slide`, `geometry` a preset such as rect, roundRect, ellipse, diamond, " // &
                 "rightArrow, chevron, flowChartDecision; `x`, `y`, `width`, `height` as 2in, 3cm, 72pt or 40% " // &
-                "of the slide, plain numbers in points; `rotation` in degrees; `fill` and `line` as RRGGBB, " // &
-                "accent1..accent6, tx1, bg1 or none, else the theme's; `line_width` in points; `text`; `name`), " // &
+                "of the slide, plain numbers in points; `rotation` in degrees; `fill`, `line` and `text_color` as RRGGBB, " // &
+                "accent1..accent6, tx1, bg1 or none, else the theme's; `line_width` in points; `text` and its " // &
+                "`size` in points; `name`), " // &
                 "set_shape (`slide`, `shape` and what changes), delete_shape (`slide`, `shape`), connect " // &
                 "(`slide`, `from` and `to` shapes, `route` straight|elbow|curved, `arrow` end|start|both|none, " // &
                 "optionally `from_side` and `to_side` top|bottom|left|right, else the sides that give the " // &
@@ -145,6 +146,7 @@ contains
                 '"x":{"type":"string"},"y":{"type":"string"},"width":{"type":"string"},' // &
                 '"height":{"type":"string"},"rotation":{"type":"number"},"fill":{"type":"string"},' // &
                 '"line":{"type":"string"},"line_width":{"type":"number"},"name":{"type":"string"},' // &
+                '"text_color":{"type":"string"},' // &
                 '"from":{"type":["integer","string"]},"to":{"type":["integer","string"]},' // &
                 '"route":{"type":"string","enum":["straight","elbow","curved"]},' // &
                 '"arrow":{"type":"string","enum":["end","start","both","none"]},' // &
@@ -593,6 +595,8 @@ contains
             if (len(v) > 0) spec%rotation = real_or(v, 0.0)
             v = json_value(args, pre // "line_width")
             if (len(v) > 0) spec%line_w = nint(real_or(v, 0.0) * 12700.0, int64)
+            spec%text_size = real_or(json_value(args, pre // "size"), 0.0)
+            call optional_text("text_color", spec%text_color)
             call optional_text("geometry", spec%geometry)
             call optional_text("fill", spec%fill)
             call optional_text("line", spec%line)
@@ -1536,15 +1540,56 @@ contains
                         end associate
                     end do
                     if (top > bottom) cycle
+                    if (smallest(a) < 11.5) found = found // "  the text of shape " // itoa(p%shapes(a)%id) // ' "' // &
+                        trim(p%shapes(a)%name) // '" is ' // itoa(nint(smallest(a))) // &
+                        " pt; text on slides reads well from 12 pt" // NL
                     if (top < f(2) - 1.0 .or. bottom > f(4) + 1.0 .or. left < f(1) - 1.0 .or. right > f(3) + 1.0) &
                         found = found // "  the text of shape " // itoa(p%shapes(a)%id) // ' "' // &
                         trim(p%shapes(a)%name) // '" runs out of it; make it larger or the text smaller' // NL
                 end do
             end if
         end associate
+        ! a few shapes huddled in a corner of a large slide
+        call spread(s, found)
         out = ""
         if (len(found) > 0) out = "Problems on slide " // itoa(s) // ":" // NL // found
     contains
+        real function smallest(k)
+            !! The smallest text size in shape k on the slide's page.
+            integer, intent(in) :: k
+            integer :: q
+            smallest = huge(1.0)
+            do q = 1, d%lay%n_items
+                associate (it => d%lay%items(q))
+                    if (it%kind /= ITEM_TEXT .or. it%page /= page) cycle
+                    if (it%para < 1 .or. it%para > d%pptx%n_paras) cycle
+                    if (owner(it%para) /= k .or. len_trim(it%text) == 0) cycle
+                    smallest = min(smallest, it%size)
+                end associate
+            end do
+        end function smallest
+
+        subroutine spread(s, found)
+            !! Shapes of a drawing (three or more, no placeholder text) that
+            !! take less than a third of the slide.
+            integer, intent(in) :: s
+            character(len=:), allocatable, intent(inout) :: found
+            real :: box(4), r(4), share
+            integer :: q, n
+            box = [huge(1.0), huge(1.0), -huge(1.0), -huge(1.0)]
+            n = 0
+            do q = 1, size(d%pptx%slides(s)%shapes)
+                if (glued(d%pptx%slides(s)%shapes(q))) cycle
+                r = frame(d%pptx%slides(s)%shapes(q))
+                box = [min(box(1), r(1)), min(box(2), r(2)), max(box(3), r(3)), max(box(4), r(4))]
+                n = n + 1
+            end do
+            if (n < 3) return
+            share = (box(3) - box(1)) * (box(4) - box(2)) / (w * h)
+            if (share < 0.33) found = found // "  the shapes take only " // itoa(nint(100 * share)) // &
+                " % of the slide; make them larger or spread them out" // NL
+        end subroutine spread
+
         logical function glued(k)
             !! A connector or a line, which may cross shapes' frames.
             integer, intent(in) :: k

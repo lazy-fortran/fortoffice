@@ -24,12 +24,13 @@ module office_docx
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
         menu_separator, canvas_begin, canvas_end, canvas_view_t, canvas_events_t, ui_key_pressed, KEY_ESCAPE, &
-        KEY_PAGE_UP, KEY_PAGE_DOWN
+        KEY_PAGE_UP, KEY_PAGE_DOWN, ui_shortcut
     use fortui_input, only: KEY_NONE, MOD_ALT
+    use fortui_layout, only: layout_available
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
     use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, &
-        ITEM_RECT, ITEM_IMAGE
+        ITEM_RECT, ITEM_IMAGE, item_t
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
@@ -246,31 +247,8 @@ contains
             call page_view_origin(self%pv, p, x0, y0)
             do j = self%start(p), self%start(p + 1) - 1
                 i = self%order(j)
-                associate (it => self%lay%items(i))
-                    select case (it%kind)
-                    case (ITEM_TEXT)
-                        call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, &
-                            rgba=colour(it%color), bold=it%bold, italic=it%italic, &
-                            underline=it%underline, strike=it%strike, kern=it%kern, scale=it%scale, &
-                            anchor=int(it%para, int64) * 1048576_int64 + it%run, glyph=it%glyph)
-                    case (ITEM_RECT)
-                        call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color))
-                    case (ITEM_IMAGE)
-                        call ensure_picture(self, it%image)
-                        if (self%pictures(it%image)%ok) then
-                            write (key, '(a, i0)') "img", i
-                            if (any(it%crop > 0.0)) then
-                                call canvas_image(trim(key), 1, cropped(self%pictures(it%image)%rgba, &
-                                    it%crop), x0 + it%x, y0 + it%y, it%w, it%h)
-                            else
-                                call canvas_image(trim(key), 1, self%pictures(it%image)%rgba, &
-                                    x0 + it%x, y0 + it%y, it%w, it%h)
-                            end if
-                        else
-                            call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, ui_rgba(220, 220, 220))
-                        end if
-                    end select
-                end associate
+                write (key, '(a, i0)') "img", i
+                call draw_item(self, self%lay%items(i), x0, y0, trim(key), .true.)
             end do
             if (self%spelling) call mark_spelling(self, p, x0, y0)
             call selection_boxes(self%lay, self%m, self%anchor, self%focus, p, boxes, nb)
@@ -284,56 +262,92 @@ contains
         call page_menu(self)
     end subroutine docx_kind_view
 
+    subroutine draw_item(self, it, x0, y0, key, editing)
+        !! One laid-out item with its page's corner at (x0, y0); `key` names
+        !! a picture's texture. In the editor (`editing`) text carries its
+        !! place for the pointer and a picture not yet decoded shows grey.
+        class(docx_kind_t), intent(inout) :: self
+        type(item_t), intent(in) :: it
+        real, intent(in) :: x0, y0
+        character(*), intent(in) :: key
+        logical, intent(in) :: editing
+        select case (it%kind)
+        case (ITEM_TEXT)
+            if (editing) then
+                call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color), &
+                    bold=it%bold, italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, &
+                    scale=it%scale, anchor=int(it%para, int64) * 1048576_int64 + it%run, glyph=it%glyph)
+            else
+                call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color), &
+                    bold=it%bold, italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, &
+                    scale=it%scale, glyph=it%glyph)
+            end if
+        case (ITEM_RECT)
+            call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color))
+        case (ITEM_IMAGE)
+            call ensure_picture(self, it%image)
+            if (self%pictures(it%image)%ok) then
+                if (any(it%crop > 0.0)) then
+                    call canvas_image(key, 1, cropped(self%pictures(it%image)%rgba, it%crop), x0 + it%x, &
+                        y0 + it%y, it%w, it%h)
+                else
+                    call canvas_image(key, 1, self%pictures(it%image)%rgba, x0 + it%x, y0 + it%y, it%w, it%h)
+                end if
+            else if (editing) then
+                call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, ui_rgba(220, 220, 220))
+            end if
+        end select
+    end subroutine draw_item
+
     subroutine show_view(self)
-        !! One page of the slide show on black, as large as the view allows:
-        !! a click, Space, Enter, Right, Down or Page Down shows the next,
-        !! Left, Up, Page Up or Backspace the one before, Escape (or the end)
-        !! ends the show.
+        !! The slide show over the whole view, each page on black as large as
+        !! it fits, as in PowerPoint: a click, Space, Enter, N, Right, Down,
+        !! Page Down or the wheel shows the next, P, Left, Up, Page Up,
+        !! Backspace or the wheel back the one before, Home the first, End
+        !! the last, Escape ends. After the last a black page says so, and
+        !! the next step ends the show.
         class(docx_kind_t), intent(inout) :: self
         type(canvas_view_t) :: view
         type(canvas_events_t) :: ev
         real :: aw, ah, pw, ph
-        integer :: i
+        integer :: i, n
         character(len=16) :: key
         type(status_t) :: st
         if (ui_key_pressed(KEY_ESCAPE)) call self%run("show.end", st)
         if (ui_key_pressed(KEY_SPACE) .or. ui_key_pressed(KEY_ENTER) .or. ui_key_pressed(KEY_ARROW_RIGHT) .or. &
-            ui_key_pressed(KEY_ARROW_DOWN) .or. ui_key_pressed(KEY_PAGE_DOWN)) call self%run("show.next", st)
+            ui_key_pressed(KEY_ARROW_DOWN) .or. ui_key_pressed(KEY_PAGE_DOWN) .or. ui_shortcut("n")) &
+            call self%run("show.next", st)
         if (ui_key_pressed(KEY_ARROW_LEFT) .or. ui_key_pressed(KEY_ARROW_UP) .or. ui_key_pressed(KEY_PAGE_UP) .or. &
-            ui_key_pressed(KEY_BACKSPACE)) call self%run("show.previous", st)
+            ui_key_pressed(KEY_BACKSPACE) .or. ui_shortcut("p")) call self%run("show.previous", st)
+        if (ui_key_pressed(KEY_HOME)) call self%run("show.first", st)
+        if (ui_key_pressed(KEY_END)) call self%run("show.last", st)
         if (.not. self%showing) return
-        aw = max(100.0, self%pv%width)
-        ah = max(100.0, self%pv%height)
-        pw = self%show%pages(self%show_page)%w
-        ph = self%show%pages(self%show_page)%h
+        call layout_available(aw, ah)
+        aw = max(100.0, aw)
+        ah = max(100.0, ah)
+        n = size(self%show%pages)
+        pw = self%show%pages(min(self%show_page, n))%w
+        ph = self%show%pages(min(self%show_page, n))%h
         view%zoom = min(aw / pw, ah / ph)
         view%pan_x = (aw - pw * view%zoom) / 2
         view%pan_y = (ah - ph * view%zoom) / 2
         call canvas_begin("slide-show", view, ev, width=aw, height=ah, keyboard=.true.)
         call canvas_rect(-view%pan_x / view%zoom, -view%pan_y / view%zoom, aw / view%zoom, ah / view%zoom, &
             ui_rgba(0, 0, 0))
-        call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(255, 255, 255))
-        do i = 1, self%show%n_items
-            associate (it => self%show%items(i))
-                if (it%page /= self%show_page) cycle
-                select case (it%kind)
-                case (ITEM_TEXT)
-                    call canvas_run(it%x, it%y, it%text, it%size, it%family, rgba=colour(it%color), bold=it%bold, &
-                        italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, scale=it%scale, &
-                        glyph=it%glyph)
-                case (ITEM_RECT)
-                    call canvas_rect(it%x, it%y, it%w, it%h, colour(it%color))
-                case (ITEM_IMAGE)
-                    call ensure_picture(self, it%image)
-                    if (self%pictures(it%image)%ok) then
-                        write (key, '(a, i0)') "show", i
-                        call canvas_image(trim(key), 1, self%pictures(it%image)%rgba, it%x, it%y, it%w, it%h)
-                    end if
-                end select
-            end associate
-        end do
+        if (self%show_page > n) then
+            call canvas_run(pw * 0.02, ph * 0.05, "End of slide show, click to exit.", ph * 0.035, "Calibri", &
+                rgba=ui_rgba(255, 255, 255))
+        else
+            call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(255, 255, 255))
+            do i = 1, self%show%n_items
+                if (self%show%items(i)%page /= self%show_page) cycle
+                write (key, '(a, i0)') "show", i
+                call draw_item(self, self%show%items(i), 0.0, 0.0, trim(key), .false.)
+            end do
+        end if
         call canvas_end(view)
-        if (ev%clicked) call self%run("show.next", st)
+        if (ev%clicked .or. ev%wheel < 0.0) call self%run("show.next", st)
+        if (ev%wheel > 0.0) call self%run("show.previous", st)
     end subroutine show_view
 
     subroutine page_menu(self)
@@ -487,7 +501,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(51))
+        allocate (cmds(54))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -566,7 +580,11 @@ contains
         cmds(49) = command_t(id="show.next", label="Next step")
         cmds(50) = command_t(id="show.previous", label="Previous step")
         cmds(51) = command_t(id="show.end", label="End show")
-        cmds(49:51)%enabled = self%showing
+        cmds(52) = command_t(id="show.first", label="First slide")
+        cmds(53) = command_t(id="show.last", label="Last slide")
+        cmds(54) = command_t(id="view.slideshow_here", label="Slide show from this slide", shortcut="shift+F5")
+        cmds(54)%enabled = self%slides
+        cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0
         cmds(40)%enabled = self%focus_para > 0
@@ -602,16 +620,24 @@ contains
             call page_view_go(self%pv, 1)
         case ("go.last_page")
             call page_view_go(self%pv, self%pv%count)
-        case ("view.slideshow")
-            ! from the first slide, each click of its builds a page
+        case ("view.slideshow", "view.slideshow_here")
+            ! from the first slide or the one in view, each click of its
+            ! builds a page
             self%show = layout_builds(self%lay)
             self%show_page = 1
+            if (id == "view.slideshow_here") self%show_page = 1 + &
+                sum(self%lay%pages(:min(self%pv%page, size(self%lay%pages)) - 1)%steps + 1)
             self%showing = size(self%show%pages) > 0
         case ("show.next")
+            ! past the last page the black end page, then the end
             self%show_page = self%show_page + 1
-            if (self%show_page > size(self%show%pages)) self%showing = .false.
+            if (self%show_page > size(self%show%pages) + 1) self%showing = .false.
         case ("show.previous")
-            self%show_page = max(1, self%show_page - 1)
+            self%show_page = max(1, min(self%show_page, size(self%show%pages) + 1) - 1)
+        case ("show.first")
+            self%show_page = 1
+        case ("show.last")
+            self%show_page = size(self%show%pages)
         case ("show.end")
             self%showing = .false.
         case ("view.actual_size")
@@ -813,8 +839,15 @@ contains
             deallocate (self%pictures)
             allocate (self%pictures(self%lay%n_images))
         end if
-        ! a deck's text is edited through the tools only, without a caret
-        if (self%slides) return
+        ! a deck's text is edited through the tools only, without a caret; a
+        ! running show shows the edit at once
+        if (self%slides) then
+            if (self%showing) then
+                self%show = layout_builds(self%lay)
+                self%show_page = min(self%show_page, size(self%show%pages) + 1)
+            end if
+            return
+        end if
         self%anchor = place_t()
         self%focus = place_t()
         call sync(self)

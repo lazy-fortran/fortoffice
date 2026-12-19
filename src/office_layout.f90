@@ -2294,6 +2294,14 @@ contains
                 else
                     call add_image(L, f%page, x, y, w, h, s%image, 0, 0)
                 end if
+                ! its outline over it
+                if (s%kind == SHAPE_PICTURE .and. s%line >= 0 .and. s%line_w > 0 .and. quarter == 0) then
+                    edge = border_t(style=1, size=max(1, nint(8.0 * real(s%line_w) / 12700.0)), color=s%line)
+                    call hline(L, f%page, x, x + w, y, edge)
+                    call hline(L, f%page, x, x + w, y + h, edge)
+                    call vline(L, f%page, x, y, y + h, edge)
+                    call vline(L, f%page, x + w, y, y + h, edge)
+                end if
                 return
             end if
             if (allocated(s%paths)) then

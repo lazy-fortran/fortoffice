@@ -99,6 +99,7 @@ program test_office
     call check_unwrapped()
     call check_long_word()
     call check_opacity()
+    call check_picture_outline()
     call check_sheets()
     call check_selection()
     call check_editing()
@@ -1506,6 +1507,27 @@ contains
         pdf = transfer(bytes, repeat(" ", size(bytes)))
         call check(index(pdf, "/ExtGState << /GA1 << /ca 0.4") > 0, "see-through fills in the PDF")
     end subroutine check_opacity
+
+    subroutine check_picture_outline()
+        !! A picture with a red outline of 1 pt: the outline on its four edges.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, SHAPE_PICTURE, doc_add_shape
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: i, n
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        allocate (d%slides(1), d%sections(0), d%body(0))
+        d%slides(1)%shapes = [doc_add_shape(d, shape_t(kind=SHAPE_PICTURE, cx=914400_8, cy=914400_8, &
+            image="ppt/media/a.png", line=int(z'FF0000'), line_w=12700_8))]
+        call layout_slides(d, m, lay)
+        n = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_IMAGE .and. lay%items(i)%color == int(z'FF0000')) n = n + 1
+        end do
+        call check(n == 4, "a picture's outline on its four edges")
+    end subroutine check_picture_outline
 
     integer function count_on(b, page, text) result(n)
         !! The text items on a page of layout b that read `text`.

@@ -663,7 +663,8 @@ contains
             self%show = layout_builds(self%lay)
             self%show_page = 1
             if (id == "view.slideshow_here") self%show_page = 1 + &
-                sum(self%lay%pages(:min(self%pv%page, size(self%lay%pages)) - 1)%steps + 1)
+                sum(self%lay%pages(:min(self%pv%page, size(self%lay%pages)) - 1)%steps + 1, &
+                .not. self%lay%pages(:min(self%pv%page, size(self%lay%pages)) - 1)%hidden)
             self%showing = size(self%show%pages) > 0
         case ("show.next")
             ! past the last page the black end page, then the end

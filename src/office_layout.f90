@@ -64,6 +64,8 @@ module office_layout
         logical :: first = .false.      ! the section's first page
         integer :: number = 0           ! its page number, as fields show it
         integer :: steps = 0            ! a slide's clicks of builds
+        ! a hidden slide: shown in the editor, left out of slide shows and PDFs
+        logical :: hidden = .false.
     end type page_t
 
     type, public :: layout_t
@@ -2199,9 +2201,8 @@ contains
         m%powerpoint = .true.
         if (allocated(d%slides)) then
             do k = 1, size(d%slides)
-                if (d%slides(k)%hidden) cycle
                 L%pages = [L%pages, page_t(w=w, h=h, section=1, first=.true., number=size(L%pages) + 1, &
-                    steps=d%slides(k)%steps)]
+                    steps=d%slides(k)%steps, hidden=d%slides(k)%hidden)]
                 f%page = size(L%pages)
                 f%page_w = w
                 f%page_h = h
@@ -2391,9 +2392,10 @@ contains
     end function picture_fx
 
     function layout_builds(L) result(B)
-        !! L with each slide of builds as one page per step: step 0 as the
-        !! slide opens, then one more after each click, each page with the
-        !! items shown at that step. Pages without builds stay as they are.
+        !! L as a slide show: each slide of builds as one page per step,
+        !! step 0 as the slide opens, then one more after each click, each
+        !! page with the items shown at that step; hidden slides left out.
+        !! Pages without builds stay as they are.
         type(layout_t), intent(in) :: L
         type(layout_t) :: B
         integer :: p, s, j, n
@@ -2403,7 +2405,9 @@ contains
         allocate (B%pages(0))
         B%n_items = 0
         allocate (first(size(L%pages)))
+        first = 0
         do p = 1, size(L%pages)
+            if (L%pages(p)%hidden) cycle
             first(p) = size(B%pages) + 1
             do s = 0, L%pages(p)%steps
                 B%pages = [B%pages, L%pages(p)]
@@ -2413,6 +2417,7 @@ contains
         n = 0
         do j = 1, L%n_items
             if (L%items(j)%page < 1 .or. L%items(j)%page > size(L%pages)) cycle
+            if (first(L%items(j)%page) == 0) cycle
             n = n + L%pages(L%items(j)%page)%steps + 1
         end do
         deallocate (B%items)
@@ -2420,6 +2425,7 @@ contains
         do j = 1, L%n_items
             p = L%items(j)%page
             if (p < 1 .or. p > size(L%pages)) cycle
+            if (first(p) == 0) cycle
             do s = 0, L%pages(p)%steps
                 if (L%pages(p)%steps > 0) then
                     if (L%items(j)%appear > s) cycle

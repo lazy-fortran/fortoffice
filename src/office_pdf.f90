@@ -52,6 +52,8 @@ contains
             last(p) = i
         end do
         do p = 1, np
+            ! a hidden slide is not printed
+            if (L%pages(p)%hidden) cycle
             call pdf_page(pdf, L%pages(p)%w, L%pages(p)%h)
             i = first(p)
             do while (i > 0)

@@ -134,14 +134,49 @@ values of their dependents.
 
 ## O5: PowerPoint decks
 
-Depends on O3 and fortooxml X5. Showing and printing do not, and come first.
+Showing and printing come first and depend on nothing else. Editing depends
+on fortooxml X5, and slide labels and ink on O3.
+Each step lands with its score against PowerPoint's PDF from the Windows
+reference VM over the public deck set and the private decks, which stay
+outside every repository.
+
+Order of work, by what a talk needs:
+
+1. Text as PowerPoint sets it: fonts and their substitutes, line pitch,
+   paragraph spacing, autofit (`normAutofit` scale and line reduction),
+   insets, anchoring, columns and vertical text.
+2. Bullets and numbering: characters in their fonts and sizes, every
+   `autoNum` scheme with its start, picture bullets, indents and the
+   level's inheritance from placeholder, layout, master and
+   `presentation.xml`.
+3. Builds: the click steps of `p:timing` (appear, fade and the paragraph
+   builds of a text body) shown one after another in the slideshow, and
+   exported as one PDF page per step on request.
+4. Backgrounds, tables, pictures (crop, tile, alpha, duotone), preset
+   and custom geometry, gradients, lines with dashes and arrows, groups.
+5. Slide editing through the common API (O9): text and its formatting,
+   shapes, slides, notes, tables and pictures, saved by patching only the
+   touched parts.
+6. Later: other animation effects, motion paths, transitions, media,
+   sections, comments, OpenDocument presentations (`.odp`) through the
+   same model, and decks exported as HTML slides (reveal.js style) next
+   to PDF.
+
+Not planned: VBA, OLE editing, 3D models and ink from PowerPoint.
 
 - [x] Slides laid out from the masters, layouts and placeholders: text,
       pictures, shapes, SmartArt and charts, shown and printed as pages.
-- [ ] Tables (`a:tbl` in graphic frames).
-- [ ] Editing of slide text.
+- [ ] Text and bullets as PowerPoint sets them (steps 1 and 2).
+- [ ] Builds in the slideshow and in PDF (step 3).
+- [ ] Tables (`a:tbl` in graphic frames), backgrounds and picture fills.
+- [ ] Preset geometry for all ECMA-376 preset shapes, from the
+      standard's `presetShapeDefinitions.xml`.
+- [ ] Editing of slides (step 5).
 
-Acceptance: printed slides match PowerPoint's PDF of the same deck.
+Acceptance: on the reference decks the mean ink score against PowerPoint's
+PDF exceeds OnlyOffice's 0.952 (fortoffice 0.770, LibreOffice 0.906 on
+2026-12-19), and text baselines of every slide lie within 1 pt of
+PowerPoint's.
 
 ## O6: common model and OpenDocument
 
@@ -228,7 +263,6 @@ model. Outside agents get the same commands through MCP and a local API.
       large deletions, undo, spelling errors, pauses and closing.
 - [x] Menus, toolbar, keys, Punchy and outside agents run the document's one
       list of commands; Punchy's edits for one request undo as one step.
-- [ ] Commands with typed arguments (font, size, colour) for Punchy and agents.
 - [x] `fortoffice mcp` in the running window (`app_*` actions): its commands,
       its text, and Punchy's tools; the same over HTTP on 127.0.0.1 with a
       token, and as `fortoffice_app_tool` in C.
@@ -251,3 +285,51 @@ Acceptance: a headless test drives each command through Punchy, MCP, HTTP
 and C with the same result; a denied permission blocks every path; a
 scripted model server runs the reference tasks deterministically, and a local
 model completes them on the desktop.
+
+## O9: one office API for agents
+
+Five tools, the same for every format (Word, OpenDocument text, PowerPoint,
+OpenDocument presentation, Excel, OpenDocument spreadsheet), generated from
+one table that also feeds Punchy, the HTTP API, the C interface, the command
+line and the window's commands:
+
+| Tool | Does |
+|---|---|
+| `office_read` | outline, text, a slide, a range, notes, tables, changes, comments, styles; concise or detailed, paged |
+| `office_find` | matches with their addresses and surrounding text |
+| `office_edit` | a list of edits applied as one step: text, formatting, paragraphs, shapes, slides, tables, cells, pictures, notes, comments, changes, page setup; optionally as tracked changes; a dry run |
+| `office_render` | pages, slides or build steps as images for the agent to look at |
+| `office_export` | PDF, PNG and conversions between the formats |
+
+Addresses are readable and stable within a version: `p12` (paragraph),
+`s3/Title 1/p2` (slide, shape, paragraph), `Sheet1!B2:D9`. Errors name the
+valid choices. Read-only tools carry `readOnlyHint`, results also come as
+`structuredContent`.
+
+- [ ] The table and `office_read`, `office_find`, `office_edit` on files
+      without a window, for Word and PowerPoint first.
+- [ ] Requests for a file open in a window go to that window, so the edit
+      shows at once and undoes as one step. The API is on by default,
+      bound to 127.0.0.1 with a token readable only by the user.
+- [ ] Punchy's tools are the same table without the file argument.
+- [ ] Commands with typed arguments (font, size, colour) for menus, Punchy
+      and agents.
+- [ ] `fortoffice mcp` registered for Claude Code, Codex, Pi, Antigravity
+      and hackl from the shared MCP catalog.
+
+Acceptance: a scripted evaluation of multi-step tasks (restyle a deck's
+titles, add a slide with three builds, fill a table, accept a reviewer's
+changes) passes through MCP, Punchy with the local model, HTTP and C with
+the same result.
+
+## O10: Helpy's office actions retired
+
+Helpy's 77 office actions (`docx_*`, `pptx_*`, `sheet_*`) are each mapped to
+O9's tools with a test. When a family passes, Helpy stops offering it, its
+MCP discovery no longer lists it, and the skills that name it point to
+fortoffice, so an agent never has to choose between the two.
+
+- [ ] Word actions mapped, tested and retired in Helpy.
+- [ ] PowerPoint actions mapped, tested and retired in Helpy.
+- [ ] Sheet actions mapped, tested and retired in Helpy (needs O4).
+

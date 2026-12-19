@@ -6,7 +6,7 @@ module office_layout
     !! serves the desktop (fortfont), a browser host and tests. Every text item
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
-    use fortdoc, only: SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
+    use fortdoc, only: shape_t, SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
         HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
@@ -2218,7 +2218,7 @@ contains
         type(flow_t) :: cf
         type(border_t) :: edge
         real :: x, y, w, h, top, used, room, dy
-        integer :: first, j, drawn
+        integer :: first, j, drawn, quarter
         drawn = L%n_items + 1
         call draw()
         ! the shape's items, and its paragraphs', shown and removed by builds
@@ -2238,7 +2238,25 @@ contains
             w = real(s%cx) / 12700.0
             h = real(s%cy) / 12700.0
             if (s%kind == SHAPE_PICTURE .or. s%kind == SHAPE_CHART) then
-                if (len(s%image) > 0) call add_image(L, f%page, x, y, w, h, s%image, 0, 0)
+                ! a quarter turn shows the frame turned about its centre
+                quarter = modulo(nint(s%rotation / 90.0), 4)
+                if (abs(s%rotation - 90.0 * nint(s%rotation / 90.0)) > 0.5) quarter = 0
+                if (s%kind == SHAPE_PICTURE .and. s%fill >= 0) then
+                    if (mod(quarter, 2) == 1) then
+                        call add_rect(L, f%page, x + (w - h) / 2, y + (h - w) / 2, h, w, s%fill)
+                    else
+                        call add_rect(L, f%page, x, y, w, h, s%fill)
+                    end if
+                end if
+                if (len(s%image) == 0) return
+                if (s%kind == SHAPE_PICTURE .and. mod(quarter, 2) == 1) then
+                    call add_image(L, f%page, x + (w - h) / 2, y + (h - w) / 2, h, w, s%image // &
+                        picture_fx(s, quarter), 0, 0)
+                else if (s%kind == SHAPE_PICTURE) then
+                    call add_image(L, f%page, x, y, w, h, s%image // picture_fx(s, quarter), 0, 0)
+                else
+                    call add_image(L, f%page, x, y, w, h, s%image, 0, 0)
+                end if
                 return
             end if
             if (s%fill >= 0) call add_rect(L, f%page, x, y, w, h, s%fill)
@@ -2289,6 +2307,34 @@ contains
         end associate
     end subroutine draw
     end subroutine draw_shape
+
+    function picture_fx(s, quarter) result(fx)
+        !! What a slide's picture needs done to its pixels, after `#` in its
+        !! image key: crop shares, quarter turns, flips, brightness and
+        !! contrast, opacity and grey; "" for nothing.
+        type(shape_t), intent(in) :: s
+        integer, intent(in) :: quarter
+        character(len=:), allocatable :: fx
+        character(len=96) :: t
+        fx = ""
+        if (any(s%crop /= 0.0)) then
+            write (t, '("c=",3(f0.5,","),f0.5,";")') s%crop
+            fx = fx // trim(t)
+        end if
+        if (quarter /= 0) fx = fx // "r=" // char(48 + quarter) // ";"
+        if (s%flip_h) fx = fx // "h;"
+        if (s%flip_v) fx = fx // "v;"
+        if (s%bright /= 0 .or. s%contrast /= 0) then
+            write (t, '("l=",i0,",",i0,";")') s%bright, s%contrast
+            fx = fx // trim(t)
+        end if
+        if (s%alpha /= 100000) then
+            write (t, '("a=",i0,";")') s%alpha
+            fx = fx // trim(t)
+        end if
+        if (s%gray) fx = fx // "g;"
+        if (len(fx) > 0) fx = "#" // fx
+    end function picture_fx
 
     function layout_builds(L) result(B)
         !! L with each slide of builds as one page per step: step 0 as the

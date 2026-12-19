@@ -11,7 +11,7 @@ module office_pdf
     use fortpdf, only: pdf_t, pdf_page, pdf_rect, pdf_text, pdf_font_file, pdf_image_rgba, &
         pdf_image_jpeg, pdf_draw_image, pdf_save, pdf_restore, pdf_clip_rect, pdf_write
     use fortimg, only: image_t, image_decode, image_convert
-    use office_picture, only: picture_decode
+    use office_picture, only: picture_decode, picture_part, picture_effects
     use office_layout, only: picture_size
     use fortui, only: ui_font_file
     use office_layout, only: layout_t, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
@@ -156,16 +156,18 @@ contains
             id = image_ids(k)
             if (id >= 0) return
             id = 0
-            call d%image(trim(L%images(k)), data, rst)
+            call d%image(picture_part(L%images(k)), data, rst)
             if (rst%ok() .and. len(data) > 3) then
                 bytes = str_to_bytes(data)
-                ! JPEG files as they are, unless EXIF would turn them
+                ! JPEG files as they are, unless EXIF would turn them or
+                ! effects change their pixels
                 if (data(1:2) == achar(255) // achar(216) .and. .not. cropped .and. index(data(1:min(len(data), &
-                    4096)), "Exif") == 0) id = pdf_image_jpeg(pdf, bytes)
+                    4096)), "Exif") == 0 .and. index(L%images(k), "#") == 0) id = pdf_image_jpeg(pdf, bytes)
                 if (id == 0) then
                     call picture_size(L, k, pw, ph)
                     call picture_decode(d, data, pw, ph, img, status)
                     if (status == 0 .and. img%width > 0) then
+                        call picture_effects(img, L%images(k))
                         call image_convert(img, 4)
                         id = pdf_image_rgba(pdf, img%pixels)
                     end if

@@ -3,7 +3,7 @@ module office_picture
     !! fortimg, charts (DrawingML or OpenDocument) drawn from their chart part at the size they stand in.
     use iso_fortran_env, only: int8
     use fortstd, only: str_to_bytes
-    use fortimg, only: image_t, image_decode, metafile_decode
+    use fortimg, only: image_t, image_decode, metafile_decode, image_convert
     use fortooxml, only: document_t
     use office_metatext, only: metatext_install
     use office_chart, only: is_chart, chart_emf, model_emf
@@ -14,7 +14,7 @@ module office_picture
     implicit none
     private
 
-    public :: picture_decode
+    public :: picture_decode, picture_part, picture_effects
 
 contains
 
@@ -44,5 +44,141 @@ contains
             call image_decode(str_to_bytes(data), img, status, upright=.true.)
         end if
     end subroutine picture_decode
+
+    function picture_part(key) result(part)
+        !! The part an image key names: the key without its effects after `#`.
+        character(*), intent(in) :: key
+        character(len=:), allocatable :: part
+        integer :: k
+        k = index(key, "#")
+        if (k == 0) then
+            part = trim(key)
+        else
+            part = key(1:k - 1)
+        end if
+    end function picture_part
+
+    subroutine picture_effects(img, key)
+        !! The effects an image key lists after `#` done to img, in
+        !! PowerPoint's order: crop, brightness and contrast, grey, opacity,
+        !! flips, quarter turns. img becomes RGBA.
+        type(image_t), intent(inout) :: img
+        character(*), intent(in) :: key
+        character(len=:), allocatable :: fx, tok
+        integer :: k, e, ios
+        real :: crop(4), v(2)
+        integer :: turns, amt
+        k = index(key, "#")
+        if (k == 0) return
+        fx = trim(key(k + 1:))
+        call image_convert(img, 4)
+        do while (len(fx) > 0)
+            e = index(fx, ";")
+            if (e == 0) e = len(fx) + 1
+            tok = fx(1:e - 1)
+            fx = fx(min(e + 1, len(fx) + 1):)
+            if (len(tok) == 0) cycle
+            select case (tok(1:1))
+            case ("c")
+                read (tok(3:), *, iostat=ios) crop
+                if (ios == 0) call crop_image(img, crop)
+            case ("l")
+                read (tok(3:), *, iostat=ios) v
+                if (ios == 0) call lum(img, v(1) / 100000.0, v(2) / 100000.0)
+            case ("g")
+                call gray(img)
+            case ("a")
+                read (tok(3:), *, iostat=ios) amt
+                if (ios == 0) img%pixels(4, :, :) = int(nint(real(iand(int(img%pixels(4, :, :)), 255)) * &
+                    max(0.0, min(1.0, amt / 100000.0))), kind(img%pixels))
+            case ("h")
+                img%pixels = img%pixels(:, img%width:1:-1, :)
+            case ("v")
+                img%pixels = img%pixels(:, :, img%height:1:-1)
+            case ("r")
+                read (tok(3:), *, iostat=ios) turns
+                if (ios == 0) call turn(img, turns)
+            end select
+        end do
+    contains
+        subroutine crop_image(im, c)
+            !! The share c of each edge (left, top, right, bottom) cut off.
+            type(image_t), intent(inout) :: im
+            real, intent(in) :: c(4)
+            integer :: x0, y0, x1, y1
+            integer(kind(im%pixels)), allocatable :: px(:, :, :)
+            x0 = 1 + max(0, nint(c(1) * im%width))
+            y0 = 1 + max(0, nint(c(2) * im%height))
+            x1 = im%width - max(0, nint(c(3) * im%width))
+            y1 = im%height - max(0, nint(c(4) * im%height))
+            if (x1 < x0 .or. y1 < y0) return
+            px = im%pixels(:, x0:x1, y0:y1)
+            call move_alloc(px, im%pixels)
+            im%width = x1 - x0 + 1
+            im%height = y1 - y0 + 1
+        end subroutine crop_image
+        subroutine lum(im, bright, contrast)
+            !! Contrast about the middle grey and half the brightness added,
+            !! in linear light: PowerPoint's washout (70 %, -70 %) keeps white
+            !! and lifts a grey of 90 to 222 (PowerPoint 224).
+            type(image_t), intent(inout) :: im
+            real, intent(in) :: bright, contrast
+            real :: c, table(0:255)
+            integer :: x, y, ch, j
+            do j = 0, 255
+                c = real(j) / 255.0
+                if (c <= 0.04045) then
+                    c = c / 12.92
+                else
+                    c = ((c + 0.055) / 1.055)**2.4
+                end if
+                c = max(0.0, min(1.0, (c - 0.5) * (1.0 + contrast) + 0.5 + bright / 2.0))
+                if (c <= 0.0031308) then
+                    c = 12.92 * c
+                else
+                    c = 1.055 * c**(1.0 / 2.4) - 0.055
+                end if
+                table(j) = 255.0 * c
+            end do
+            do y = 1, im%height
+                do x = 1, im%width
+                    do ch = 1, 3
+                        im%pixels(ch, x, y) = int(nint(table(iand(int(im%pixels(ch, x, y)), 255))), &
+                            kind(im%pixels))
+                    end do
+                end do
+            end do
+        end subroutine lum
+        subroutine gray(im)
+            type(image_t), intent(inout) :: im
+            integer :: x, y, g
+            do y = 1, im%height
+                do x = 1, im%width
+                    g = nint(0.299 * iand(int(im%pixels(1, x, y)), 255) + 0.587 * iand(int(im%pixels(2, x, y)), &
+                        255) + 0.114 * iand(int(im%pixels(3, x, y)), 255))
+                    im%pixels(1:3, x, y) = int(g, kind(im%pixels))
+                end do
+            end do
+        end subroutine gray
+        subroutine turn(im, n)
+            !! n quarter turns clockwise.
+            type(image_t), intent(inout) :: im
+            integer, intent(in) :: n
+            integer(kind(im%pixels)), allocatable :: px(:, :, :)
+            integer :: x, y, j
+            do j = 1, modulo(n, 4)
+                allocate (px(4, im%height, im%width))
+                do y = 1, im%height
+                    do x = 1, im%width
+                        px(:, im%height - y + 1, x) = im%pixels(:, x, y)
+                    end do
+                end do
+                call move_alloc(px, im%pixels)
+                x = im%width
+                im%width = im%height
+                im%height = x
+            end do
+        end subroutine turn
+    end subroutine picture_effects
 
 end module office_picture

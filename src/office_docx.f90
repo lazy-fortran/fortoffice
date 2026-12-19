@@ -16,7 +16,7 @@ module office_docx
         PROP_FONT, P_ALIGN => PARA_ALIGN, P_INDENT_LEFT => PARA_INDENT_LEFT, document_t
     use fortimg, only: image_t, image_decode, image_convert
     use office_metatext, only: metatext_install
-    use office_picture, only: picture_decode
+    use office_picture, only: picture_decode, picture_part, picture_effects
     use office_layout, only: picture_size
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
@@ -356,13 +356,13 @@ contains
         if (self%pictures(k)%tried) return
         self%pictures(k)%tried = .true.
         if (self%slides) then
-            call self%pptx%image(trim(self%lay%images(k)), data, st)
+            call self%pptx%image(picture_part(self%lay%images(k)), data, st)
         else if (self%odf) then
-            call self%odt%image(trim(self%lay%images(k)), data, st)
+            call self%odt%image(picture_part(self%lay%images(k)), data, st)
         else if (self%book) then
-            call self%xlsx%image(trim(self%lay%images(k)), data, st)
+            call self%xlsx%image(picture_part(self%lay%images(k)), data, st)
         else
-            call self%doc%image(trim(self%lay%images(k)), data, st)
+            call self%doc%image(picture_part(self%lay%images(k)), data, st)
         end if
         if (.not. st%ok()) return
         call picture_size(self%lay, k, w, h)
@@ -376,6 +376,7 @@ contains
             call picture_decode(self%doc, data, w, h, img, status)
         end if
         if (status /= 0) return
+        call picture_effects(img, self%lay%images(k))
         call image_convert(img, 4)
         allocate (self%pictures(k)%rgba(img%width, img%height))
         do y = 1, img%height

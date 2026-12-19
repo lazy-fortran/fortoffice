@@ -61,9 +61,11 @@ contains
             return
         end if
         call ui_font_metrics(family, bold, italic, size, ascent, descent, height)
-        ! a missing Windows font: its own line and baseline, not its stand-in's
-        ! (Caladea for Cambria: 1.15 against 1.172 of the size)
-        if (windows_latin(family, win_ascent, em) .and. .not. self%installed(family)) then
+        ! a Windows font: Word's line and baseline, also where the font is
+        ! missing and a stand-in is drawn (Caladea for Cambria: 1.15 against
+        ! 1.172 of the size) or where the installed font's tables give another
+        ! line (Cambria from Windows Server 2025: 1.176)
+        if (windows_latin(family, win_ascent, em)) then
             ascent = win_ascent * size
             height = em * size
             descent = height - ascent

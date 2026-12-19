@@ -8,6 +8,8 @@ module office_punchy
     use iso_fortran_env, only: int32
     use fortui
     use fortui_layout, only: float_begin, float_end, KIND_POPUP, KIND_OVERLAY
+    use fortui_text, only: text_wrap, text_line_t
+    use fortui_frame, only: style_size, ui_scroll_padding, ui_scrollbar_width
     use office_punchy_art, only: part_t, punchy_atlas, PART_SCALE, P_BODY, P_EYE, P_HOLE, P_BROW, P_CHEEK, &
         P_ARM, P_HAND, P_LEG, P_SHOE, P_HAT, P_Z, P_Q, P_SPARK, P_LAMP, P_EAR, P_SHADOW, P_SHEET, P_BIT
     implicit none
@@ -24,9 +26,8 @@ module office_punchy
     real, parameter :: STAGE_W = 240.0, STAGE_H = 190.0, BX = 120.0, BY = 92.0
     real, parameter :: PI = 3.14159265
     integer, parameter :: MAX_QUADS = 80
-    ! the bubble's width in logical pixels, and characters a line
-    real, parameter :: BUBBLE_W = 250.0
-    integer, parameter :: LINE_CHARS = 32
+    ! the bubble's width and its text's width in logical pixels
+    real, parameter :: BUBBLE_W = 300.0, TEXT_W = BUBBLE_W - 16.0
 
     type :: aff_t
         real :: a = 1.0, b = 0.0, c = 0.0, d = 1.0, tx = 0.0, ty = 0.0
@@ -45,6 +46,9 @@ module office_punchy
         ! the bubble: its text, until when, and the command its Yes runs
         character(len=:), allocatable :: bubble, offer_cmd
         double precision :: bubble_until = -1.0d0
+        ! the bubble's height as laid out in the last frame: text metrics
+        ! differ between hosts, so it is measured, not estimated
+        real :: bubble_h = 0.0
         integer :: offer_kind = HINT_NONE
         ! per hint: 0 not shown, 1 shown once, 2 done (taken, declined or
         ! ignored twice); when an ignored one may come back
@@ -335,19 +339,21 @@ contains
 
     ! --- the window ---------------------------------------------------------------
 
-    function punchy_frame(p, now, x, y, zoom) result(action)
+    function punchy_frame(p, now, x, y, zoom, top) result(action)
         !! Punchy at the stage's top left (x, y), `zoom` logical pixels a unit,
-        !! above the page: its bubble, then itself. Returns what the user
+        !! above the page: its bubble, which reaches up to `top` at most and
+        !! scrolls beyond, then itself. Returns what the user
         !! chose: a command id to run, "app:..." for the window, "hide",
         !! "cheek:N", "ask", or "".
         type(punchy_t), intent(inout) :: p
         double precision, intent(in) :: now
-        real, intent(in) :: x, y, zoom
+        real, intent(in) :: x, y, zoom, top
         character(len=:), allocatable :: action
         type(canvas_view_t) :: view
         type(canvas_events_t) :: ev
         real :: corners(2, 4, MAX_QUADS), uv(2, 4, MAX_QUADS), alpha(MAX_QUADS), dt
-        character(len=LINE_CHARS), allocatable :: lines(:)
+        real :: bottom, h, text_h, room, bounds(4)
+        type(text_line_t), allocatable :: wrapped_lines(:)
         logical :: submitted
         integer :: n, k
         action = ""
@@ -366,14 +372,21 @@ contains
         end if
         ! the bubble on a panel of its own above Punchy, who has none
         if (len(p%bubble) > 0 .or. p%menu .or. p%asking) then
-            call float_begin("punchy-bubble", x + STAGE_W * zoom - BUBBLE_W, y + (BY - 45.0) * zoom - &
-                bubble_height(p), BUBBLE_W, &
+            ! its bottom just above Punchy's head, its top no higher than `top`
+            bottom = y + (BY - 45.0) * zoom
+            h = p%bubble_h
+            if (h <= 0.0) h = 120.0
+            call float_begin("punchy-bubble", x + STAGE_W * zoom - BUBBLE_W, max(top, bottom - h), BUBBLE_W, &
                 KIND_POPUP)
             call column_begin(id="punchy-say")
-            lines = wrapped(p%bubble, LINE_CHARS)
-            do k = 1, size(lines)
-                call text(trim(lines(k)))
-            end do
+            if (len(p%bubble) > 0) then
+                ! measured as scroll_text wraps it: inside its padding and scroll bar
+                call text_wrap(p%bubble, TEXT_W - 2.0 * ui_scroll_padding() - ui_scrollbar_width(), &
+                    style_size(UI_BODY), .false., wrapped_lines, k, text_h)
+                room = bottom - top - controls_height(p)
+                call scroll_text("punchy-text", p%bubble, width=TEXT_W, &
+                    height=max(24.0, min(text_h + 2.0 * ui_scroll_padding() + 1.0, room)))
+            end if
             if (p%offer_kind /= HINT_NONE) then
                 call row_begin(id="punchy-answer")
                 if (button("punchy-yes", "Yes, please")) then
@@ -402,7 +415,7 @@ contains
                 call row_end()
             end if
             if (p%menu) then
-                call row_begin(id="punchy-menu")
+                call row_begin(id="punchy-menu", wrap=.true.)
                 if (button("punchy-ask", "Ask Punchy")) then
                     p%asking = .true.
                     p%menu = .false.
@@ -423,7 +436,14 @@ contains
                 call row_end()
             end if
             call column_end()
-            call float_end()
+            call float_end(bounds)
+            ! a bubble that grew or shrank is placed anew in the next frame
+            if (abs(bounds(4) - p%bubble_h) > 0.5) then
+                p%bubble_h = bounds(4)
+                call ui_wake_after(0.0)
+            end if
+        else
+            p%bubble_h = 0.0
         end if
         call float_begin("punchy", x, y, STAGE_W * zoom, KIND_OVERLAY)
         view%zoom = zoom
@@ -445,40 +465,14 @@ contains
         end subroutine close_bubble
     end function punchy_frame
 
-    real function bubble_height(p) result(h)
-        !! Room above the stage for the bubble: the stage stays put.
+    real function controls_height(p) result(h)
+        !! Room in the bubble below its text: answers, the menu, the question.
         type(punchy_t), intent(in) :: p
-        h = 0.0
-        if (len(p%bubble) > 0) h = h + 22.0 * size(wrapped(p%bubble, LINE_CHARS))
+        h = 8.0
         if (p%offer_kind /= HINT_NONE) h = h + 36.0
         if (p%menu) h = h + 72.0
         if (p%asking) h = h + 40.0
-        if (h > 0.0) h = h + 8.0
-    end function bubble_height
-
-    function wrapped(t, width) result(lines)
-        !! t in lines of at most `width` characters, broken at spaces.
-        character(*), intent(in) :: t
-        integer, intent(in) :: width
-        character(len=width), allocatable :: lines(:)
-        integer :: a, b, cut
-        allocate (lines(0))
-        a = 1
-        do while (a <= len_trim(t))
-            b = min(len_trim(t), a + width - 1)
-            cut = b
-            if (b < len_trim(t)) then
-                cut = index(t(a:b + 1), " ", back=.true.) + a - 2
-                if (cut < a) cut = b
-            end if
-            lines = [character(len=width) :: lines, t(a:cut)]
-            a = cut + 1
-            do while (a <= len(t))
-                if (t(a:a) /= " ") exit
-                a = a + 1
-            end do
-        end do
-    end function wrapped
+    end function controls_height
 
     ! --- poses --------------------------------------------------------------------
 

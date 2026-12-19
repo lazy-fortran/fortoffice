@@ -78,6 +78,8 @@ module office_app
     type(office_window_t), save :: default_win
     logical, save :: kinds_ready = .false.
     real, parameter :: STATUS_H = 26.0
+    ! the highest a floating panel over the pages may reach: below the toolbar
+    real, parameter :: PAGE_TOP = 64.0
     ! Menus in order, each with the prefix of its commands' ids.
     character(len=8), parameter :: MENUS(7) = [character(len=8) :: "File", "Edit", "View", "Insert", &
         "Format", "Table", "Review"]
@@ -220,7 +222,8 @@ contains
             end if
         end select
         call ui_window_size(ww, wh)
-        action = punchy_frame(w%punchy, now, ww - 240.0 * ZOOM - 12.0, wh - STATUS_H - 190.0 * ZOOM - 4.0, ZOOM)
+        action = punchy_frame(w%punchy, now, ww - 240.0 * ZOOM - 12.0, wh - STATUS_H - 190.0 * ZOOM - 4.0, ZOOM, &
+            PAGE_TOP)
         select case (action)
         case ("")
             continue

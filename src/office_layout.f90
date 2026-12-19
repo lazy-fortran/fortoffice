@@ -2227,6 +2227,7 @@ contains
         integer, intent(in) :: k
         type(flow_t) :: cf
         type(border_t) :: edge
+        type(shape_t) :: framed
         real :: x, y, w, h, top, used, room, dy, tb(4)
         integer :: first, j, drawn, quarter
         drawn = L%n_items + 1
@@ -2279,7 +2280,16 @@ contains
             if (allocated(s%image)) then
                 if (len(s%image) > 0) call add_image(L, f%page, x, y, w, h, s%image // picture_fx(s, 0), 0, 0)
             end if
-            if (s%line >= 0 .and. s%line_w > 0 .and. .not. allocated(s%paths)) then
+            if (s%line >= 0 .and. s%line_w > 0 .and. .not. allocated(s%paths) .and. len_trim(s%dash) > 0) then
+                ! a dashed frame: its rectangle as a path, stroked in dashes
+                framed = s
+                framed%fill = -1
+                allocate (framed%paths(1))
+                framed%paths(1)%ops = [PATH_MOVE, PATH_LINE, PATH_LINE, PATH_LINE, PATH_CLOSE]
+                framed%paths(1)%pts = reshape([0.0, 0.0, real(s%cx), 0.0, real(s%cx), real(s%cy), 0.0, &
+                    real(s%cy)], [2, 4])
+                call add_geometry(L, f%page, framed, x, y, w, h)
+            else if (s%line >= 0 .and. s%line_w > 0 .and. .not. allocated(s%paths)) then
                 edge = border_t(style=1, size=max(1, nint(8.0 * real(s%line_w) / 12700.0)), color=s%line)
                 if (s%kind == SHAPE_LINE) then
                     if (h < 0.5) then
@@ -4490,6 +4500,11 @@ contains
                             call arrowhead(pts(:, b), pts(:, b - 1), s%tail, s%tail_w, s%tail_len)
                     end if
                 end if
+                ! a dashed outline: the fill as it is, the stroke in dashes
+                if (len_trim(s%dash) > 0 .and. line >= 0 .and. size(pts, 2) >= 2) then
+                    call dashed(pts, starts, shut)
+                    line = -1
+                end if
                 if (size(pts, 2) >= 2 .and. (fill >= 0 .or. line >= 0)) then
                     i = new_item(L)
                     L%items(i)%kind = ITEM_PATH
@@ -4510,6 +4525,80 @@ contains
             end associate
         end do
     contains
+        subroutine dashed(pts, starts, shut)
+            !! The outline through pts stroked in s%dash as an item of open
+            !! subpaths, one a dash: DrawingML's patterns in line widths.
+            real, intent(in) :: pts(:, :)
+            integer, intent(in) :: starts(:)
+            logical, intent(in) :: shut(:)
+            real, allocatable :: pat(:), out(:, :)
+            integer, allocatable :: begins(:)
+            real :: w, pos, seg, t, a(2), b(2), d(2)
+            integer :: j2, q, e, m, q2
+            logical :: on
+            w = max(lw, 0.75)
+            select case (trim(s%dash))
+            case ("dot"); pat = [1.0, 3.0]
+            case ("lgDash"); pat = [8.0, 3.0]
+            case ("dashDot"); pat = [4.0, 3.0, 1.0, 3.0]
+            case ("lgDashDot"); pat = [8.0, 3.0, 1.0, 3.0]
+            case ("lgDashDotDot"); pat = [8.0, 3.0, 1.0, 3.0, 1.0, 3.0]
+            case ("sysDash"); pat = [3.0, 1.0]
+            case ("sysDot"); pat = [1.0, 1.0]
+            case ("sysDashDot"); pat = [3.0, 1.0, 1.0, 1.0]
+            case ("sysDashDotDot"); pat = [3.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+            case default; pat = [4.0, 3.0]
+            end select
+            pat = pat * w
+            allocate (out(2, 0), begins(0))
+            do j2 = 1, size(starts)
+                e = size(pts, 2)
+                if (j2 < size(starts)) e = starts(j2 + 1) - 1
+                m = 1
+                pos = pat(1)
+                on = .true.
+                begins = [begins, size(out, 2) + 1]
+                out = reshape([out, pts(:, starts(j2))], [2, size(out, 2) + 1])
+                do q = starts(j2), e
+                    if (q < e) then
+                        q2 = q + 1
+                    else if (shut(j2)) then
+                        q2 = starts(j2)
+                    else
+                        exit
+                    end if
+                    a = pts(:, q)
+                    b = pts(:, q2)
+                    d = b - a
+                    seg = norm2(d)
+                    t = 0.0
+                    do while (seg - t > pos)
+                        t = t + pos
+                        out = reshape([out, a + d * (t / seg)], [2, size(out, 2) + 1])
+                        on = .not. on
+                        m = mod(m, size(pat)) + 1
+                        pos = pat(m)
+                        if (on) begins = [begins, size(out, 2)]
+                    end do
+                    pos = pos - (seg - t)
+                    if (on) out = reshape([out, b], [2, size(out, 2) + 1])
+                end do
+            end do
+            ! the dashes: a subpath from each start to the point that ends it
+            i = new_item(L)
+            L%items(i)%kind = ITEM_PATH
+            L%items(i)%page = page
+            L%items(i)%x = minval(pts(1, :))
+            L%items(i)%y = minval(pts(2, :))
+            L%items(i)%w = maxval(pts(1, :)) - L%items(i)%x
+            L%items(i)%h = maxval(pts(2, :)) - L%items(i)%y
+            L%items(i)%color = -1
+            L%items(i)%line = line
+            L%items(i)%line_w = lw
+            L%items(i)%text = ""
+            call dash_runs(out, begins, L%items(i)%pts, L%items(i)%starts, L%items(i)%shut)
+        end subroutine dashed
+
         subroutine arrowhead(tip, from, kind, w, length)
             !! An arrowhead filled in the outline's colour with its tip at
             !! `tip`, pointing away from `from`: its length and width 3
@@ -4574,6 +4663,29 @@ contains
             pts = reshape([pts, x + w / 2 + c * u - sn * v, y + h / 2 + sn * u + c * v], [2, size(pts, 2) + 1])
         end subroutine put
     end subroutine add_geometry
+
+    subroutine dash_runs(pts, begins, outp, starts, shut)
+        !! Points with the indices where dashes begin as subpaths: each dash
+        !! from its begin to the point before the next begin, the gaps left
+        !! out (a gap's points are the dash's end and the next begin).
+        real, intent(in) :: pts(:, :)
+        integer, intent(in) :: begins(:)
+        real, allocatable, intent(out) :: outp(:, :)
+        integer, allocatable, intent(out) :: starts(:)
+        logical, allocatable, intent(out) :: shut(:)
+        integer :: j, a, b
+        allocate (outp(2, 0), starts(0), shut(0))
+        do j = 1, size(begins)
+            a = begins(j)
+            b = size(pts, 2)
+            if (j < size(begins)) b = begins(j + 1) - 1
+            ! a dash ends where the gap begins: drop a trailing gap point
+            if (b - a < 1) cycle
+            starts = [starts, size(outp, 2) + 1]
+            shut = [shut, .false.]
+            outp = reshape([outp, pts(:, a:b)], [2, size(outp, 2) + b - a + 1])
+        end do
+    end subroutine dash_runs
 
     integer function shade(rgb, mode) result(out)
         !! A path's fill from the shape's: DrawingML's darken and lighten

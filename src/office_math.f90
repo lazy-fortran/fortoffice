@@ -9,6 +9,7 @@ module office_math
     use fortstd, only: utf8_encode, utf8_next
     use fortfont, only: font_t, font_open_file, font_has_math
     use fortui, only: ui_font_file, ui_text_advance, ui_font_metrics
+    use fortui_measure, only: ui_font_used
     use fortmath_list, only: math_arena_t
     use fortmath_layout, only: math_layout, math_box_t, math_options_t, MATH_ITEM_GLYPH, MATH_ITEM_TEXT
     use office_measurer, only: measurer_t
@@ -69,6 +70,9 @@ contains
         do k = 1, size(CANDIDATES)
             call ui_font_file(trim(CANDIDATES(k)), .false., .false., path, face)
             if (len(path) == 0) cycle
+            ! the family itself, not a stand-in for it (DejaVu Sans for a
+            ! missing Cambria Math has a MATH table but no math letters)
+            if (.not. same_name(ui_font_used(trim(CANDIDATES(k)), .false., .false.), trim(CANDIDATES(k)))) cycle
             if (.not. font_open_file(font, path, 20, face)) cycle
             if (.not. font_has_math(font)) cycle
             family = trim(CANDIDATES(k))
@@ -156,5 +160,25 @@ contains
         asc = a
         desc = d
     end subroutine measure_text
+
+    logical function same_name(a, b)
+        !! Two family names alike but for case.
+        character(*), intent(in) :: a, b
+        integer :: k
+        same_name = len_trim(a) == len_trim(b)
+        if (.not. same_name) return
+        do k = 1, len_trim(a)
+            if (low(a(k:k)) /= low(b(k:k))) then
+                same_name = .false.
+                return
+            end if
+        end do
+    contains
+        character function low(c)
+            character, intent(in) :: c
+            low = c
+            if (c >= "A" .and. c <= "Z") low = achar(iachar(c) + 32)
+        end function low
+    end function same_name
 
 end module office_math

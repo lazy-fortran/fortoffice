@@ -18,6 +18,7 @@ module office_tools
     use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit
     use office_punchy_brain, only: json_value
     use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET
+    use office_graph, only: graph_t, graph_parse, graph_layout
     use office_layout, only: layout_builds, layout_t
     use office_pdf, only: export_pdf
     use office_render, only: render_pages
@@ -87,7 +88,11 @@ contains
                 "set_shape (`slide`, `shape` and what changes), delete_shape (`slide`, `shape`), connect " // &
                 "(`slide`, `from` and `to` shapes, `route` straight|elbow|curved, `arrow` end|start|both|none, " // &
                 "optionally `from_side` and `to_side` top|bottom|left|right, else the sides that give the " // &
-                "shortest way without crossings): " // &
+                "shortest way without crossings), add_diagram (`slide`, `mermaid` a flowchart such as " // &
+                "'flowchart TD; a[Start] --> b{OK?}; b -->|yes| c(Go); b -->|no| d[Stop]', laid out in " // &
+                "layers into `x`, `y`, `width`, `height` (default the slide less 0.5in) as named shapes and " // &
+                "glued connectors, its ids the shapes' names for later edits; `size` the text in points, " // &
+                "default 18, smaller where it must fit): " // &
                 "connectors stay glued and follow their shapes when these move. A shape is named by its id or " // &
                 "its `name`, so shapes added with names can be connected in the same call. Sheets are " // &
                 "read-only for now."
@@ -131,7 +136,8 @@ contains
         case (3)
             props = props // '"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{' // &
                 '"op":{"type":"string","enum":["set_text","insert","replace","delete","add_paragraph",' // &
-                '"format","paragraph","review","add_shape","set_shape","delete_shape","connect"]},' // &
+                '"format","paragraph","review","add_shape","set_shape","delete_shape","connect","add_diagram"]},' // &
+                '"mermaid":{"type":"string","description":"add_diagram: a Mermaid flowchart"},' // &
                 '"slide":{"type":"integer"},"shape":{"type":["integer","string"]},"geometry":{"type":"string"},' // &
                 '"x":{"type":"string"},"y":{"type":"string"},"width":{"type":"string"},' // &
                 '"height":{"type":"string"},"rotation":{"type":"number"},"fill":{"type":"string"},' // &
@@ -538,6 +544,8 @@ contains
             select case (op)
             case ("add_shape", "set_shape", "delete_shape", "connect")
                 call shape_edit(e, args, pre, op, said, is_error)
+            case ("add_diagram")
+                call diagram_edit(e, args, pre, said, is_error)
             case default
                 call one_edit(e, args, pre, op, who, said, touched, is_error)
             end select
@@ -624,6 +632,189 @@ contains
             if (len(json_value(args, pre // key)) > 0) field = json_value(args, pre // key)
         end subroutine optional_text
     end subroutine shape_edit
+
+    subroutine diagram_edit(e, args, pre, said, failed)
+        !! A Mermaid flowchart laid out and drawn on a slide: a shape per
+        !! node named by its id, a glued connector per edge (out of and into
+        !! the sides facing the flow, fanning out as in an org chart), a
+        !! text box beside each labelled edge.
+        class(editable_t), intent(inout) :: e
+        character(*), intent(in) :: args, pre
+        character(len=:), allocatable, intent(out) :: said
+        logical, intent(out) :: failed
+        type(graph_t) :: g
+        type(shape_spec_t) :: spec
+        type(status_t) :: st
+        character(len=:), allocatable :: error, out_side, in_side
+        integer :: slide, k, j, f, t, made, shapes, links
+        integer(int64) :: bx, by, bw, bh, margin
+        real :: font, scale, lx, ly, lw, em
+        failed = .true.
+        select type (e)
+        type is (pptx_t)
+            slide = int_or(json_value(args, pre // "slide"), 0)
+            call graph_parse(json_value(args, pre // "mermaid"), g, error)
+            if (len(error) > 0) then
+                said = "not drawn, the Mermaid text has an error: " // error
+                return
+            end if
+            margin = 457200
+            bx = length_emu(json_value(args, pre // "x"), e%slide_w)
+            by = length_emu(json_value(args, pre // "y"), e%slide_h)
+            bw = length_emu(json_value(args, pre // "width"), e%slide_w)
+            bh = length_emu(json_value(args, pre // "height"), e%slide_h)
+            if (bx == SHAPE_UNSET) bx = margin
+            if (by == SHAPE_UNSET) by = margin
+            if (bw == SHAPE_UNSET) bw = e%slide_w - bx - margin
+            if (bh == SHAPE_UNSET) bh = e%slide_h - by - margin
+            font = real_or(json_value(args, pre // "size"), 18.0)
+            ! the gap a third of the text's line, to scale with it
+            call graph_layout(g, [real(bx), real(by), real(bw), real(bh)], font, 1.8 * font * 12700.0)
+            scale = 1.0
+            do k = 1, g%n
+                if (.not. g%nodes(k)%dummy) then
+                    scale = g%nodes(k)%w / max(1.0, natural_width(g, k, font))
+                    exit
+                end if
+            end do
+            shapes = 0
+            do k = 1, g%n
+                if (g%nodes(k)%dummy) cycle
+                spec = shape_spec_t(x=nint(g%nodes(k)%x, int64), y=nint(g%nodes(k)%y, int64), &
+                    cx=nint(g%nodes(k)%w, int64), cy=nint(g%nodes(k)%h, int64), text_size=max(8.0, font * scale))
+                spec%geometry = trim(g%nodes(k)%geometry)
+                spec%name = g%nodes(k)%id
+                spec%text = g%nodes(k)%text
+                call e%shape_add(slide, spec, made, st)
+                if (.not. st%ok()) then
+                    said = "not drawn: " // st%message
+                    return
+                end if
+                shapes = shapes + 1
+            end do
+            links = 0
+            do j = 1, g%m
+                f = g%edges(j)%from
+                t = g%edges(j)%to
+                if (f == t) cycle
+                spec = shape_spec_t()
+                spec%route = "elbow"
+                if (g%ring) spec%route = "curved"
+                spec%tail = g%edges(j)%arrow
+                if (g%edges(j)%thick) spec%line_w = 28575
+                call flow_sides(g%direction, out_side, in_side)
+                ! along the flow between neighbouring layers; an edge over
+                ! more finds its own way in
+                if (g%ring) then
+                    ! along the ring's turn: out and in along its tangents
+                    spec%from_side = tangent_side(g%nodes(f)%order, g%n, .true.)
+                    spec%to_side = tangent_side(g%nodes(t)%order, g%n, .false.)
+                end if
+                if (.not. g%edges(j)%back .and. .not. g%ring) then
+                    spec%from_side = out_side
+                    if (abs(g%nodes(t)%layer - g%nodes(f)%layer) == 1) spec%to_side = in_side
+                end if
+                call e%shape_connect(slide, node_id(e, slide, g%nodes(f)%id), node_id(e, slide, g%nodes(t)%id), &
+                    spec, made, st)
+                if (.not. st%ok()) then
+                    said = "not drawn: " // st%message
+                    return
+                end if
+                links = links + 1
+                if (len(g%edges(j)%label) == 0) cycle
+                ! the label beside the way just before it enters its node
+                em = font * scale * 12700
+                lw = len(g%edges(j)%label) * 0.6 * em + 1.6 * em
+                select case (g%direction)
+                case ("LR")
+                    lx = g%nodes(t)%x - lw - 0.2 * em
+                    ly = g%nodes(t)%y + g%nodes(t)%h / 2 - 1.7 * em
+                case ("RL")
+                    lx = g%nodes(t)%x + g%nodes(t)%w + 0.2 * em
+                    ly = g%nodes(t)%y + g%nodes(t)%h / 2 - 1.7 * em
+                case ("BT")
+                    lx = g%nodes(t)%x + g%nodes(t)%w / 2 + 0.1 * em
+                    ly = g%nodes(t)%y + g%nodes(t)%h + 0.1 * em
+                case default
+                    lx = g%nodes(t)%x + g%nodes(t)%w / 2 + 0.1 * em
+                    ly = g%nodes(t)%y - 1.7 * em
+                end select
+                spec = shape_spec_t(x=nint(lx, int64), y=nint(ly, int64), cx=nint(lw, int64), cy=nint(1.6 * em, int64), &
+                    text_size=max(8.0, 0.8 * font * scale), text_box=.true.)
+                spec%text = g%edges(j)%label
+                spec%name = g%nodes(f)%id // "-" // g%nodes(t)%id // " label"
+                spec%geometry = "rect"
+                call e%shape_add(slide, spec, made, st)
+            end do
+            said = itoa(shapes) // " shapes and " // itoa(links) // " connectors drawn, named by their Mermaid ids"
+            failed = .false.
+        class default
+            said = "diagrams are drawn on slides only"
+        end select
+    contains
+        subroutine flow_sides(direction, out_side, in_side)
+            character(*), intent(in) :: direction
+            character(len=:), allocatable, intent(out) :: out_side, in_side
+            select case (direction)
+            case ("LR"); out_side = "right"; in_side = "left"
+            case ("RL"); out_side = "left"; in_side = "right"
+            case ("BT"); out_side = "top"; in_side = "bottom"
+            case default; out_side = "bottom"; in_side = "top"
+            end select
+        end subroutine flow_sides
+
+        function tangent_side(order, n, leaving) result(side)
+            !! The side of the ring's node `order` (of n, clockwise from
+            !! the top) that its clockwise tangent leaves by, or that a way
+            !! along the tangent enters by.
+            integer, intent(in) :: order, n
+            logical, intent(in) :: leaving
+            character(len=:), allocatable :: side
+            real :: a, tx, ty
+            a = -acos(-1.0) / 2 + 2 * acos(-1.0) * (order - 1) / n
+            tx = -sin(a)
+            ty = cos(a)
+            if (.not. leaving) then
+                tx = -tx
+                ty = -ty
+            end if
+            if (abs(tx) >= abs(ty)) then
+                side = merge("right", "left ", tx > 0)
+            else
+                side = merge("bottom", "top   ", ty > 0)
+            end if
+            side = trim(side)
+        end function tangent_side
+
+        real function natural_width(g, k, font) result(w)
+            use office_graph, only: graph_layout
+            type(graph_t), intent(in) :: g
+            integer, intent(in) :: k
+            real, intent(in) :: font
+            type(graph_t) :: one
+            one%direction = "TD"
+            allocate (one%nodes(1), one%edges(1))
+            one%n = 1
+            one%nodes(1) = g%nodes(k)
+            one%nodes(1)%dummy = .false.
+            call graph_layout(one, [0.0, 0.0, 1.0e12, 1.0e12], font, 1.0)
+            w = one%nodes(1)%w
+        end function natural_width
+
+        integer function node_id(p, slide, name) result(id)
+            !! The last shape on the slide named `name` (by name only: a
+            !! Mermaid id may be a number).
+            type(pptx_t), intent(in) :: p
+            integer, intent(in) :: slide
+            character(*), intent(in) :: name
+            integer :: q
+            id = 0
+            if (slide < 1 .or. slide > size(p%slides)) return
+            do q = 1, size(p%slides(slide)%shapes)
+                if (trim(p%shapes(p%slides(slide)%shapes(q))%name) == name) id = p%shapes(p%slides(slide)%shapes(q))%id
+            end do
+        end function node_id
+    end subroutine diagram_edit
 
     integer function shape_ref(p, slide, t) result(id)
         !! A shape named by its id or its name on the slide, 0 if none.

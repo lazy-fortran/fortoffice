@@ -113,6 +113,7 @@ program test_office
     call check_window()
     call check_render_dark()
     call check_slide_tools()
+    call check_graph()
     call check_render_ellipse()
     call check_picture_effects()
     call check_punchy()
@@ -2566,6 +2567,61 @@ contains
             img%pixels(3, x, y) == 0_int8
     end function is_red
 
+    subroutine check_graph()
+        !! Mermaid flowcharts read and laid out: shapes by brackets, labels
+        !! both ways, chains, errors with their line; a chain straight down,
+        !! siblings spread evenly under their parent without overlapping, a
+        !! cycle on a ring.
+        use office_graph, only: graph_t, graph_parse, graph_layout
+        type(graph_t) :: g
+        character(len=:), allocatable :: err
+        character(*), parameter :: NL = achar(10)
+        integer :: k
+        real, parameter :: BOX(4) = [0.0, 0.0, 9.0e6, 6.0e6]
+        call graph_parse("flowchart TD" // NL // "  a([Start]) --> b{OK?}" // NL // "  b -->|yes| c(Go) --> e[End]" &
+            // NL // "  b -- no --> d[Stop]" // NL // "  d -.-> e" // NL // "%% a comment" // NL, g, err)
+        call check(len(err) == 0 .and. g%n == 5 .and. g%m == 5, "a flowchart of five nodes and five edges read: " // err)
+        if (g%n /= 5) return
+        call check(g%nodes(1)%geometry == "flowChartTerminator" .and. g%nodes(2)%geometry == "flowChartDecision" .and. &
+            g%nodes(3)%geometry == "roundRect" .and. g%nodes(4)%text == "End", "shapes and texts by their brackets")
+        call check(g%edges(2)%label == "yes" .and. g%edges(4)%label == "no" .and. g%edges(5)%dashed .and. &
+            g%edges(3)%from == 3 .and. g%edges(3)%to == 4, "labels written both ways, a chain, a dotted edge")
+        call graph_parse("flowchart TD" // NL // "a --> b[unclosed" // NL, g, err)
+        call check(index(err, "line 2") == 1, "an error names its line: " // err)
+        call graph_parse("pie" // NL, g, err)
+        call check(index(err, "line 1") == 1, "only flowcharts")
+        ! a chain with a fork: the chain's nodes centred on one line
+        call graph_parse("flowchart TD" // NL // "a[One] --> b[Two] --> c[Three]" // NL // "c --> d[Left]" // NL // &
+            "c --> e[Right]" // NL, g, err)
+        call graph_layout(g, BOX, 18.0, 1.8 * 18 * 12700)
+        call check(abs(node_cx(g, 1) - node_cx(g, 2)) < 1.0 .and. abs(node_cx(g, 2) - node_cx(g, 3)) < 1.0, &
+            "a chain straight down")
+        call check(abs((node_cx(g, 4) + node_cx(g, 5)) / 2 - node_cx(g, 3)) < 1.0 .and. &
+            g%nodes(4)%x + g%nodes(4)%w < g%nodes(5)%x, &
+            "two children spread evenly under their parent, apart")
+        call check(all(g%nodes(:g%n)%y >= 0.0) .and. all(g%nodes(:g%n)%y + g%nodes(:g%n)%h <= 6.0e6 + 1.0), &
+            "all inside the box")
+        call graph_parse("flowchart LR" // NL // "p --> d --> c --> a --> p" // NL, g, err)
+        call graph_layout(g, BOX, 18.0, 1.8 * 18 * 12700)
+        call check(g%ring .and. node_cy(g, 1) < node_cy(g, 2) .and. node_cx(g, 2) > node_cx(g, 1) .and. &
+            node_cy(g, 3) > node_cy(g, 2) .and. node_cx(g, 4) < node_cx(g, 3), &
+            "a cycle on a ring, clockwise from the top")
+    end subroutine check_graph
+
+    real function node_cx(g, k)
+        use office_graph, only: graph_t
+        type(graph_t), intent(in) :: g
+        integer, intent(in) :: k
+        node_cx = g%nodes(k)%x + g%nodes(k)%w / 2
+    end function node_cx
+
+    real function node_cy(g, k)
+        use office_graph, only: graph_t
+        type(graph_t), intent(in) :: g
+        integer, intent(in) :: k
+        node_cy = g%nodes(k)%y + g%nodes(k)%h / 2
+    end function node_cy
+
     subroutine check_slide_tools()
         !! A slide's text edited through office_edit: changed in the open
         !! deck, undone in one step, and saved when the tool opens the file.
@@ -2628,6 +2684,17 @@ contains
             index(out, 'shape 4 shape "b"') > 0, "listed with ids, frames and fills")
         call back%open(dir // "/text.pptx", st)
         call check(st%ok() .and. count(arrowheads(back%lay)) == 1, "the connector's arrowhead drawn")
+        ! a Mermaid flowchart drawn on the slide as named shapes and connectors
+        call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[{"op":"add_diagram",' // &
+            '"slide":1,"mermaid":"flowchart TD\n  s([Start]) --> q{Ready?}\n  q -->|yes| g[Go]\n' // &
+            '  q -->|no| w[Wait]"}]}', out, is_error)
+        call check(.not. is_error .and. index(out, "4 shapes and 3 connectors drawn") > 0, "a diagram drawn: " // out)
+        call tool_run_file("office_read", '{"file":"' // dir // '/text.pptx","what":"shapes"}', out, is_error)
+        call check(index(out, 'shape "q"') > 0 .and. index(out, '"Ready?"') > 0 .and. index(out, ': "yes"') > 0, &
+            "its nodes named by their ids, its edge labels in text boxes")
+        call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[{"op":"add_diagram",' // &
+            '"slide":1,"mermaid":"flowchart TD\n  a --> b[open"}]}', out, is_error)
+        call check(is_error .and. index(out, "line 2") > 0, "a Mermaid error named with its line")
     end subroutine check_slide_tools
 
     subroutine check_window()

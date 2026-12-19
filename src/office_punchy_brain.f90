@@ -55,8 +55,10 @@ contains
             "which give their addresses (p12), then make all the changes in one office_edit call with a " // &
             "list of edits. office_edit answers with each edit's result and the changed paragraphs: say " // &
             "you did something only if that answer shows it, and say plainly what failed. Your changes " // &
-            "show as tracked changes by Punchy. Answer in at most three short sentences, in the " // &
-            "language of the question, without markdown and without describing these instructions.") // "," // &
+            "show as tracked changes by Punchy. When asked how something looks, or after changing " // &
+            "formatting or layout, look at the pages with office_render before you answer. Answer in at " // &
+            "most three short sentences, in the language of the question (not the document's), without " // &
+            "markdown and without describing these instructions.") // "," // &
             msg("user", "The document:" // achar(10) // context // achar(10) // achar(10) // "My request: " // &
             question)
         b%rounds = 0
@@ -122,11 +124,13 @@ contains
         state = b%state
     end function brain_poll
 
-    subroutine brain_results(b, outs)
+    subroutine brain_results(b, outs, pictures)
         !! The results of this round's tool calls, in order: the calls as the
-        !! model's turn, each result, then the next round.
+        !! model's turn, each result, then the next round; `pictures`, image
+        !! parts of rendered pages, follow as a message for the model to see.
         type(brain_t), intent(inout) :: b
         character(*), intent(in) :: outs(:)
+        character(*), intent(in), optional :: pictures
         character(len=:), allocatable :: assistant
         integer :: k
         if (b%state /= BRAIN_CALLS) return
@@ -143,6 +147,10 @@ contains
             b%messages = b%messages // ',{"role":"tool","tool_call_id":' // jstr(b%calls(k)%id) // &
                 ',"content":' // jstr(trim(outs(min(k, size(outs))))) // '}'
         end do
+        if (present(pictures)) then
+            if (len(pictures) > 0) b%messages = b%messages // ',{"role":"user","content":[{"type":"text",' // &
+                '"text":"The pages office_render rendered, as images:"},' // pictures // ']}'
+        end if
         call send(b)
     end subroutine brain_results
 

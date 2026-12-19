@@ -17,17 +17,20 @@ module office_render
 
 contains
 
-    subroutine render_pages(path, dir, dpi, n, st)
+    subroutine render_pages(path, dir, dpi, n, st, first, last)
+        !! Pages first..last (all by default) of the file as DIR/page-K.png;
+        !! n the last page written.
         character(*), intent(in) :: path, dir
         real, intent(in) :: dpi
         integer, intent(out) :: n
+        integer, intent(in), optional :: first, last
         type(status_t), intent(out) :: st
         type(docx_kind_t) :: doc
         type(gui_backend_t) :: b
         type(fortui_context_t), pointer :: ctx
         integer(int8), allocatable :: px(:, :, :)
         real :: zoom
-        integer :: stat, w, h, k, frame, pw, ph, inset
+        integer :: stat, w, h, k, frame, pw, ph, inset, k0, k1
         n = 0
         call doc%open(path, st)
         ! the pages as printed: no marks of the editor
@@ -45,7 +48,11 @@ contains
         end if
         call ui_set_theme("classic")
         call page_view_zoom(doc%pv, zoom)
-        do k = 1, size(doc%lay%pages)
+        k0 = 1
+        k1 = size(doc%lay%pages)
+        if (present(first)) k0 = max(1, first)
+        if (present(last)) k1 = min(k1, last)
+        do k = k0, k1
             do frame = 1, 3
                 call page_view_go(doc%pv, k)
                 call ui_frame_begin()

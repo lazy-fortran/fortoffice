@@ -2755,6 +2755,7 @@ contains
 
     subroutine check_mcp()
         use office_mcp, only: office_mcp_action
+        use office_tools, only: tools_in_window
         character(len=:), allocatable :: response, bin, requests
         logical :: is_error
         type(status_t) :: st
@@ -2764,6 +2765,13 @@ contains
             "the MCP tool gives the outline")
         call office_mcp_action("office_read", '{"name":"office_read","arguments":{}}', response, is_error)
         call check(is_error .and. index(response, "file") > 0, "a missing file is an MCP error")
+        ! pages to look at: images the agent sees, of the file as it stands
+        tools_in_window = .false.
+        call office_mcp_action("office_render", '{"name":"office_render","arguments":{"file":"' // dir // &
+            '/sample.docx","pages":"1","dpi":48}}', response, is_error)
+        call check(.not. is_error .and. index(response, '{"content":[{"type":"text"') == 1 .and. &
+            index(response, '{"type":"image","data":"iVBORw0KGgo') > 0 .and. index(response, '"mimeType":' // &
+            '"image/png"') > 0, "office_render gives the page as an image: " // response(1:min(120, len(response))))
         bin = binary()
         if (len(bin) == 0) return
         requests = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":' // &

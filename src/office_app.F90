@@ -24,7 +24,7 @@ module office_app
         setting_get, setting_set, log_action
     use office_api, only: api_request_t, api_open, api_take, api_answer
     use fortstd_json_build, only: json_escape_string
-    use office_tools, only: tool_run, tools_openai
+    use office_tools, only: tool_run, tools_openai, tool_images, tools_in_window
     use office_punchy_brain, only: brain_t, brain_ask, brain_poll, brain_results, brain_cancel, brain_tools, &
         json_value, BRAIN_BUSY, BRAIN_DONE, BRAIN_FAILED, BRAIN_CALLS, BRAIN_IDLE
     use office_punchy, only: punchy_t, punchy_react, punchy_frame, punchy_offer, punchy_hint_for, &
@@ -98,6 +98,7 @@ module office_app
 contains
 
     subroutine app_setup()
+        tools_in_window = .true.
         if (.not. kinds_ready) then
             call kind_register("docx", make_docx_kind)
             kinds_ready = .true.
@@ -408,7 +409,9 @@ contains
         type(docx_kind_t), intent(inout) :: d
         double precision, intent(in) :: now
         character(len=8000), allocatable :: outs(:)
+        character(len=:), allocatable :: pictures
         integer :: k
+        pictures = ""
         select case (brain_poll(w%brain))
         case (BRAIN_BUSY)
             call punchy_busy(w%punchy, .true., w%brain%answer, now)
@@ -416,8 +419,14 @@ contains
             allocate (outs(w%brain%n_calls))
             do k = 1, w%brain%n_calls
                 outs(k) = run_tool(w, d, w%brain%calls(k)%name, w%brain%calls(k)%args)
+                ! rendered pages go to the model as images it looks at
+                if (w%brain%calls(k)%name == "office_render") then
+                    if (len(pictures) > 0) pictures = pictures // ","
+                    pictures = pictures // tool_images(outs(k), .false.)
+                    if (pictures(len(pictures):) == ",") pictures = pictures(1:len(pictures) - 1)
+                end if
             end do
-            call brain_results(w%brain, outs)
+            call brain_results(w%brain, outs, pictures)
         case (BRAIN_DONE)
             call docx_kind_undo_group(d, w%punchy_mark)
             w%brain%state = BRAIN_IDLE
@@ -718,6 +727,7 @@ contains
         logical :: any_busy, want_new, ready
         character(len=:), allocatable :: open_new_path
 
+        tools_in_window = .true.
         stat = 0
         call app_setup()
         n = 0

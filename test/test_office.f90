@@ -116,8 +116,8 @@ program test_office
     call check_graph()
     call check_render_ellipse()
     call check_picture_effects()
-    call check_punchy()
-    call check_punchy_model()
+    call check_forty()
+    call check_forty_model()
     call check_api()
     call check_c_interface()
     call check_mcp()
@@ -2664,7 +2664,7 @@ contains
         call k%open(dir // "/text.pptx", st)
         call check(st%ok(), "a deck with text opens")
         if (.not. st%ok()) return
-        call tool_run(k, "office_edit", SET, "Punchy", out, is_error, edited)
+        call tool_run(k, "office_edit", SET, "Forty", out, is_error, edited)
         call check(.not. is_error .and. edited .and. k%modified, "a slide's text edited: " // out)
         call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(index(out, "Hi there") > 0 .and. index(out, "Hello") == 0, "the slide reads as edited")
@@ -2756,7 +2756,7 @@ contains
             "a status bar at the window's bottom")
         call check(count(all(iand(int(px(1:3, 1:w, 1:24)), 255) < 100, dim=1)) > 50, &
             "a menu bar at the window's top")
-        ! Punchy's cream card in the bottom right corner, above the status bar
+        ! Forty's cream card in the bottom right corner, above the status bar
         k = 0
         do y = h - 150, h - 30
             do x = w - 160, w - 10
@@ -2764,61 +2764,38 @@ contains
                     .and. abs(iand(int(px(3, x, y)), 255) - 192) < 8) k = k + 1
             end do
         end do
-        call check(k > 2000, "Punchy stands in the bottom right corner")
+        call check(k > 2000, "Forty stands in the bottom right corner")
         call dump(px, w, h, dir // "/window.ppm")
     end subroutine check_window
 
-    subroutine check_punchy()
-        !! Punchy: the help a text calls for, poses within the stage, reactions
-        !! that move it, and no frames while it stands still.
-        use office_punchy, only: punchy_t, punchy_hint_for, punchy_quads, punchy_react, punchy_next_frame, &
-            punchy_offer, punchy_set_cheek, HINT_NONE, HINT_LETTER, HINT_LIST, HINT_REPEAT, HINT_TABS
-        type(punchy_t) :: p
-        real :: c(2, 4, 80), uv(2, 4, 80), a(80), eye_open, eye_shut
-        integer :: n, m
-        call check(punchy_hint_for([character(40) :: "Dear Anna,", ""], [.false., .false.]) == HINT_LETTER, &
+    subroutine check_forty()
+        !! Forty in fortoffice: the help a text calls for, and the offer for
+        !! it only when Forty may be playful.
+        use forty_face, only: forty_t, forty_set_cheek, HINT_NONE
+        use office_forty, only: office_hint_for, office_offer, HINT_LETTER, HINT_LIST, HINT_REPEAT, HINT_TABS
+        type(forty_t) :: p
+        call check(office_hint_for([character(40) :: "Dear Anna,", ""], [.false., .false.]) == HINT_LETTER, &
             "a letter just begun")
-        call check(punchy_hint_for([character(40) :: "1. eggs", "2. milk"], [.false., .false.]) == HINT_LIST, &
+        call check(office_hint_for([character(40) :: "1. eggs", "2. milk"], [.false., .false.]) == HINT_LIST, &
             "a list typed by hand")
-        call check(punchy_hint_for([character(40) :: "1. eggs", "2. milk"], [.true., .true.]) == HINT_NONE, &
+        call check(office_hint_for([character(40) :: "1. eggs", "2. milk"], [.true., .true.]) == HINT_NONE, &
             "not a list that is numbered already")
-        call check(punchy_hint_for([character(40) :: "the cats and the cats with cats"], [.false.]) == HINT_REPEAT, &
+        call check(office_hint_for([character(40) :: "the cats and the cats with cats"], [.false.]) == HINT_REPEAT, &
             "one word three times")
-        call check(punchy_hint_for([character(40) :: "a" // achar(9) // "b" // achar(9) // "c", &
+        call check(office_hint_for([character(40) :: "a" // achar(9) // "b" // achar(9) // "c", &
             "d" // achar(9) // "e" // achar(9) // "f"], [.false., .false.]) == HINT_TABS, "a table made of tabs")
-        call check(punchy_hint_for([character(40) :: "Plain text here."], [.false.]) == HINT_NONE, "plain text")
-        call punchy_quads("idle", 0.0, c, uv, a, n)
-        call check(n > 20 .and. all(c(:, :, 1:n) > -5.0) .and. all(c(1, :, 1:n) < 245.0) .and. &
-            all(c(2, :, 1:n) < 195.0), "standing, every part on the stage")
-        call check(all(uv(:, :, 1:n) >= 0.0 .and. uv(:, :, 1:n) <= 1.0), "parts inside the texture")
-        ! the eyes (parts 9 and 10 in drawing order) close in a blink
-        eye_open = c(2, 4, 9) - c(2, 1, 9)
-        call punchy_quads("blink", 0.1, c, uv, a, m)
-        eye_shut = c(2, 4, 9) - c(2, 1, 9)
-        call check(m == n .and. eye_shut < 0.2 * eye_open, "a blink closes the eyes")
-        call punchy_quads("celebrate", 0.5, c, uv, a, m)
-        call check(m > n + 10, "confetti when it celebrates")
-        p%last_input = 0.0d0
-        call punchy_react(p, "save", 1.0d0)
-        call check(p%anim == "save" .and. abs(punchy_next_frame(p, 1.0d0) - 1.0 / 30.0) < 1e-6, &
-            "saving makes it move, thirty frames a second")
-        p%anim = "idle"
-        p%next_blink = 5.0d0
-        p%next_antic = 50.0d0
-        call check(abs(punchy_next_frame(p, 2.0d0) - 3.0) < 1e-4, "standing still: no frame until the next blink")
-        call punchy_set_cheek(p, 0)
-        p%next_blink = 500.0d0
-        call check(punchy_next_frame(p, 2.0d0) > 400.0, "calm: no antics and no sleep wake it")
-        call punchy_offer(p, HINT_LIST, 3.0d0)
+        call check(office_hint_for([character(40) :: "Plain text here."], [.false.]) == HINT_NONE, "plain text")
+        call forty_set_cheek(p, 0)
+        call office_offer(p, HINT_LIST, 3.0d0)
         call check(p%offer_kind == HINT_NONE, "calm: no hints")
-        call punchy_set_cheek(p, 1)
-        call punchy_offer(p, HINT_LIST, 3.0d0)
+        call forty_set_cheek(p, 1)
+        call office_offer(p, HINT_LIST, 3.0d0)
         call check(p%offer_kind == HINT_LIST .and. len(p%bubble) > 0 .and. p%offer_cmd == "format.numbering", &
             "playful: a hint with the command it offers")
-    end subroutine check_punchy
+    end subroutine check_forty
 
-    subroutine check_punchy_model()
-        !! A question to Punchy against a scripted model: its tool call adds a
+    subroutine check_forty_model()
+        !! A question to Forty against a scripted model: its tool call adds a
         !! paragraph, the answer streams in, one Undo takes the edit back, and
         !! the model saw the document and the tools.
         use iso_c_binding, only: c_int, c_char, c_null_char
@@ -2848,12 +2825,12 @@ contains
         port = model_server(dir // "/model.log" // c_null_char, pid)
         call check(port > 0, "a scripted model listens")
         if (port <= 0) return
-        call setting_set("punchy.endpoint", "http://127.0.0.1:" // itoa_t(int(port)) // "/v1")
-        call setting_set("punchy.key_file", "")
+        call setting_set("forty.endpoint", "http://127.0.0.1:" // itoa_t(int(port)) // "/v1")
+        call setting_set("forty.key_file", "")
         b%offscreen = .true.
         b%cpu_only = .true.
-        call ui_init(b, 700, 700, "punchy", stat=stat)
-        call check(stat == 0, "offscreen window for Punchy")
+        call ui_init(b, 700, 700, "forty", stat=stat)
+        call check(stat == 0, "offscreen window for Forty")
         if (stat /= 0) return
         call app_setup()
         call app_open(dir // "/sample.docx")
@@ -2867,11 +2844,11 @@ contains
         end do
         text = app_text()
         call check(.not. busy .and. said == "Done.", "the answer streamed in: [" // said // "]")
-        call check(index(text, achar(10) // "Reviewed by Punchy." // achar(10)) > 0, &
+        call check(index(text, achar(10) // "Reviewed by Forty." // achar(10)) > 0, &
             "the tool call added a paragraph")
         call app_command("edit.undo", st)
-        call check(index(app_text(), "Reviewed by Punchy.") == 0 .and. len(app_text()) < len(text), &
-            "one Undo takes Punchy's edit back")
+        call check(index(app_text(), "Reviewed by Forty.") == 0 .and. len(app_text()) < len(text), &
+            "one Undo takes Forty's edit back")
         call ui_shutdown()
         call model_server_stop(pid)
         call read_file(dir // "/model.log", bytes, st)
@@ -2880,7 +2857,7 @@ contains
         call check(index(asked, '"stream":true') > 0 .and. index(asked, 'Coil design review') > 0 .and. &
             index(asked, '"name":"office_edit"') > 0 .and. index(asked, '"role":"tool"') > 0, &
             "the model got the document, the tools and the tool's result")
-    end subroutine check_punchy_model
+    end subroutine check_forty_model
 
     subroutine check_api()
         !! The window's API for outside agents: a tool call with the token

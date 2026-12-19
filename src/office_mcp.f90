@@ -5,15 +5,14 @@ module office_mcp
     !! runs, and an edit is saved.
     use fortmcp, only: mcp_server_t, mcp_server_init, mcp_server_add_tool, mcp_server_run, mcp_extract_param
     use office_api, only: api_address
-    use office_punchy_brain, only: json_value
-    use office_tools, only: N_TOOLS, tool_name, tool_description, tool_schema, tool_annotations, tool_run_file, &
-        tool_images
+    use forty_brain, only: json_value, brain_images
+    use office_tools, only: N_TOOLS, tool_name, tool_description, tool_schema, tool_annotations, tool_run_file
     use fortstd_json_build, only: json_escape_string
     use fortui_http_client, only: http_request, http_response_t
     implicit none
     private
 
-    public :: office_mcp_serve, office_mcp_action
+    public :: office_mcp_serve, office_mcp_action, office_tool_cli
 
 contains
 
@@ -41,11 +40,53 @@ contains
         if (.not. in_window(action, args, response, is_error)) call tool_run_file(action, args, response, is_error)
         ! rendered pages go to the agent as images it can look at
         if (action == "office_render" .and. .not. is_error) then
-            images = tool_images(response, .true.)
+            images = brain_images(response, .true.)
             if (len(images) > 0) response = '{"content":[{"type":"text","text":"' // &
                 json_escape_string(response) // '"},' // images // '],"isError":false}'
         end if
     end subroutine office_mcp_action
+
+    subroutine office_tool_cli(name, args_file)
+        !! `fortoffice tool --list`: the app as forty knows it (its file
+        !! types and tools with the verbs they serve); `fortoffice tool NAME
+        !! ARGS-FILE`: the tool on the file its JSON arguments name (in the
+        !! window that holds it, if one does), the answer as JSON.
+        use fortstd, only: status_t, read_file
+        use fortstd_json_build, only: json_escape_string
+        character(*), intent(in) :: name, args_file
+        character(len=:), allocatable :: args, response, verb
+        integer(kind=1), allocatable :: bytes(:)
+        type(status_t) :: st
+        logical :: is_error
+        integer :: k
+        if (name == "--list") then
+            response = '{"app":"fortoffice","extensions":["docx","dotx","odt","pptx","potx","xlsx","ods"],"tools":['
+            do k = 1, N_TOOLS
+                if (k > 1) response = response // ","
+                verb = tool_name(k)
+                ! office_read serves the verb read
+                verb = verb(8:)
+                response = response // '{"verb":"' // verb // '","name":"' // tool_name(k) // &
+                    '","description":"' // json_escape_string(tool_description(k)) // '","inputSchema":' // &
+                    tool_schema(k, .true.) // ',"annotations":' // tool_annotations(k) // '}'
+            end do
+            write (*, '(a)') response // ']}'
+            return
+        end if
+        call read_file(args_file, bytes, st)
+        if (.not. st%ok()) then
+            write (*, '(a)') '{"result":"' // json_escape_string("Cannot read the arguments: " // st%message) // &
+                '","error":true}'
+            return
+        end if
+        allocate (character(len=size(bytes)) :: args)
+        do k = 1, size(bytes)
+            args(k:k) = achar(iand(int(bytes(k)), 255))
+        end do
+        if (.not. in_window(name, args, response, is_error)) call tool_run_file(name, args, response, is_error)
+        write (*, '(a)') '{"result":"' // json_escape_string(response) // '","error":' // &
+            trim(merge("true ", "false", is_error)) // '}'
+    end subroutine office_tool_cli
 
     logical function in_window(name, args, response, is_error) result(done)
         !! The call answered by the running window that holds the file, if

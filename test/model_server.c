@@ -19,7 +19,7 @@ static const char *script[] = {
     "\"function\":{\"name\":\"office_edit\",\"arguments\":\"{\\\"edits\\\":[{\\\"op\\\":"
     "\\\"add_paragraph\\\",\\\"at\\\":\\\"end\\\",\\\"text\\\":\\\"Reviewed by \"}}]}}]}\n\n"
     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":"
-    "\"Punchy.\\\"}]}\"}}]}}]}\n\n"
+    "\"Forty.\\\"}]}\"}}]}}]}\n\n"
     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
     "data: [DONE]\n\n",
     /* the answer in words, in two pieces */

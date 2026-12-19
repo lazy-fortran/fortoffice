@@ -24,11 +24,12 @@ module office_app
         setting_get, setting_set, log_action
     use office_api, only: api_request_t, api_open, api_take, api_answer
     use fortstd_json_build, only: json_escape_string
-    use office_tools, only: tool_run, tools_openai, tool_images, tools_in_window
-    use office_punchy_brain, only: brain_t, brain_ask, brain_poll, brain_results, brain_cancel, brain_tools, &
-        json_value, BRAIN_BUSY, BRAIN_DONE, BRAIN_FAILED, BRAIN_CALLS, BRAIN_IDLE
-    use office_punchy, only: punchy_t, punchy_react, punchy_frame, punchy_offer, punchy_hint_for, &
-        punchy_set_cheek, punchy_say, punchy_busy, punchy_question, HINT_NONE
+    use office_tools, only: tool_run, tools_openai, tools_in_window
+    use forty_brain, only: brain_t, brain_ask, brain_poll, brain_results, brain_cancel, brain_tools, &
+        json_value, brain_images, BRAIN_BUSY, BRAIN_DONE, BRAIN_FAILED, BRAIN_CALLS, BRAIN_IDLE
+    use forty_face, only: forty_t, forty_react, forty_frame, forty_set_cheek, forty_say, forty_busy, forty_question, &
+        HINT_NONE
+    use office_forty, only: office_offer, office_hint_for, OFFICE_PROMPT
     use fortdoc, only: doc_body_paras, doc_para_text
     implicit none
     private
@@ -61,18 +62,18 @@ module office_app
         ! the window over the whole screen for a slide show
         logical :: full = .false.
         integer :: outline_sel = 0
-        ! Punchy in the corner; what it last saw of the document (words, the
+        ! Forty in the corner; what it last saw of the document (words, the
         ! word at the caret misspelled) and when it last looked for hints
-        type(punchy_t) :: punchy
-        logical :: punchy_ready = .false.
-        integer :: punchy_words = -1
-        logical :: punchy_typo = .false.
-        double precision :: punchy_looked = -1.0d0
+        type(forty_t) :: forty
+        logical :: forty_ready = .false.
+        integer :: forty_words = -1
+        logical :: forty_typo = .false.
+        double precision :: forty_looked = -1.0d0
         ! the model at work on a question; the undo stack when it began; may
         ! it save and export this document (0 not asked, 1 yes), and did it
         ! want to
         type(brain_t) :: brain
-        integer :: punchy_mark = 0, may_save = 0
+        integer :: forty_mark = 0, may_save = 0
         logical :: wants_save = .false.
         ! the local API for outside agents is on (setting `api`)
         logical :: api = .false.
@@ -111,7 +112,7 @@ contains
             kinds_ready = .true.
         end if
         if (allocated(default_win%doc)) deallocate (default_win%doc)
-        ! a window as new, Punchy and the settings read afresh
+        ! a window as new, Forty and the settings read afresh
         default_win = office_window_t()
         default_win%message = ""
         default_win%title = "fortoffice"
@@ -127,7 +128,7 @@ contains
     end subroutine app_frame
 
     subroutine app_ask(question)
-        !! A question to Punchy, as typed into its bubble (tests, scripts).
+        !! A question to Forty, as typed into its bubble (tests, scripts).
         character(*), intent(in) :: question
         call start_question(default_win, question)
     end subroutine app_ask
@@ -150,12 +151,12 @@ contains
     end function app_text
 
     function app_answer(busy) result(text)
-        !! What Punchy says now, and whether its model is still at work.
+        !! What Forty says now, and whether its model is still at work.
         logical, intent(out) :: busy
         character(len=:), allocatable :: text
         busy = default_win%brain%state == BRAIN_BUSY .or. default_win%brain%state == BRAIN_CALLS
         text = ""
-        if (allocated(default_win%punchy%bubble)) text = default_win%punchy%bubble
+        if (allocated(default_win%forty%bubble)) text = default_win%forty%bubble
     end function app_answer
 
     subroutine window_open_doc(w, path)
@@ -177,27 +178,27 @@ contains
         call ui_set_title(w%title)
         call recent_add(path)
         w%recover_offer = recovery_exists(path)
-        call punchy_init(w)
-        call punchy_react(w%punchy, "open", ui_time())
+        call assistant_init(w)
+        call forty_react(w%forty, "open", ui_time())
     end subroutine window_open_doc
 
-    subroutine punchy_init(w)
-        !! Punchy as the user left it: shown or filed away, how cheeky.
+    subroutine assistant_init(w)
+        !! Forty as the user left it: shown or filed away, how cheeky.
         type(office_window_t), intent(inout) :: w
-        if (w%punchy_ready) return
-        w%punchy_ready = .true.
-        w%punchy%shown = setting_get("punchy.shown", "yes") /= "no"
+        if (w%forty_ready) return
+        w%forty_ready = .true.
+        w%forty%shown = setting_forty("shown", "yes") /= "no"
         w%api = setting_get("api", "on") == "on"
-        select case (setting_get("punchy.cheek", "playful"))
-        case ("calm"); call punchy_set_cheek(w%punchy, 0)
-        case ("full"); call punchy_set_cheek(w%punchy, 2)
-        case default; call punchy_set_cheek(w%punchy, 1)
+        select case (setting_forty("cheek", "playful"))
+        case ("calm"); call forty_set_cheek(w%forty, 0)
+        case ("full"); call forty_set_cheek(w%forty, 2)
+        case default; call forty_set_cheek(w%forty, 1)
         end select
-        w%punchy%last_input = ui_time()
-    end subroutine punchy_init
+        w%forty%last_input = ui_time()
+    end subroutine assistant_init
 
-    subroutine punchy_corner(w)
-        !! Punchy above the bottom right of the pages: it learns what changed
+    subroutine assistant_corner(w)
+        !! Forty above the bottom right of the pages: it learns what changed
         !! (much text gone, a typo at the caret, typing), looks for help the
         !! text calls for every few seconds, and does what the user chose.
         type(office_window_t), intent(inout) :: w
@@ -208,8 +209,8 @@ contains
         real :: ww, wh
         integer :: n
         type(status_t) :: st
-        call punchy_init(w)
-        if (.not. w%punchy%shown) return
+        call assistant_init(w)
+        if (.not. w%forty%shown) return
         ! not over a running slide show
         select type (d => w%doc)
         type is (docx_kind_t)
@@ -218,42 +219,42 @@ contains
         now = ui_time()
         select type (d => w%doc)
         type is (docx_kind_t)
-            if (w%punchy_words >= 0) then
-                if (w%punchy_words - d%words >= 30) then
-                    call punchy_react(w%punchy, "delete", now)
-                else if (d%words /= w%punchy_words) then
-                    call punchy_react(w%punchy, "type", now)
+            if (w%forty_words >= 0) then
+                if (w%forty_words - d%words >= 30) then
+                    call forty_react(w%forty, "delete", now)
+                else if (d%words /= w%forty_words) then
+                    call forty_react(w%forty, "type", now)
                 end if
             end if
-            w%punchy_words = d%words
+            w%forty_words = d%words
             if (w%brain%state == BRAIN_BUSY .or. w%brain%state == BRAIN_CALLS) call think(w, d, now)
             call docx_kind_suggestions(d, words, n)
-            if (n > 0 .and. .not. w%punchy_typo) call punchy_react(w%punchy, "spelling", now)
-            w%punchy_typo = n > 0
-            if (now - w%punchy_looked > 4.0d0) then
-                w%punchy_looked = now
-                call punchy_offer(w%punchy, hint_in(d), now)
+            if (n > 0 .and. .not. w%forty_typo) call forty_react(w%forty, "spelling", now)
+            w%forty_typo = n > 0
+            if (now - w%forty_looked > 4.0d0) then
+                w%forty_looked = now
+                call office_offer(w%forty, hint_in(d), now)
             end if
         end select
         call ui_window_size(ww, wh)
-        action = punchy_frame(w%punchy, now, ww - 240.0 * ZOOM - 12.0, wh - STATUS_H - 190.0 * ZOOM - 4.0, ZOOM, &
+        action = forty_frame(w%forty, now, ww - 240.0 * ZOOM - 12.0, wh - STATUS_H - 190.0 * ZOOM - 4.0, ZOOM, &
             PAGE_TOP)
         select case (action)
         case ("")
             continue
         case ("hide")
-            call setting_set("punchy.shown", "no")
+            call setting_set("forty.shown", "no")
         case ("cheek:0")
-            call setting_set("punchy.cheek", "calm")
+            call setting_set("forty.cheek", "calm")
         case ("cheek:1")
-            call setting_set("punchy.cheek", "playful")
+            call setting_set("forty.cheek", "playful")
         case ("cheek:2")
-            call setting_set("punchy.cheek", "full")
+            call setting_set("forty.cheek", "full")
         case ("app:replace")
             w%replacing = .true.
         case ("allow:save")
             w%may_save = 1
-            call punchy_say(w%punchy, "Thanks! Ask me again and I'll save it.", now, 4.0)
+            call forty_say(w%forty, "Thanks! Ask me again and I'll save it.", now, 4.0)
         case default
             if (len(action) > 4) then
                 if (action(1:4) == "ask:") then
@@ -263,11 +264,11 @@ contains
             end if
             call run_command(w, action, st)
         end select
-    end subroutine punchy_corner
+    end subroutine assistant_corner
 
     subroutine api_serve(w)
         !! A request of an outside agent, if one waits: the document's
-        !! commands (GET /commands), its text (GET /text), or a tool as Punchy
+        !! commands (GET /commands), its text (GET /text), or a tool as Forty
         !! has them (POST /tool?name=..., its arguments as the JSON body),
         !! under the same rules and logged. `path=` in the query must name this
         !! window's document. The window looks four times a second, and
@@ -373,13 +374,13 @@ contains
         integer :: k
 #ifdef __EMSCRIPTEN__
         ! in a browser the page's own server passes the model on
-        w%brain%endpoint = setting_get("punchy.endpoint", "v1")
+        w%brain%endpoint = setting_forty("endpoint", "v1")
 #else
-        w%brain%endpoint = setting_get("punchy.endpoint", "http://127.0.0.1:8080/v1")
+        w%brain%endpoint = setting_forty("endpoint", "http://127.0.0.1:8080/v1")
 #endif
-        w%brain%model = setting_get("punchy.model", "qwen")
+        w%brain%model = setting_forty("model", "qwen")
         w%brain%key = ""
-        key_file = setting_get("punchy.key_file", "")
+        key_file = setting_forty("key_file", "")
         if (len(key_file) > 0) then
             call read_file(key_file, bytes, st)
             if (st%ok()) w%brain%key = trim(adjustl(strip(transfer(bytes, repeat(" ", size(bytes))))))
@@ -392,16 +393,16 @@ contains
         w%brain%tools = brain_tools(ids, tools_openai())
         select type (d => w%doc)
         type is (docx_kind_t)
-            w%punchy_mark = d%n_undo
+            w%forty_mark = d%n_undo
             ctx = read_part(d, "outline") // achar(10) // "Text:" // achar(10) // read_part(d, "text")
             if (len(docx_kind_selection(d)) > 0) ctx = ctx // achar(10) // "Selected: " // docx_kind_selection(d)
         class default
             ctx = ""
         end select
         w%wants_save = .false.
-        call log_action("punchy", "ask", question)
-        call brain_ask(w%brain, question, ctx)
-        call punchy_busy(w%punchy, .true., "", ui_time())
+        call log_action("forty", "ask", question)
+        call brain_ask(w%brain, OFFICE_PROMPT, question, ctx)
+        call forty_busy(w%forty, .true., "", ui_time())
     contains
         pure function strip(t) result(r)
             character(*), intent(in) :: t
@@ -426,7 +427,7 @@ contains
         pictures = ""
         select case (brain_poll(w%brain))
         case (BRAIN_BUSY)
-            call punchy_busy(w%punchy, .true., w%brain%answer, now)
+            call forty_busy(w%forty, .true., w%brain%answer, now)
         case (BRAIN_CALLS)
             allocate (outs(w%brain%n_calls))
             do k = 1, w%brain%n_calls
@@ -434,33 +435,33 @@ contains
                 ! rendered pages go to the model as images it looks at
                 if (w%brain%calls(k)%name == "office_render") then
                     if (len(pictures) > 0) pictures = pictures // ","
-                    pictures = pictures // tool_images(outs(k), .false.)
+                    pictures = pictures // brain_images(outs(k), .false.)
                     if (pictures(len(pictures):) == ",") pictures = pictures(1:len(pictures) - 1)
                 end if
             end do
             call brain_results(w%brain, outs, pictures)
         case (BRAIN_DONE)
-            call docx_kind_undo_group(d, w%punchy_mark)
+            call docx_kind_undo_group(d, w%forty_mark)
             w%brain%state = BRAIN_IDLE
             if (w%wants_save .and. w%may_save == 0) then
-                call punchy_busy(w%punchy, .false., "", now)
-                call punchy_question(w%punchy, trim(w%brain%answer) // " May I save and export this " // &
+                call forty_busy(w%forty, .false., "", now)
+                call forty_question(w%forty, trim(w%brain%answer) // " May I save and export this " // &
                     "document when you ask me to?", "allow:save", now)
             else if (len_trim(w%brain%answer) > 0) then
-                call punchy_busy(w%punchy, .false., trim(w%brain%answer), now)
+                call forty_busy(w%forty, .false., trim(w%brain%answer), now)
             else
-                call punchy_busy(w%punchy, .false., "Done!", now)
+                call forty_busy(w%forty, .false., "Done!", now)
             end if
         case (BRAIN_FAILED)
-            call docx_kind_undo_group(d, w%punchy_mark)
+            call docx_kind_undo_group(d, w%forty_mark)
             w%brain%state = BRAIN_IDLE
-            call punchy_busy(w%punchy, .false., "I can't reach my brain at " // w%brain%endpoint // ": " // &
+            call forty_busy(w%forty, .false., "I can't reach my brain at " // w%brain%endpoint // ": " // &
                 w%brain%error, now)
         end select
     end subroutine think
 
     function run_tool(w, d, name, args, who) result(out)
-        !! A tool the model called. Its typing is a tracked change by Punchy;
+        !! A tool the model called. Its typing is a tracked change by Forty;
         !! saving and exporting need the user's leave for this document; it
         !! has no tools beyond the document. Every call is logged.
         type(office_window_t), intent(inout) :: w
@@ -474,7 +475,7 @@ contains
         if (present(who)) then
             call log_action(who, name, args)
         else
-            call log_action("punchy", name, args)
+            call log_action("forty", name, args)
         end if
         select case (name)
         case ("run_command")
@@ -491,9 +492,9 @@ contains
             if (.not. st%ok()) out = "failed: " // st%message
         case ("office_read", "office_find", "office_edit", "office_render", "office_export")
             ! an agent's edits are tracked under its name unless it asks
-            ! otherwise; Punchy's always are
+            ! otherwise; Forty's always are
             author = "Agent"
-            if (.not. present(who)) author = "Punchy"
+            if (.not. present(who)) author = "Forty"
             t = args
             if (.not. present(who) .and. name == "office_edit") t = with_track(args)
             mark = d%n_undo
@@ -508,7 +509,7 @@ contains
     end function run_tool
 
     function with_track(args) result(t)
-        !! Edit arguments with track=true: Punchy's edits are always tracked.
+        !! Edit arguments with track=true: Forty's edits are always tracked.
         character(*), intent(in) :: args
         character(len=:), allocatable :: t
         integer :: k
@@ -578,7 +579,7 @@ contains
             labelled(j) = .false.
             if (allocated(d%doc%paras(body(k))%label)) labelled(j) = len(d%doc%paras(body(k))%label) > 0
         end do
-        kind = punchy_hint_for(texts, labelled)
+        kind = office_hint_for(texts, labelled)
     end function hint_in
 
     function doc_path(w) result(path)
@@ -744,7 +745,7 @@ contains
                 call w%doc%view("pages")
             end if
             call status_bar(w)
-            call punchy_corner(w)
+            call assistant_corner(w)
             if (w%api) call api_serve(w)
         else
             call text("Open a Word document with Open or " // mod_key() // &
@@ -999,10 +1000,10 @@ contains
             call menu_end()
         end do
         call menu_begin("&Help")
-        if (menu_item("Show &Punchy", checked=w%punchy%shown)) then
-            w%punchy%shown = .not. w%punchy%shown
-            call setting_set("punchy.shown", trim(merge("yes", "no ", w%punchy%shown)))
-            if (w%punchy%shown) call punchy_react(w%punchy, "open", ui_time())
+        if (menu_item("Show &Forty", checked=w%forty%shown)) then
+            w%forty%shown = .not. w%forty%shown
+            call setting_set("forty.shown", trim(merge("yes", "no ", w%forty%shown)))
+            if (w%forty%shown) call forty_react(w%forty, "open", ui_time())
         end if
         call menu_end()
         call menu_bar_end()
@@ -1087,7 +1088,7 @@ contains
         call print_document(w%printing%job, bytes, "application/pdf", res)
         if (res%status == PRINT_OK) then
             w%message = "Sent to " // w%printing%job%printer
-            call punchy_react(w%punchy, "print", ui_time())
+            call forty_react(w%forty, "print", ui_time())
         else
             w%message = "Printing failed: " // res%message
         end if
@@ -1240,9 +1241,9 @@ contains
         if (.not. st%ok()) w%message = st%message
         if (st%ok()) then
             select case (id)
-            case ("file.save"); call punchy_react(w%punchy, "save", ui_time())
-            case ("file.export_pdf"); call punchy_react(w%punchy, "print", ui_time())
-            case ("edit.undo"); call punchy_react(w%punchy, "undo", ui_time())
+            case ("file.save"); call forty_react(w%forty, "save", ui_time())
+            case ("file.export_pdf"); call forty_react(w%forty, "print", ui_time())
+            case ("edit.undo"); call forty_react(w%forty, "undo", ui_time())
             end select
         end if
         if (id == "file.save" .and. st%ok()) then
@@ -1512,5 +1513,12 @@ contains
 #endif
     end function mod_key
 
+
+    function setting_forty(key, default) result(v)
+        !! Forty's setting `key`, or the one saved when it was called Punchy.
+        character(*), intent(in) :: key, default
+        character(len=:), allocatable :: v
+        v = setting_get("forty." // key, setting_get("punchy." // key, default))
+    end function setting_forty
 
 end module office_app

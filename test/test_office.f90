@@ -2702,6 +2702,14 @@ contains
         call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[{"op":"add_diagram",' // &
             '"slide":1,"mermaid":"flowchart TD\n  a --> b[open"}]}', out, is_error)
         call check(is_error .and. index(out, "line 2") > 0, "a Mermaid error named with its line")
+        ! a designer's problems reported after the edit
+        call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[' // &
+            '{"op":"add_shape","slide":1,"name":"wide","x":"9in","y":"6in","width":"2in","height":"1in"},' // &
+            '{"op":"add_shape","slide":1,"name":"tiny","x":"8in","y":"1in","width":"0.4in","height":"0.3in",' // &
+            '"text":"far too much text for this"}]}', out, is_error)
+        call check(.not. is_error .and. index(out, '"wide" reaches off the slide') > 0 .and. &
+            index(out, '"tiny" runs out of it') > 0 .and. index(out, "overlap") > 0, &
+            "off the slide, text running out and overlaps reported: " // out)
     end subroutine check_slide_tools
 
     subroutine check_window()

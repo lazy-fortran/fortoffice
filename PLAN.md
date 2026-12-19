@@ -306,12 +306,15 @@ Addresses are readable and stable within a version: `p12` (paragraph),
 valid choices. Read-only tools carry `readOnlyHint`, results also come as
 `structuredContent`.
 
-- [ ] The table and `office_read`, `office_find`, `office_edit` on files
-      without a window, for Word and PowerPoint first.
-- [ ] Requests for a file open in a window go to that window, so the edit
+- [x] The table, and all five tools on files without a window: reading,
+      finding, rendering and exporting every format, editing Word and
+      OpenDocument texts.
+- [ ] Editing slides through `office_edit` (needs fortooxml X5).
+- [x] Requests for a file open in a window go to that window, so the edit
       shows at once and undoes as one step. The API is on by default,
       bound to 127.0.0.1 with a token readable only by the user.
-- [ ] Punchy's tools are the same table without the file argument.
+- [x] Punchy's tools are the same table without the file argument.
+- [ ] Rendered pages as MCP image content, not only as files.
 - [ ] Commands with typed arguments (font, size, colour) for menus, Punchy
       and agents.
 - [ ] `fortoffice mcp` registered for Claude Code, Codex, Pi, Antigravity

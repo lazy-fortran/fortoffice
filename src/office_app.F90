@@ -24,6 +24,7 @@ module office_app
         setting_get, setting_set, log_action
     use office_api, only: api_request_t, api_open, api_take, api_answer
     use fortstd_json_build, only: json_escape_string
+    use office_tools, only: tool_run, tools_openai
     use office_punchy_brain, only: brain_t, brain_ask, brain_poll, brain_results, brain_cancel, brain_tools, &
         json_value, BRAIN_BUSY, BRAIN_DONE, BRAIN_FAILED, BRAIN_CALLS, BRAIN_IDLE
     use office_punchy, only: punchy_t, punchy_react, punchy_frame, punchy_offer, punchy_hint_for, &
@@ -178,7 +179,7 @@ contains
         if (w%punchy_ready) return
         w%punchy_ready = .true.
         w%punchy%shown = setting_get("punchy.shown", "yes") /= "no"
-        w%api = setting_get("api", "off") == "on"
+        w%api = setting_get("api", "on") == "on"
         select case (setting_get("punchy.cheek", "playful"))
         case ("calm"); call punchy_set_cheek(w%punchy, 0)
         case ("full"); call punchy_set_cheek(w%punchy, 2)
@@ -375,7 +376,7 @@ contains
         do k = 1, size(cmds)
             ids(k) = cmds(k)%id
         end do
-        w%brain%tools = brain_tools(ids)
+        w%brain%tools = brain_tools(ids, tools_openai())
         select type (d => w%doc)
         type is (docx_kind_t)
             w%punchy_mark = d%n_undo
@@ -447,9 +448,8 @@ contains
         character(*), intent(in), optional :: who
         character(len=:), allocatable :: out, id, t, author
         type(status_t) :: st
-        logical :: tracking
-        integer :: a, b, st_io
-        integer, allocatable :: body(:)
+        logical :: failed, edited
+        integer :: mark
         if (present(who)) then
             call log_action(who, name, args)
         else
@@ -468,87 +468,36 @@ contains
             call run_command(w, id, st)
             out = "done"
             if (.not. st%ok()) out = "failed: " // st%message
-        case ("read_document")
-            out = read_part(d, json_value(args, "part"))
-        case ("insert_text")
-            t = json_value(args, "text")
-            tracking = d%tracking
-            author = "Author"
-            if (allocated(d%author)) author = d%author
-            d%tracking = .true.
-            d%author = "Punchy"
-            a = 1
-            do
-                b = index(t(a:), achar(10))
-                if (b == 0) then
-                    if (a <= len(t)) call docx_kind_edit(d, "type", t(a:))
-                    exit
-                end if
-                if (b > 1) call docx_kind_edit(d, "type", t(a:a + b - 2))
-                call docx_kind_edit(d, "split", "")
-                a = a + b
-            end do
-            d%tracking = tracking
-            d%author = author
-            out = "typed as a tracked change"
-        case ("add_paragraph")
-            body = doc_body_paras(d%doc)
-            t = json_value(args, "after")
-            b = -1
-            read (t, *, iostat=st_io) b
-            if (b < 0 .or. b > size(body)) b = size(body)
-            tracking = d%tracking
-            author = "Author"
-            if (allocated(d%author)) author = d%author
-            d%tracking = .true.
-            d%author = "Punchy"
-            if (b == 0 .and. size(body) > 0) then
-                call docx_kind_caret(d, body(1), 0)
-                call docx_kind_edit(d, "split", "")
-                call docx_kind_caret(d, body(1), 0)
-            else if (size(body) > 0) then
-                call docx_kind_caret(d, body(b), len(doc_para_text(d%doc, body(b))))
-                call docx_kind_edit(d, "split", "")
-            end if
-            call docx_kind_edit(d, "type", json_value(args, "text"))
-            d%tracking = tracking
-            d%author = author
-            out = "added as paragraph " // itoa(b + 1) // ", a tracked change"
-        case ("go_to")
-            body = doc_body_paras(d%doc)
-            out = "no paragraphs"
-            if (size(body) == 0) return
-            a = size(body)
-            select case (json_value(args, "where"))
-            case ("document_start")
-                a = 1
-            case ("paragraph_start", "paragraph_end")
-                b = 0
-                t = json_value(args, "paragraph")
-                read (t, *, iostat=st_io) b
-                if (b < 1 .or. b > size(body)) then
-                    out = "no paragraph " // itoa(b) // "; there are " // itoa(size(body))
-                    return
-                end if
-                a = b
-            end select
-            select case (json_value(args, "where"))
-            case ("document_start", "paragraph_start")
-                call docx_kind_caret(d, body(a), 0)
-            case default
-                call docx_kind_caret(d, body(a), len(doc_para_text(d%doc, body(a))))
-            end select
-            out = "the caret is in paragraph " // itoa(a) // " of " // itoa(size(body))
-        case ("find")
-            if (d%find(json_value(args, "text"))) then
-                out = "found and selected"
-            else
-                out = "not found"
+        case ("office_read", "office_find", "office_edit", "office_render", "office_export")
+            ! an agent's edits are tracked under its name unless it asks
+            ! otherwise; Punchy's always are
+            author = "Agent"
+            if (.not. present(who)) author = "Punchy"
+            t = args
+            if (.not. present(who) .and. name == "office_edit") t = with_track(args)
+            mark = d%n_undo
+            call tool_run(d, name, t, author, out, failed, edited)
+            if (edited) then
+                call docx_kind_undo_group(d, mark)
+                call ui_request_frame()
             end if
         case default
             out = "no such tool: " // name
         end select
     end function run_tool
+
+    function with_track(args) result(t)
+        !! Edit arguments with track=true: Punchy's edits are always tracked.
+        character(*), intent(in) :: args
+        character(len=:), allocatable :: t
+        integer :: k
+        t = args
+        if (index(args, '"track"') > 0) return
+        k = index(args, "{")
+        if (k == 0) return
+        t = args(1:k) // '"track":true,' // args(k + 1:)
+        if (index(t, '{"track":true,}') > 0) t = '{"track":true}'
+    end function with_track
 
     function read_part(d, part) result(out)
         !! The outline (headings by level), the text (paragraphs, at most

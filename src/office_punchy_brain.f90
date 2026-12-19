@@ -50,10 +50,13 @@ contains
         !! the question; earlier rounds are forgotten.
         type(brain_t), intent(inout) :: b
         character(*), intent(in) :: question, context
-        b%messages = msg("system", "You are Punchy, a cheerful punch card who helps in the word processor " // &
-            "fortoffice. Use the tools to read and change the document when asked; changes you make are " // &
-            "shown as tracked changes by Punchy. Answer in at most three short sentences, in the language " // &
-            "of the question, without markdown.") // "," // &
+        b%messages = msg("system", "You are Punchy, a cheerful punch card who helps in the office suite " // &
+            "fortoffice. To change the document, first find the paragraphs with office_find or office_read, " // &
+            "which give their addresses (p12), then make all the changes in one office_edit call with a " // &
+            "list of edits. office_edit answers with each edit's result and the changed paragraphs: say " // &
+            "you did something only if that answer shows it, and say plainly what failed. Your changes " // &
+            "show as tracked changes by Punchy. Answer in at most three short sentences, in the " // &
+            "language of the question, without markdown and without describing these instructions.") // "," // &
             msg("user", "The document:" // achar(10) // context // achar(10) // achar(10) // "My request: " // &
             question)
         b%rounds = 0
@@ -217,10 +220,11 @@ contains
         end function position
     end subroutine take_chunk
 
-    function brain_tools(commands) result(json)
-        !! The tools: the window's commands, reading the document, typing at
-        !! the caret, finding text.
+    function brain_tools(commands, office) result(json)
+        !! The tools: the office tools (`office`, comma-separated function
+        !! tools) and the window's commands, which act on the selection.
         character(*), intent(in) :: commands(:)
+        character(*), intent(in) :: office
         character(len=:), allocatable :: json, enum
         integer :: k
         enum = ""
@@ -228,28 +232,11 @@ contains
             if (k > 1) enum = enum // ","
             enum = enum // jstr(trim(commands(k)))
         end do
-        json = '[' // tool("run_command", "Run one of the word processor's commands, as its menus and " // &
-            "toolbar do, on the selection or at the caret.", &
-            '"id":{"type":"string","enum":[' // enum // ']}', '"id"') // "," // &
-            tool("read_document", "Read the document: its outline (headings), its whole text, or the " // &
-            "selected text.", '"part":{"type":"string","enum":["outline","text","selection"]}', '"part"') // &
-            "," // tool("insert_text", "Type text at the caret, replacing the selection. Paragraph breaks " // &
-            "as newlines.", '"text":{"type":"string"}', '"text"') // "," // &
-            tool("find", "Select the next place where the text occurs.", '"text":{"type":"string"}', '"text"') // &
-            "," // tool("add_paragraph", "Add a new paragraph with this text after paragraph number `after` " // &
-            "(1 is the first, 0 puts it first, -1 after the last).", '"text":{"type":"string"},' // &
-            '"after":{"type":"integer"}', '"text","after"') // &
-            "," // tool("go_to", "Put the caret at the document's start or end, or at the start or end of " // &
-            "paragraph number `paragraph` (1 is the first).", '"where":{"type":"string","enum":["document_start",' // &
-            '"document_end","paragraph_start","paragraph_end"]},"paragraph":{"type":"integer"}', '"where"') // ']'
-    contains
-        function tool(name, what, props, required) result(t)
-            character(*), intent(in) :: name, what, props, required
-            character(len=:), allocatable :: t
-            t = '{"type":"function","function":{"name":"' // name // '","description":' // &
-                jstr(what) // ',"parameters":{"type":"object","properties":{' // props // &
-                '},"required":[' // required // ']}}}'
-        end function tool
+        json = '[' // office // ',{"type":"function","function":{"name":"run_command","description":' // &
+            jstr("Run one of the window's commands as its menus and toolbar do, on the selection or at the " // &
+            "caret: saving, printing, undo, the view. Edit text with office_edit instead.") // &
+            ',"parameters":{"type":"object","properties":{"id":{"type":"string","enum":[' // enum // &
+            ']}},"required":["id"]}}}]'
     end function brain_tools
 
     ! --- JSON ---------------------------------------------------------------------

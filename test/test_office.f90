@@ -112,6 +112,7 @@ program test_office
     call check_pages_against_libreoffice()
     call check_window()
     call check_render_dark()
+    call check_picture_effects()
     call check_punchy()
     call check_punchy_model()
     call check_api()
@@ -1196,7 +1197,7 @@ contains
         !! the box's fill, and the text's line centred in the box.
         use fortooxml, only: pptx_t, pptx_open
         use office_measure, only: ui_measurer_t
-        use fortdoc, only: shape_t, SHAPE_RECT, SHAPE_CHART, ANCHOR_MIDDLE, BLOCK_PARA, slide_t, doc_add_shape, doc_add_para, &
+        use fortdoc, only: shape_t, SHAPE_RECT, SHAPE_CHART, SHAPE_PICTURE, ANCHOR_MIDDLE, BLOCK_PARA, slide_t, doc_add_shape, doc_add_para, &
             doc_add_run, doc_add_block, pprops_t, rprops_t
         type(pptx_t) :: d
         type(layout_t) :: lay
@@ -1277,6 +1278,22 @@ contains
             count_on(built, 3, "ninety") == 1, "a paragraph shown from its click on")
         call check(count_on(built, 1, "mid") == 1 .and. count_on(built, 2, "mid") == 1 .and. &
             count_on(built, 3, "mid") == 0, "a shape removed on its click")
+        ! a picture turned a quarter, cropped and washed out: its image in
+        ! the turned box, with the effects in its key
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_PICTURE, x=0_8, y=0_8, cx=12700_8 * 200, cy=12700_8 * 100, &
+            image="ppt/media/a.png", rotation=90.0, crop=[0.25, 0.0, 0.0, 0.0], bright=70000, contrast=-70000))
+        d%slides(1)%shapes = [sh]
+        d%slides(1)%steps = 0
+        call layout_slides(d, m, lay)
+        red_y = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_IMAGE) cycle
+            if (abs(lay%items(i)%x - 50.0) < 1.0e-3 .and. abs(lay%items(i)%y + 50.0) < 1.0e-3 .and. &
+                abs(lay%items(i)%w - 100.0) < 1.0e-3 .and. abs(lay%items(i)%h - 200.0) < 1.0e-3 .and. &
+                index(lay%images(lay%items(i)%image), "ppt/media/a.png#c=") == 1 .and. &
+                index(lay%images(lay%items(i)%image), ";r=1;l=70000,-70000;") > 0) red_y = 1.0
+        end do
+        call check(red_y > 0, "a quarter-turned picture in its turned box with its effects")
     end subroutine check_slides
 
     integer function count_on(b, page, text) result(n)
@@ -2321,6 +2338,29 @@ contains
         call docx_kind_where(k, para, idx)
         call check(para == paras(at) .and. idx == 0, "choosing it puts the caret at its start")
     end subroutine check_outline
+
+    subroutine check_picture_effects()
+        !! A picture's effects on its pixels: crop, a quarter turn clockwise,
+        !! and PowerPoint's washout, which keeps white and lifts grey 90 to
+        !! about 222.
+        use office_picture, only: picture_effects, picture_part
+        type(image_t) :: img
+        integer :: x
+        img%width = 4
+        img%height = 2
+        img%channels = 3
+        allocate (img%pixels(3, 4, 2))
+        img%pixels = -1_int8
+        img%pixels(:, 2, 1) = 90_int8
+        call picture_effects(img, "ppt/media/a.png#c=0.25,0,0,0;r=1;l=70000,-70000;")
+        call check(picture_part("ppt/media/a.png#r=1;") == "ppt/media/a.png", "an image key's part")
+        call check(img%width == 2 .and. img%height == 3, "cropped to 3 by 2, turned to 2 by 3")
+        if (img%width /= 2 .or. img%height /= 3) return
+        ! the grey pixel, first of the cropped top row, is top right after the turn
+        x = iand(int(img%pixels(1, 2, 1)), 255)
+        call check(abs(x - 222) <= 2 .and. iand(int(img%pixels(1, 1, 1)), 255) == 255, &
+            "washout keeps white and lifts grey 90 to 222")
+    end subroutine check_picture_effects
 
     subroutine check_render_dark()
         !! Two slides on a black background, the first with a white box,

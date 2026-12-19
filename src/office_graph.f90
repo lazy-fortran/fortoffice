@@ -466,7 +466,7 @@ contains
         !! direction, each sized for its text at `font` points (a line of
         !! about 0.55 em a character, wrapped at 22 characters), layers and
         !! neighbours `gap` EMU apart before the whole is scaled to fill
-        !! the box (enlarged at most 1.4 times) and centred in it.
+        !! the box (its text enlarged to 28 pt at most) and centred in it.
         type(graph_t), intent(inout) :: g
         real, intent(in) :: box(4), font, gap
         integer :: nl, i, k
@@ -532,8 +532,9 @@ contains
             extent(3) = max(extent(3), g%nodes(k)%x + g%nodes(k)%w)
             extent(4) = max(extent(4), g%nodes(k)%y + g%nodes(k)%h)
         end do
-        ! scaled to fill the box, up to 1.4 times (text of 18 pt to 25 pt)
-        s = min(1.4, box(3) / max(1.0, extent(3) - extent(1)), box(4) / max(1.0, extent(4) - extent(2)))
+        ! scaled to fill the box, its text up to 28 pt
+        s = min(max(1.0, 28.0 / font), box(3) / max(1.0, extent(3) - extent(1)), &
+            box(4) / max(1.0, extent(4) - extent(2)))
         do k = 1, g%n
             g%nodes(k)%x = box(1) + (box(3) - s * (extent(3) - extent(1))) / 2 + s * (g%nodes(k)%x - extent(1))
             g%nodes(k)%y = box(2) + (box(4) - s * (extent(4) - extent(2))) / 2 + s * (g%nodes(k)%y - extent(2))

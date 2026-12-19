@@ -433,9 +433,9 @@ contains
         end do
         if (n > 0) call menu_separator()
         some = place_before(self%anchor, self%focus) .or. place_before(self%focus, self%anchor)
-        if (menu_item("Cu&t", shortcut="mod+x", icon="cut", enabled=some)) call self%run("edit.cut", st)
-        if (menu_item("&Copy", shortcut="mod+c", icon="copy", enabled=some)) call self%run("edit.copy", st)
-        if (menu_item("&Paste", shortcut="mod+v", icon="paste")) call self%run("edit.paste", st)
+        if (menu_item("Cu&t", shortcut="mod+x", icon="edit-cut", enabled=some)) call self%run("edit.cut", st)
+        if (menu_item("&Copy", shortcut="mod+c", icon="edit-copy", enabled=some)) call self%run("edit.copy", st)
+        if (menu_item("&Paste", shortcut="mod+v", icon="edit-paste")) call self%run("edit.paste", st)
         call menu_separator()
         if (menu_item("Select &all", shortcut="mod+a")) call self%run("edit.select_all", st)
         call context_menu_end()
@@ -594,19 +594,19 @@ contains
         cmds(29) = command_t(id="insert.picture", label="Insert picture", icon="insert-image")
         cmds(29)%enabled = self%focus_para > 0
         cmds(30) = command_t(id="file.export_pdf", label="Export PDF", icon="document-export")
-        cmds(31) = command_t(id="edit.cut", label="Cut", icon="cut", shortcut="mod+x")
+        cmds(31) = command_t(id="edit.cut", label="Cut", icon="edit-cut", shortcut="mod+x")
         cmds(31)%enabled = cmds(7)%enabled
-        cmds(32) = command_t(id="format.align_left", label="Align left", icon="align-left", shortcut="mod+l")
-        cmds(33) = command_t(id="format.align_center", label="Centre", icon="align-center", shortcut="mod+e")
-        cmds(34) = command_t(id="format.align_right", label="Align right", icon="align-right", shortcut="mod+r")
-        cmds(35) = command_t(id="format.justify", label="Justify", icon="align-justify", shortcut="mod+j")
+        cmds(32) = command_t(id="format.align_left", label="Align left", icon="format-justify-left", shortcut="mod+l")
+        cmds(33) = command_t(id="format.align_center", label="Centre", icon="format-justify-center", shortcut="mod+e")
+        cmds(34) = command_t(id="format.align_right", label="Align right", icon="format-justify-right", shortcut="mod+r")
+        cmds(35) = command_t(id="format.justify", label="Justify", icon="format-justify-fill", shortcut="mod+j")
         align = para_align(self)
         cmds(32)%checked = align == 0
         cmds(33)%checked = align == ALIGN_CENTER
         cmds(34)%checked = align == ALIGN_RIGHT
         cmds(35)%checked = align == ALIGN_BOTH
-        cmds(36) = command_t(id="format.indent", label="Increase indent", icon="indent", shortcut="mod+m")
-        cmds(37) = command_t(id="format.outdent", label="Decrease indent", icon="outdent", &
+        cmds(36) = command_t(id="format.indent", label="Increase indent", icon="format-indent-more", shortcut="mod+m")
+        cmds(37) = command_t(id="format.outdent", label="Decrease indent", icon="format-indent-less", &
             shortcut="mod+shift+m")
         cmds(38) = command_t(id="format.grow", label="Larger text", icon="add")
         cmds(39) = command_t(id="format.shrink", label="Smaller text", icon="remove")
@@ -618,12 +618,12 @@ contains
         cmds(43)%enabled = cmds(14)%enabled
         cmds(44) = command_t(id="review.spelling", label="Check spelling", shortcut="F7")
         cmds(44)%checked = self%spelling
-        cmds(45) = command_t(id="format.bullets", label="Bullets", icon="list-bullet", shortcut="mod+shift+l")
-        cmds(46) = command_t(id="format.numbering", label="Numbering", icon="list-number")
+        cmds(45) = command_t(id="format.bullets", label="Bullets", icon="format-list-unordered", shortcut="mod+shift+l")
+        cmds(46) = command_t(id="format.numbering", label="Numbering", icon="format-list-ordered")
         cmds(45)%checked = list_kind(self) == 1
         cmds(46)%checked = list_kind(self) == 2
         cmds(45:46)%enabled = self%focus_para > 0
-        cmds(47) = command_t(id="insert.table", label="Table", icon="table")
+        cmds(47) = command_t(id="insert.table", label="Table", icon="insert-table")
         cmds(48) = command_t(id="view.slideshow", label="Slide show", icon="media-playback-start", shortcut="F5")
         cmds(48)%enabled = self%slides
         cmds(49) = command_t(id="show.next", label="Next step")

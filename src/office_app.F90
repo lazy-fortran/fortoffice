@@ -952,10 +952,10 @@ contains
             if (.not. any_item) cycle
             call menu_begin("&" // trim(MENUS(g)))
             if (g == 1) then
-                if (menu_item("&New", shortcut="mod+n", icon="document")) then
+                if (menu_item("&New", shortcut="mod+n", icon="document-new")) then
                     if (present(want_new)) want_new = .true.
                 end if
-                if (menu_item("&Open...", shortcut="mod+o", icon="folder")) &
+                if (menu_item("&Open...", shortcut="mod+o", icon="document-open")) &
                     call file_dialog_open(w%chooser, "Open document", extensions=".docx,.odt,.pptx,.xlsx,.ods")
                 if (doc) then
                     if (menu_item("Save &as...", shortcut="mod+shift+s")) call start_save_as(w)
@@ -968,7 +968,7 @@ contains
                 call menu_separator()
             end if
             if (g == 2 .and. doc) then
-                if (menu_item("&Find", shortcut="mod+f", icon="search")) call ui_focus("find")
+                if (menu_item("&Find", shortcut="mod+f", icon="edit-find")) call ui_focus("find")
                 if (menu_item("R&eplace", shortcut="mod+h")) w%replacing = .not. w%replacing
                 call menu_separator()
             end if
@@ -1133,7 +1133,7 @@ contains
         character(len=12), parameter :: STYLES(4) = [character(len=12) :: "Normal", "Heading 1", &
             "Heading 2", "Heading 3"]
         call row_begin(id="toolbar", wrap=.true.)
-        if (button("open", "", icon="folder", tooltip="Open (" // shortcut_text("mod+o") // ")")) &
+        if (button("open", "", icon="document-open", tooltip="Open (" // shortcut_text("mod+o") // ")")) &
             call file_dialog_open(w%chooser, "Open document", extensions=".docx,.odt,.pptx,.xlsx,.ods")
         if (allocated(w%doc)) then
             cmds = w%doc%commands()
@@ -1216,9 +1216,9 @@ contains
                 if (trim(SIZES(k)) == trim(buf)) z = k
             end do
             if (dropdown("size", SIZES, z, width=56.0)) call run_command(w, "format.size:" // trim(SIZES(z)), st)
-            pick = menu("colour", "A", COLOURS, icon="pen")
+            pick = menu("colour", "A", COLOURS, icon="draw-freehand")
             if (pick > 0) call run_command(w, "format.color:" // trim(HEXES(pick)), st)
-            pick = menu("highlight", "", MARKS, icon="eraser")
+            pick = menu("highlight", "", MARKS, icon="draw-eraser")
             if (pick > 0) call run_command(w, "format.highlight:" // trim(MARK_HEXES(pick)), st)
         end select
     end subroutine font_pickers
@@ -1432,28 +1432,28 @@ contains
         character(*), intent(in) :: id
         character(len=:), allocatable :: icon
         select case (trim(id))
-        case ("file.save"); icon = "save"
-        case ("edit.undo"); icon = "undo"
-        case ("edit.redo"); icon = "redo"
-        case ("edit.cut"); icon = "cut"
-        case ("edit.copy"); icon = "copy"
-        case ("edit.paste"); icon = "paste"
-        case ("format.bold"); icon = "bold"
-        case ("format.italic"); icon = "italic"
-        case ("format.underline"); icon = "underline"
-        case ("format.align_left"); icon = "align-left"
-        case ("format.align_center"); icon = "align-center"
-        case ("format.align_right"); icon = "align-right"
-        case ("format.justify"); icon = "align-justify"
-        case ("format.indent"); icon = "indent"
-        case ("format.outdent"); icon = "outdent"
-        case ("insert.picture"); icon = "image"
-        case ("insert.table"); icon = "table"
-        case ("format.bullets"); icon = "list-bullet"
-        case ("format.numbering"); icon = "list-number"
+        case ("file.save"); icon = "document-save"
+        case ("edit.undo"); icon = "edit-undo"
+        case ("edit.redo"); icon = "edit-redo"
+        case ("edit.cut"); icon = "edit-cut"
+        case ("edit.copy"); icon = "edit-copy"
+        case ("edit.paste"); icon = "edit-paste"
+        case ("format.bold"); icon = "format-text-bold"
+        case ("format.italic"); icon = "format-text-italic"
+        case ("format.underline"); icon = "format-text-underline"
+        case ("format.align_left"); icon = "format-justify-left"
+        case ("format.align_center"); icon = "format-justify-center"
+        case ("format.align_right"); icon = "format-justify-right"
+        case ("format.justify"); icon = "format-justify-fill"
+        case ("format.indent"); icon = "format-indent-more"
+        case ("format.outdent"); icon = "format-indent-less"
+        case ("insert.picture"); icon = "insert-image"
+        case ("insert.table"); icon = "insert-table"
+        case ("format.bullets"); icon = "format-list-unordered"
+        case ("format.numbering"); icon = "format-list-ordered"
         case ("view.zoom_in"); icon = "zoom-in"
         case ("view.zoom_out"); icon = "zoom-out"
-        case default; icon = "more"
+        case default; icon = "view-more"
         end select
     end function tool_icon
 

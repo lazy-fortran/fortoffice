@@ -106,29 +106,26 @@ contains
     end subroutine render
 
     subroutine pdf(path, used)
-        use fortooxml, only: docx_t, docx_open_file
-        use office_layout, only: layout_t, layout_document
+        !! Any file the window opens (Word, PowerPoint, Excel, OpenDocument),
+        !! laid out as the window lays it out.
+        use office_docx, only: docx_kind_t
         use office_pdf, only: export_pdf
         character(*), intent(in) :: path
         integer, intent(in) :: used
         character(len=:), allocatable :: out
-        type(docx_t) :: d
-        type(layout_t) :: lay
+        type(docx_kind_t) :: doc
         integer :: k
         out = pdf_name(path)
         do k = 4, used
             if (trim(args(k)) /= "-o") out = trim(args(k))
         end do
-        call docx_open_file(path, d, st)
-        if (st%ok()) then
-            call layout_document(d, m, lay)
-            call export_pdf(d, lay, out, st)
-        end if
+        call doc%open(path, st)
+        if (st%ok()) call export_pdf(doc%doc, doc%lay, out, st)
         if (.not. st%ok()) then
             write (0, '(a)') "fortoffice: " // st%message
             error stop 1
         end if
-        print '(i0, a)', size(lay%pages), " pages to " // out
+        print '(i0, a)', size(doc%lay%pages), " pages to " // out
         stop
     end subroutine pdf
 

@@ -98,6 +98,7 @@ program test_office
     call check_hidden_slide()
     call check_unwrapped()
     call check_long_word()
+    call check_opacity()
     call check_sheets()
     call check_selection()
     call check_editing()
@@ -1464,6 +1465,47 @@ contains
         call check(lines == 2 .and. right <= 30.01 .and. seen == "abcdefghij", &
             "a word wider than its line broken between letters")
     end subroutine check_long_word
+
+    subroutine check_opacity()
+        !! A black box at 40 % opacity and one fading from opaque red at its
+        !! top to clear at its foot: see-through on screen and in the PDF.
+        use fortooxml, only: pptx_t
+        use office_pdf, only: export_pdf
+        use fortdoc, only: shape_t, gradient_t, SHAPE_RECT, doc_add_shape
+        use office_layout, only: ITEM_PATH
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        type(status_t) :: st
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: pdf
+        real :: veil, top, foot
+        integer :: i
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        allocate (d%slides(1), d%sections(0), d%body(0))
+        d%slides(1)%shapes = [doc_add_shape(d, shape_t(kind=SHAPE_RECT, cx=914400_8, cy=914400_8, fill=0, &
+            fill_alpha=40000)), doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=12700_8 * 200, cx=914400_8, &
+            cy=914400_8, fill=int(z'FF0000'), gradient=gradient_t(colours=[int(z'FF0000'), int(z'FF0000')], &
+            at=[0.0, 1.0], alphas=[100000, 0], angle=90.0)))]
+        call layout_slides(d, m, lay)
+        veil = -1.0
+        top = -1.0
+        foot = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%color == 0) veil = lay%items(i)%opacity
+            if (lay%items(i)%kind == ITEM_PATH .and. lay%items(i)%color == int(z'FF0000')) then
+                if (lay%items(i)%y < 1.0e-3) top = lay%items(i)%opacity
+                if (lay%items(i)%y + lay%items(i)%h > 71.9) foot = lay%items(i)%opacity
+            end if
+        end do
+        call check(abs(veil - 0.4) < 1.0e-4, "a see-through fill at its opacity")
+        call check(top > 0.95 .and. foot < 0.05, "a gradient's opacity from stop to stop")
+        call export_pdf(d, lay, dir // "/opacity.pdf", st)
+        call read_file(dir // "/opacity.pdf", bytes, st)
+        pdf = transfer(bytes, repeat(" ", size(bytes)))
+        call check(index(pdf, "/ExtGState << /GA1 << /ca 0.4") > 0, "see-through fills in the PDF")
+    end subroutine check_opacity
 
     integer function count_on(b, page, text) result(n)
         !! The text items on a page of layout b that read `text`.

@@ -1215,7 +1215,7 @@ contains
                 if (buf(len_trim(buf) - 1:len_trim(buf)) == ".0") buf = buf(1:len_trim(buf) - 2)
                 if (trim(SIZES(k)) == trim(buf)) z = k
             end do
-            if (dropdown("size", SIZES, z, width=56.0)) call run_command(w, "format.size:" // trim(SIZES(z)), st)
+            if (dropdown("size", SIZES, z, width=72.0)) call run_command(w, "format.size:" // trim(SIZES(z)), st)
             pick = menu("colour", "A", COLOURS, icon="draw-freehand")
             if (pick > 0) call run_command(w, "format.color:" // trim(HEXES(pick)), st)
             pick = menu("highlight", "", MARKS, icon="draw-eraser")

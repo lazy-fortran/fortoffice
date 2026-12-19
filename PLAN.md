@@ -247,9 +247,9 @@ Precedes O4: the sheet kind's grid view reuses this layout.
 Acceptance: printed pages match Excel's PDF for Excel workbooks and
 LibreOffice's PDF for OpenDocument workbooks.
 
-## O8: Punchy, the assistant
+## O8: Forty, the assistant
 
-Punchy is a punch card with a face that sits in the corner of the window,
+Forty (formerly Forty, now in its own library [forty](https://github.com/lazy-fortran/forty)) is a punch card with a face that sits in the corner of the window,
 reacts to what the user does, offers help and does any task through a local
 model. Outside agents get the same commands through MCP and a local API.
 
@@ -261,27 +261,27 @@ model. Outside agents get the same commands through MCP and a local API.
       that setting yet).
 - [x] Idle antics every 20 to 60 seconds, and reactions to saving, printing,
       large deletions, undo, spelling errors, pauses and closing.
-- [x] Menus, toolbar, keys, Punchy and outside agents run the document's one
-      list of commands; Punchy's edits for one request undo as one step.
+- [x] Menus, toolbar, keys, Forty and outside agents run the document's one
+      list of commands; Forty's edits for one request undo as one step.
 - [x] `fortoffice mcp` in the running window (`app_*` actions): its commands,
-      its text, and Punchy's tools; the same over HTTP on 127.0.0.1 with a
+      its text, and Forty's tools; the same over HTTP on 127.0.0.1 with a
       token, and as `fortoffice_app_tool` in C.
 - [ ] Page images and the list of open documents for agents, and requests
       routed to the window that holds a document when several are open.
-- [x] Punchy's model: any OpenAI-compatible local endpoint with tool calls,
+- [x] Forty's model: any OpenAI-compatible local endpoint with tool calls,
       set in the preferences, with the selection, outline and page as context
       and the command list as tools; answers stream into the bubble.
-- [x] Safety: Punchy's edits are tracked changes by "Punchy" and one undo
+- [x] Safety: Forty's edits are tracked changes by "Forty" and one undo
       step per request; reading is free; saving and exporting ask once per
       document; there are no tools to open files, run programs or reach the
       network; a log of every command run.
 - [x] Help nobody asked for: a letter, a hand-typed list, a repeated word, a
       table made of tabs; an ignored hint returns once, then stops. A
       cheekiness setting: calm (reactions only), playful (default), full card.
-- [x] Hiding files Punchy away in the card drawer; the Help menu brings it
+- [x] Hiding files Forty away in the card drawer; the Help menu brings it
       back.
 
-Acceptance: a headless test drives each command through Punchy, MCP, HTTP
+Acceptance: a headless test drives each command through Forty, MCP, HTTP
 and C with the same result; a denied permission blocks every path; a
 scripted model server runs the reference tasks deterministically, and a local
 model completes them on the desktop.
@@ -290,7 +290,7 @@ model completes them on the desktop.
 
 Five tools, the same for every format (Word, OpenDocument text, PowerPoint,
 OpenDocument presentation, Excel, OpenDocument spreadsheet), generated from
-one table that also feeds Punchy, the HTTP API, the C interface, the command
+one table that also feeds Forty, the HTTP API, the C interface, the command
 line and the window's commands:
 
 | Tool | Does |
@@ -313,22 +313,22 @@ valid choices. Read-only tools carry `readOnlyHint`, results also come as
 - [x] Requests for a file open in a window go to that window, so the edit
       shows at once and undoes as one step. The API is on by default,
       bound to 127.0.0.1 with a token readable only by the user.
-- [x] Punchy's tools are the same table without the file argument.
-- [x] Rendered pages as MCP image content, and as images in Punchy's next
+- [x] Forty's tools are the same table without the file argument.
+- [x] Rendered pages as MCP image content, and as images in Forty's next
       request, of the document as it stands, unsaved edits included.
-- [ ] Commands with typed arguments (font, size, colour) for menus, Punchy
+- [ ] Commands with typed arguments (font, size, colour) for menus, Forty
       and agents.
 - [ ] `fortoffice mcp` registered for Claude Code, Codex, Pi, Antigravity
       and hackl from the shared MCP catalog.
 
 Acceptance: a scripted evaluation of multi-step tasks (restyle a deck's
 titles, add a slide with three builds, fill a table, accept a reviewer's
-changes) passes through MCP, Punchy with the local model, HTTP and C with
+changes) passes through MCP, Forty with the local model, HTTP and C with
 the same result.
 
 ## O11: shapes, diagrams and vector art for agents
 
-Agents and Punchy draw and edit shapes as a designer does in PowerPoint, in
+Agents and Forty draw and edit shapes as a designer does in PowerPoint, in
 every format, through `office_edit`. The model is one element tree that
 every format maps to: shape, connector, picture, group, table, chart.
 
@@ -360,12 +360,12 @@ every format maps to: shape, connector, picture, group, table, chart.
       low contrast; then the changed slides rendered for the agent to look
       at, with at most two repair passes.
 
-Acceptance: through `fortoffice mcp` and Punchy, a six-node flowchart with a
+Acceptance: through `fortoffice mcp` and Forty, a six-node flowchart with a
 decision, the same chart after one node moved (connectors still attached),
 an aligned and distributed row of icons, a cycle diagram of custom paths and
 "draw a pelican riding a bicycle on slide 3" (presets only, then with
 paths and SVG) pass the checks and look right in their renders. The drivers
-are Punchy on the local model through its endpoint, Pi on the local model
+are Forty on the local model through its endpoint, Pi on the local model
 for MCP, and Codex with the Luna model only to confirm that the MCP tools
 work.
 

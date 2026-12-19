@@ -13,7 +13,7 @@ program fortoffice
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
     use office_hyphen_data, only: embedded_notices
-    use office_mcp, only: office_mcp_serve
+    use office_mcp, only: office_mcp_serve, office_tool_cli
     use office_render, only: render_pages
     use fortui, only: ui_instance_claim, ui_install_desktop_entry
     implicit none
@@ -44,6 +44,15 @@ program fortoffice
             call usage(0)
         case ("mcp")
             call office_mcp_serve()
+            stop
+        case ("tool")
+            ! forty's way in: fortoffice tool --list | tool NAME ARGS-FILE
+            if (used < 2) call usage(2)
+            if (used >= 3) then
+                call office_tool_cli(trim(args(2)), trim(args(3)))
+            else
+                call office_tool_cli(trim(args(2)), "")
+            end if
             stop
         case ("--version")
             print '(a)', "fortoffice 0.1.0"

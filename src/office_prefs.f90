@@ -164,7 +164,7 @@ contains
 
     subroutine log_action(who, what, detail)
         !! A line `who<TAB>what<TAB>detail` added to the actions log, which
-        !! records every command Punchy or an outside agent ran.
+        !! records every command Forty or an outside agent ran.
         character(*), intent(in) :: who, what, detail
         integer :: u, ios
         if (.not. file_make_dirs(config_dir())) return

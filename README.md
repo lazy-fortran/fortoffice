@@ -34,11 +34,12 @@ fortoffice mcp                                # the office tools over MCP
 C programs include [include/fortoffice.h](include/fortoffice.h): documents
 behind integer handles, paragraph texts and the command outputs as UTF-8.
 
-Punchy, a punch card in the window's corner, reacts to what you do, offers
-help and answers questions through a local model with the office tools and
-the window's commands. Its edits are tracked changes by Punchy, undone at once;
+Forty, the assistant of the lazy-fortran apps
+([forty](https://github.com/lazy-fortran/forty)), a punch card in the window's
+corner, reacts to what you do, offers help and answers questions through a local model with the office tools and
+the window's commands. Its edits are tracked changes by Forty, undone at once;
 saving and exporting need your leave per document. The window also serves
-outside agents (`fortoffice mcp`, `fortoffice_app_tool` in C, HTTP on 127.0.0.1
+outside agents (`fortoffice mcp`, `fortoffice tool` for the `forty` command, `fortoffice_app_tool` in C, HTTP on 127.0.0.1
 with the token from the `api` file) with the same tools and rules: a tool call
 on a file an open window holds goes to that window. Every call is logged in
 `actions.log`. The settings live in
@@ -47,9 +48,12 @@ Support/fortoffice/settings`), one `name=value` a line:
 
 | Setting | Meaning | Default |
 |---|---|---|
-| `punchy.endpoint` | an OpenAI-compatible endpoint (llama.cpp, vLLM, Ollama, a gateway) | `http://127.0.0.1:8080/v1` |
-| `punchy.model` | the model name it takes | `qwen` |
-| `punchy.key_file` | a file holding its API key | none |
+| `forty.endpoint` | an OpenAI-compatible endpoint (llama.cpp, vLLM, Ollama, a gateway) | `http://127.0.0.1:8080/v1` |
+| `forty.model` | the model name it takes | `qwen` |
+| `forty.key_file` | a file holding its API key | none |
+
+Settings saved as `punchy.*`, Forty's former name, are read until the
+`forty.*` ones are set.
 | `api` | `on` serves outside agents | `on` |
 
 [DESIGN.md](DESIGN.md) describes the kinds and the layout, and

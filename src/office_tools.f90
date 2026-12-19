@@ -1,7 +1,7 @@
 module office_tools
     !! The office tools for agents: read, find, edit, render and export any
     !! document the window opens. One table gives their names, descriptions
-    !! and input schemas to MCP, to Punchy and to the window's HTTP API, and
+    !! and input schemas to MCP, to Forty and to the window's HTTP API, and
     !! tool_run runs them on a window's document; tool_run_file opens a file,
     !! runs a tool and saves what it edited.
     !!
@@ -16,7 +16,7 @@ module office_tools
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
         CHANGE_INSERT, CHANGE_DELETE
     use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit
-    use office_punchy_brain, only: json_value
+    use forty_brain, only: json_value, brain_images
     use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET
     use office_graph, only: graph_t, graph_parse, graph_layout
     use office_layout, only: layout_builds, layout_t
@@ -26,7 +26,7 @@ module office_tools
     private
 
     public :: N_TOOLS, tool_name, tool_description, tool_schema, tool_annotations, tool_run, tool_run_file, &
-        tools_openai, tool_edits, tool_images
+        tools_openai, tool_edits
 
     ! set by the window: rendering runs as a separate process, since the
     ! window's own frame cannot also draw offscreen
@@ -115,7 +115,7 @@ contains
 
     function tool_schema(k, with_file) result(s)
         !! The JSON Schema of tool k's arguments; without `file` for a
-        !! window's own document (Punchy).
+        !! window's own document (Forty).
         integer, intent(in) :: k
         logical, intent(in) :: with_file
         character(len=:), allocatable :: s, props, req
@@ -210,7 +210,7 @@ contains
 
     function tools_openai() result(s)
         !! The tools for a window's own document as OpenAI-style function
-        !! tools (Punchy's model), without the file argument.
+        !! tools (Forty's model), without the file argument.
         character(len=:), allocatable :: s
         integer :: k
         s = ""
@@ -1337,39 +1337,6 @@ contains
         end do
         failed = .false.
     end function render
-
-    function tool_images(text, mcp) result(json)
-        !! The PNG files an office_render answer lists (at most four) as
-        !! content parts, comma-separated: MCP image content, or OpenAI-style
-        !! image_url parts for a chat model; "" for none.
-        character(*), intent(in) :: text
-        logical, intent(in) :: mcp
-        character(len=:), allocatable :: json, line, rest
-        integer(kind=1), allocatable :: bytes(:)
-        type(status_t) :: st
-        integer :: e, n
-        json = ""
-        rest = text
-        n = 0
-        do while (len(rest) > 0 .and. n < 4)
-            e = index(rest, NL)
-            if (e == 0) e = len(rest) + 1
-            line = rest(1:e - 1)
-            rest = rest(min(e + 1, len(rest) + 1):)
-            if (len(line) < 5) cycle
-            if (line(len(line) - 3:) /= ".png") cycle
-            call read_file(line, bytes, st)
-            if (.not. st%ok()) cycle
-            if (n > 0) json = json // ","
-            if (mcp) then
-                json = json // '{"type":"image","data":"' // base64_encode(bytes) // '","mimeType":"image/png"}'
-            else
-                json = json // '{"type":"image_url","image_url":{"url":"data:image/png;base64,' // &
-                    base64_encode(bytes) // '"}}'
-            end if
-            n = n + 1
-        end do
-    end function tool_images
 
     function export(d, args, failed) result(out)
         type(docx_kind_t), intent(in) :: d

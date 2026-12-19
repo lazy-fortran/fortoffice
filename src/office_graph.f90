@@ -17,7 +17,16 @@ module office_graph
         integer :: layer = 0, order = 0
         real :: x = 0.0, y = 0.0, w = 0.0, h = 0.0
         logical :: dummy = .false.
+        ! its colours as RRGGBB ("" for the theme's): fill, outline, text;
+        ! the class it takes them from (classDef)
+        character(len=6) :: fill = "", stroke = "", color = ""
+        character(len=:), allocatable :: class
     end type node_t
+
+    type :: class_t
+        character(len=:), allocatable :: name
+        character(len=6) :: fill = "", stroke = "", color = ""
+    end type class_t
 
     type :: edge_t
         integer :: from = 0, to = 0
@@ -43,14 +52,16 @@ contains
 
     subroutine graph_parse(text, g, error)
         !! Mermaid flowchart text into g; `error` names the first line it
-        !! cannot read ("" when all is read).
+        !! cannot read ("" when all is read). Colours come from `style`,
+        !! `classDef` with `class` or `:::`.
         character(*), intent(in) :: text
         type(graph_t), intent(out) :: g
         character(len=:), allocatable, intent(out) :: error
         character(len=:), allocatable :: line
-        integer :: a, b, no
+        integer :: a, b, no, k, c
         logical :: header
-        allocate (g%nodes(16), g%edges(16))
+        type(class_t), allocatable :: classes(:)
+        allocate (g%nodes(16), g%edges(16), classes(0))
         error = ""
         header = .false.
         a = 1
@@ -71,6 +82,16 @@ contains
         end do
         if (.not. header) error = "line 1: a flowchart starts with `flowchart TD` (or LR, BT, RL)"
         if (len(error) == 0 .and. g%n == 0) error = "no nodes"
+        ! classes may be defined after their use; a node's own style wins
+        do k = 1, g%n
+            if (.not. allocated(g%nodes(k)%class)) cycle
+            do c = 1, size(classes)
+                if (classes(c)%name /= g%nodes(k)%class) cycle
+                if (len_trim(g%nodes(k)%fill) == 0) g%nodes(k)%fill = classes(c)%fill
+                if (len_trim(g%nodes(k)%stroke) == 0) g%nodes(k)%stroke = classes(c)%stroke
+                if (len_trim(g%nodes(k)%color) == 0) g%nodes(k)%color = classes(c)%color
+            end do
+        end do
     contains
         subroutine statements(l)
             character(*), intent(in) :: l
@@ -117,7 +138,21 @@ contains
             end if
             word = first_word(st)
             select case (word)
-            case ("classDef", "class", "style", "linkStyle", "click", "direction")
+            case ("style")
+                rest = trim(adjustl(st(len(word) + 1:)))
+                p = node_of(g, first_word(rest))
+                call colours(trim(adjustl(rest(len(first_word(rest)) + 1:))), g%nodes(p)%fill, &
+                    g%nodes(p)%stroke, g%nodes(p)%color)
+                return
+            case ("classDef")
+                rest = trim(adjustl(st(len(word) + 1:)))
+                call define(first_word(rest), trim(adjustl(rest(len(first_word(rest)) + 1:))))
+                return
+            case ("class")
+                rest = trim(adjustl(st(len(word) + 1:)))
+                call assign(first_word(rest), trim(adjustl(rest(len(first_word(rest)) + 1:))))
+                return
+            case ("linkStyle", "click", "direction")
                 return
             case ("subgraph", "end")
                 error = "line " // itoa(no) // ": subgraphs are not drawn yet; leave them out"
@@ -152,7 +187,7 @@ contains
             call skip_blanks(st, p)
             s = p
             do while (p <= len(st))
-                if (scan(st(p:p), " []{}()>|-=.&;") > 0) exit
+                if (scan(st(p:p), " []{}()>|-=.&;:") > 0) exit
                 p = p + 1
             end do
             k = 0
@@ -162,6 +197,7 @@ contains
             end if
             id = st(s:p - 1)
             k = node_of(g, id)
+            call take_class(st, p, k)
             if (p > len(st)) return
             ! its shape by its brackets, longest first
             geom = ""
@@ -197,7 +233,63 @@ contains
             g%nodes(k)%text = label
             g%nodes(k)%geometry = geom
             p = p + len(open) + s - 1 + len(close)
+            call take_class(st, p, k)
         end subroutine node_at
+
+        subroutine take_class(st, p, k)
+            !! A `:::name` after node k's reference at p.
+            character(*), intent(in) :: st
+            integer, intent(inout) :: p
+            integer, intent(in) :: k
+            integer :: q
+            if (p + 2 > len(st)) return
+            if (st(p:p + 2) /= ":::") return
+            q = p + 3
+            do while (q <= len(st))
+                if (scan(st(q:q), " ;-=.&") > 0) exit
+                q = q + 1
+            end do
+            g%nodes(k)%class = st(p + 3:q - 1)
+            p = q
+        end subroutine take_class
+
+        subroutine define(names, props)
+            !! classDef a,b fill:#..,stroke:#..,color:#..
+            character(*), intent(in) :: names, props
+            integer :: s0, e0
+            type(class_t) :: c
+            call colours(props, c%fill, c%stroke, c%color)
+            s0 = 1
+            do while (s0 <= len(names))
+                e0 = index(names(s0:), ",")
+                if (e0 == 0) then
+                    e0 = len(names) + 1
+                else
+                    e0 = s0 + e0 - 1
+                end if
+                c%name = names(s0:e0 - 1)
+                classes = [classes, c]
+                s0 = e0 + 1
+            end do
+        end subroutine define
+
+        subroutine assign(ids, name)
+            !! class a,b name
+            character(*), intent(in) :: ids, name
+            integer :: s0, e0, q
+            s0 = 1
+            do while (s0 <= len(ids))
+                e0 = index(ids(s0:), ",")
+                if (e0 == 0) then
+                    e0 = len(ids) + 1
+                else
+                    e0 = s0 + e0 - 1
+                end if
+                q = node_of(g, trim(adjustl(ids(s0:e0 - 1))))
+                g%nodes(q)%class = trim(name)
+                s0 = e0 + 1
+            end do
+        end subroutine assign
 
         subroutine edge_at(st, p, e)
             !! An edge at p: -->, ---, -.->, ==>, with |label| after it or
@@ -270,6 +362,71 @@ contains
         end subroutine edge_at
     end subroutine graph_parse
 
+    subroutine colours(props, fill, stroke, color)
+        !! fill:#f9f,stroke:#333,color:white as RRGGBB; others left alone.
+        character(*), intent(in) :: props
+        character(len=6), intent(inout) :: fill, stroke, color
+        integer :: s, e, c
+        character(len=:), allocatable :: item, key, val
+        s = 1
+        do while (s <= len(props))
+            e = index(props(s:), ",")
+            if (e == 0) then
+                e = len(props) + 1
+            else
+                e = s + e - 1
+            end if
+            item = trim(adjustl(props(s:e - 1)))
+            s = e + 1
+            if (len(item) > 0) then
+                if (item(len(item):len(item)) == ";") item = item(:len(item) - 1)
+            end if
+            c = index(item, ":")
+            if (c == 0) cycle
+            key = trim(item(:c - 1))
+            val = trim(adjustl(item(c + 1:)))
+            select case (key)
+            case ("fill"); fill = hex_of(val)
+            case ("stroke"); stroke = hex_of(val)
+            case ("color"); color = hex_of(val)
+            end select
+        end do
+    end subroutine colours
+
+    function hex_of(v) result(h)
+        !! A CSS colour (#rgb, #rrggbb or a common name) as RRGGBB, "" if
+        !! not known.
+        character(*), intent(in) :: v
+        character(len=6) :: h
+        integer :: j
+        h = ""
+        if (len(v) == 7 .and. v(1:1) == "#") then
+            h = v(2:7)
+        else if (len(v) == 4 .and. v(1:1) == "#") then
+            h = v(2:2) // v(2:2) // v(3:3) // v(3:3) // v(4:4) // v(4:4)
+        else
+            select case (v)
+            case ("white"); h = "FFFFFF"
+            case ("black"); h = "000000"
+            case ("red"); h = "FF0000"
+            case ("green"); h = "008000"
+            case ("blue"); h = "0000FF"
+            case ("yellow"); h = "FFFF00"
+            case ("orange"); h = "FFA500"
+            case ("gray", "grey"); h = "808080"
+            case ("lightgray", "lightgrey"); h = "D3D3D3"
+            case ("purple"); h = "800080"
+            case ("pink"); h = "FFC0CB"
+            case ("navy"); h = "000080"
+            case ("teal"); h = "008080"
+            end select
+        end if
+        do j = 1, 6
+            if (h(j:j) >= "a" .and. h(j:j) <= "f") h(j:j) = achar(iachar(h(j:j)) - 32)
+        end do
+        if (verify(h, "0123456789ABCDEF") /= 0) h = ""
+    end function hex_of
+
     integer function node_of(g, id) result(k)
         !! The node with id `id`, added (its text the id) at its first use.
         type(graph_t), intent(inout) :: g
@@ -308,8 +465,8 @@ contains
         !! g's nodes placed in box (x, y, w, h in EMU): layered along its
         !! direction, each sized for its text at `font` points (a line of
         !! about 0.55 em a character, wrapped at 22 characters), layers and
-        !! neighbours `gap` EMU apart before the whole is scaled down to
-        !! fit the box and centred in it.
+        !! neighbours `gap` EMU apart before the whole is scaled to fill
+        !! the box (enlarged at most 1.4 times) and centred in it.
         type(graph_t), intent(inout) :: g
         real, intent(in) :: box(4), font, gap
         integer :: nl, i, k
@@ -348,7 +505,7 @@ contains
         along = 0.0
         do i = 1, nl
             pos(i) = along + size_along(i) / 2
-            along = along + size_along(i) + 1.6 * gap
+            along = along + size_along(i) + 1.0 * gap
         end do
         ! across: within each layer in order, then pulled towards the
         ! median of the neighbours, keeping a gap
@@ -375,7 +532,8 @@ contains
             extent(3) = max(extent(3), g%nodes(k)%x + g%nodes(k)%w)
             extent(4) = max(extent(4), g%nodes(k)%y + g%nodes(k)%h)
         end do
-        s = min(1.0, box(3) / max(1.0, extent(3) - extent(1)), box(4) / max(1.0, extent(4) - extent(2)))
+        ! scaled to fill the box, up to 1.4 times (text of 18 pt to 25 pt)
+        s = min(1.4, box(3) / max(1.0, extent(3) - extent(1)), box(4) / max(1.0, extent(4) - extent(2)))
         do k = 1, g%n
             g%nodes(k)%x = box(1) + (box(3) - s * (extent(3) - extent(1))) / 2 + s * (g%nodes(k)%x - extent(1))
             g%nodes(k)%y = box(2) + (box(4) - s * (extent(4) - extent(2))) / 2 + s * (g%nodes(k)%y - extent(2))

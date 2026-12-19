@@ -2586,6 +2586,11 @@ contains
             g%nodes(3)%geometry == "roundRect" .and. g%nodes(4)%text == "End", "shapes and texts by their brackets")
         call check(g%edges(2)%label == "yes" .and. g%edges(4)%label == "no" .and. g%edges(5)%dashed .and. &
             g%edges(3)%from == 3 .and. g%edges(3)%to == 4, "labels written both ways, a chain, a dotted edge")
+        call graph_parse("flowchart LR" // NL // "a:::warm --> b[B]:::cool --> c" // NL // "classDef warm fill:#f96" // &
+            NL // "classDef cool fill:#4472C4,color:white" // NL // "style c fill:navy,stroke:#000" // NL, g, err)
+        call check(len(err) == 0 .and. g%nodes(1)%fill == "FF9966" .and. g%nodes(2)%fill == "4472C4" .and. &
+            g%nodes(2)%color == "FFFFFF" .and. g%nodes(3)%fill == "000080" .and. g%nodes(3)%stroke == "000000", &
+            "colours from classDef, ::: and style: " // err)
         call graph_parse("flowchart TD" // NL // "a --> b[unclosed" // NL, g, err)
         call check(index(err, "line 2") == 1, "an error names its line: " // err)
         call graph_parse("pie" // NL, g, err)
@@ -2692,6 +2697,8 @@ contains
         call tool_run_file("office_read", '{"file":"' // dir // '/text.pptx","what":"shapes"}', out, is_error)
         call check(index(out, 'shape "q"') > 0 .and. index(out, '"Ready?"') > 0 .and. index(out, ': "yes"') > 0, &
             "its nodes named by their ids, its edge labels in text boxes")
+        call check(index(out, '"q->g" from shape') > 0 .and. index(out, '"q" to shape') > 0, &
+            "its connectors listed by the shapes they join")
         call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[{"op":"add_diagram",' // &
             '"slide":1,"mermaid":"flowchart TD\n  a --> b[open"}]}', out, is_error)
         call check(is_error .and. index(out, "line 2") > 0, "a Mermaid error named with its line")

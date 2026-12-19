@@ -596,7 +596,7 @@ contains
 
     subroutine text_size(text, geometry, font, w, h)
         !! A node's size in EMU for its text: lines of up to 22 characters
-        !! at 0.55 em each, 1.2 em high, with room around them (more in a
+        !! at 0.55 em each, 1.2 em high, with 0.45 em above and below (more in a
         !! diamond or an ellipse, whose text box is smaller than its frame).
         character(*), intent(in) :: text, geometry
         real, intent(in) :: font
@@ -606,11 +606,11 @@ contains
         em = font * 12700.0
         call wrap_count(text, 22, lines, longest)
         w = max(6.0, real(longest)) * 0.55 * em + 1.6 * em
-        h = real(lines) * 1.2 * em + 1.2 * em
+        h = real(lines) * 1.2 * em + 0.9 * em
         select case (geometry)
         case ("flowChartDecision")
-            w = w * 1.7
-            h = h * 1.8
+            w = w * 1.6
+            h = h * 1.6
         case ("ellipse", "hexagon")
             w = w * 1.35
             h = h * 1.35

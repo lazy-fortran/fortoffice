@@ -2702,6 +2702,9 @@ contains
         call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[{"op":"add_diagram",' // &
             '"slide":1,"mermaid":"flowchart TD\n  a --> b[open"}]}', out, is_error)
         call check(is_error .and. index(out, "line 2") > 0, "a Mermaid error named with its line")
+        call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[{"op":"add_diagram",' // &
+            '"slide":1,"look":"sparkly","mermaid":"flowchart TD\n  a --> b"}]}', out, is_error)
+        call check(is_error .and. index(out, "look is clean, soft, bold or theme") > 0, "an unknown look refused")
         ! a designer's problems reported after the edit
         call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[' // &
             '{"op":"add_shape","slide":1,"name":"wide","x":"9in","y":"6in","width":"2in","height":"1in"},' // &

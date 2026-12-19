@@ -93,7 +93,9 @@ contains
                 "'flowchart TD; a[Start] --> b{OK?}; b -->|yes| c(Go); b -->|no| d[Stop]', laid out in " // &
                 "layers into `x`, `y`, `width`, `height` (default the slide less 0.5in) as named shapes and " // &
                 "glued connectors, its ids the shapes' names for later edits, colours from Mermaid's style, " // &
-                "classDef, class and :::; `size` the text in points, " // &
+                "classDef, class and :::, otherwise from `look`: clean (default: white boxes outlined in the " // &
+                "theme's accent, start and end filled), soft (light tints), bold (filled) or theme, all in " // &
+                "theme colours; `size` the text in points, " // &
                 "default 18, smaller where it must fit): " // &
                 "connectors stay glued and follow their shapes when these move. After shape edits the answer " // &
                 "lists the slide's problems (shapes off the slide or overlapping, text running out of its " // &
@@ -142,6 +144,7 @@ contains
                 '"op":{"type":"string","enum":["set_text","insert","replace","delete","add_paragraph",' // &
                 '"format","paragraph","review","add_shape","set_shape","delete_shape","connect","add_diagram"]},' // &
                 '"mermaid":{"type":"string","description":"add_diagram: a Mermaid flowchart"},' // &
+                '"look":{"type":"string","enum":["clean","soft","bold","theme"]},' // &
                 '"slide":{"type":"integer"},"shape":{"type":["integer","string"]},"geometry":{"type":"string"},' // &
                 '"x":{"type":"string"},"y":{"type":"string"},"width":{"type":"string"},' // &
                 '"height":{"type":"string"},"rotation":{"type":"number"},"fill":{"type":"string"},' // &
@@ -655,7 +658,7 @@ contains
         type(graph_t) :: g
         type(shape_spec_t) :: spec
         type(status_t) :: st
-        character(len=:), allocatable :: error, out_side, in_side
+        character(len=:), allocatable :: error, out_side, in_side, look
         integer :: slide, k, j, f, t, made, shapes, links
         integer(int64) :: bx, by, bw, bh, margin
         real :: font, scale, lx, ly, lw, em
@@ -678,6 +681,12 @@ contains
             if (bw == SHAPE_UNSET) bw = e%slide_w - bx - margin
             if (bh == SHAPE_UNSET) bh = e%slide_h - by - margin
             font = real_or(json_value(args, pre // "size"), 18.0)
+            look = json_value(args, pre // "look")
+            if (len(look) == 0) look = "clean"
+            if (all(look /= [character(5) :: "clean", "soft", "bold", "theme"])) then
+                said = "not drawn: look is clean, soft, bold or theme, not " // look
+                return
+            end if
             ! the gap a third of the text's line, to scale with it
             call graph_layout(g, [real(bx), real(by), real(bw), real(bh)], font, 1.8 * font * 12700.0)
             scale = 1.0
@@ -694,6 +703,7 @@ contains
                     cx=nint(g%nodes(k)%w, int64), cy=nint(g%nodes(k)%h, int64), text_size=max(8.0, font * scale))
                 spec%geometry = trim(g%nodes(k)%geometry)
                 spec%name = g%nodes(k)%id
+                call node_look(look, trim(g%nodes(k)%geometry), spec)
                 if (len_trim(g%nodes(k)%fill) > 0) spec%fill = g%nodes(k)%fill
                 if (len_trim(g%nodes(k)%stroke) > 0) spec%line = g%nodes(k)%stroke
                 if (len_trim(g%nodes(k)%color) > 0) spec%text_color = g%nodes(k)%color
@@ -713,6 +723,10 @@ contains
                 spec = shape_spec_t()
                 spec%route = "elbow"
                 if (g%ring) spec%route = "curved"
+                if (look /= "theme") then
+                    spec%line = "tx1:50"
+                    spec%line_w = 12700
+                end if
                 spec%tail = g%edges(j)%arrow
                 if (g%edges(j)%thick) spec%line_w = 28575
                 call flow_sides(g%direction, out_side, in_side)
@@ -755,6 +769,7 @@ contains
                 end select
                 spec = shape_spec_t(x=nint(lx, int64), y=nint(ly, int64), cx=nint(lw, int64), cy=nint(1.6 * em, int64), &
                     text_size=max(8.0, 0.8 * font * scale), text_box=.true.)
+                if (look /= "theme") spec%text_color = "tx1:35"
                 spec%text = g%edges(j)%label
                 spec%name = g%nodes(f)%id // "-" // g%nodes(t)%id // " label"
                 spec%geometry = "rect"
@@ -766,6 +781,45 @@ contains
             said = "diagrams are drawn on slides only"
         end select
     contains
+        subroutine node_look(look, geometry, spec)
+            !! A node's colours in a look, all the deck's theme colours so a
+            !! new theme restyles the diagram: clean (white boxes outlined in
+            !! accent 1, start and end filled), soft (light tints, no
+            !! outlines), bold (filled accent 1, decisions accent 2), theme
+            !! (PowerPoint's default shape style).
+            character(*), intent(in) :: look, geometry
+            type(shape_spec_t), intent(inout) :: spec
+            logical :: ends
+            ends = any(geometry == [character(20) :: "flowChartTerminator", "ellipse"])
+            select case (look)
+            case ("clean")
+                spec%fill = "bg1"
+                spec%line = "accent1"
+                spec%line_w = 19050
+                spec%text_color = "tx1"
+                if (geometry == "flowChartDecision") spec%fill = "accent1:90"
+                if (ends) then
+                    spec%fill = "accent1"
+                    spec%text_color = "bg1"
+                end if
+            case ("soft")
+                spec%fill = "accent1:80"
+                spec%line = "none"
+                spec%text_color = "tx1"
+                if (geometry == "flowChartDecision") spec%fill = "accent2:80"
+                if (ends) then
+                    spec%fill = "accent1"
+                    spec%text_color = "bg1"
+                end if
+            case ("bold")
+                spec%fill = "accent1"
+                spec%line = "none"
+                spec%text_color = "bg1"
+                if (geometry == "flowChartDecision") spec%fill = "accent2"
+                if (ends) spec%fill = "accent1:-25"
+            end select
+        end subroutine node_look
+
         subroutine flow_sides(direction, out_side, in_side)
             character(*), intent(in) :: direction
             character(len=:), allocatable, intent(out) :: out_side, in_side

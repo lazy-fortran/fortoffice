@@ -339,17 +339,20 @@ every format maps to: shape, connector, picture, group, table, chart.
 | Place | x, y, width, height, rotation and flips in EMU, written by agents as `2.5in`, `18pt` or `40%` of the slide |
 | Address | the shape's id on its slide (`p:cNvPr`), its name as an alias; every answer gives the ids it made |
 
-- [ ] `add_shape`, `set_geometry`, `set_style`, `set_transform`, `delete`,
-      `group`, `ungroup`, `z_order`, `align` and `distribute` (to the
+- [x] `add_shape`, `set_shape` (frame, rotation, geometry, fill, outline,
+      text, name) and `delete_shape`, shapes named by id or name.
+- [ ] `group`, `ungroup`, `z_order`, `align` and `distribute` (to the
       selection, the slide or a shape).
-- [ ] `connect`: a connector glued to connection sites (`stCxn`, `endCxn`),
+- [x] `connect`: a connector glued to connection sites (`stCxn`, `endCxn`),
       straight, elbow or curved, with arrowheads; connectors are routed
-      again when a shape they join moves.
+      again when a shape they join moves, without crossings where sites
+      allow.
 - [ ] `add_diagram`: a graph in Mermaid or DOT laid out and written as
       native preset shapes and glued connectors in a group, editable like
       any other shapes.
-- [ ] All ECMA preset geometries drawn (from the standard's
-      `presetShapeDefinitions.xml`), custom paths, gradients and line ends.
+- [x] All ECMA preset geometries drawn (from the standard's
+      `presetShapeDefinitions.xml`), custom paths and line ends.
+- [ ] Gradients.
 - [ ] Checks before an answer: shapes off the slide, overlaps, text that
       overflows its shape, loose connector ends, connectors over labels,
       low contrast; then the changed slides rendered for the agent to look

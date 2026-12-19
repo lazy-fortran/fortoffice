@@ -9,6 +9,7 @@ module office_tools
     !! ranges as p12-p15. Reading lists every paragraph with its address, so
     !! an agent reads, then edits by address, and each edit answers with the
     !! paragraphs it changed as they read afterwards.
+    use iso_fortran_env, only: int64
     use fortstd, only: status_t, read_file, base64_encode
     use fortdoc, only: document_t, editable_t, edit_place_t, doc_para_text, doc_place_at, PROP_BOLD, &
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
@@ -16,6 +17,7 @@ module office_tools
         CHANGE_INSERT, CHANGE_DELETE
     use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit
     use office_punchy_brain, only: json_value
+    use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET
     use office_layout, only: layout_builds, layout_t
     use office_pdf, only: export_pdf
     use office_render, only: render_pages
@@ -56,7 +58,8 @@ contains
             s = "Read a Word, OpenDocument, PowerPoint or Excel document. what=info gives its kind, pages, " // &
                 "slides and paragraphs; what=outline its headings or slide titles; what=text its paragraphs, " // &
                 "each with its address (p12) that office_edit takes, slides under their slide and shape; " // &
-                "what=changes its tracked changes. Read text in pages with offset and limit (paragraphs); " // &
+                "what=shapes a deck's shapes by slide with their ids, frames, colours and text (the ids office_edit's " // &
+                "shape ops take); what=changes its tracked changes. Read text in pages with offset and limit (paragraphs); " // &
                 "detailed=true adds styles, formatting and the click a slide paragraph appears on."
         case (2)
             s = "Find text in a document (ignoring case unless case_sensitive): each match with its paragraph's " // &
@@ -76,7 +79,18 @@ contains
                 "and the changed paragraphs as they now read; check them, and after changes to formatting " // &
                 "or layout look at the pages with office_render. Addresses after an added or deleted " // &
                 "paragraph shift, so read again before further edits there. On slides the text in shapes is " // &
-                "edited, without tracked changes and paragraph styles. Sheets are read-only for now."
+                "edited, without tracked changes and paragraph styles. Shapes on a slide (ids from office_read " // &
+                "what=shapes): add_shape (`slide`, `geometry` a preset such as rect, roundRect, ellipse, diamond, " // &
+                "rightArrow, chevron, flowChartDecision; `x`, `y`, `width`, `height` as 2in, 3cm, 72pt or 40% " // &
+                "of the slide, plain numbers in points; `rotation` in degrees; `fill` and `line` as RRGGBB, " // &
+                "accent1..accent6, tx1, bg1 or none, else the theme's; `line_width` in points; `text`; `name`), " // &
+                "set_shape (`slide`, `shape` and what changes), delete_shape (`slide`, `shape`), connect " // &
+                "(`slide`, `from` and `to` shapes, `route` straight|elbow|curved, `arrow` end|start|both|none, " // &
+                "optionally `from_side` and `to_side` top|bottom|left|right, else the sides that give the " // &
+                "shortest way without crossings): " // &
+                "connectors stay glued and follow their shapes when these move. A shape is named by its id or " // &
+                "its `name`, so shapes added with names can be connected in the same call. Sheets are " // &
+                "read-only for now."
         case (4)
             s = "Look at pages or slides as images, as they stand now (unsaved edits too), to judge their " // &
                 "appearance: layout, fonts, overflowing or overlapping text, pictures, colours. Use it after " // &
@@ -103,7 +117,7 @@ contains
         end if
         select case (k)
         case (1)
-            props = props // '"what":{"type":"string","enum":["info","outline","text","changes"],' // &
+            props = props // '"what":{"type":"string","enum":["info","outline","text","shapes","changes"],' // &
                 '"description":"What to read; default text"},' // &
                 '"range":{"type":"string","description":"Only these paragraphs, as p10-p40"},' // &
                 '"offset":{"type":"integer","description":"Paragraphs to skip; default 0"},' // &
@@ -117,7 +131,16 @@ contains
         case (3)
             props = props // '"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{' // &
                 '"op":{"type":"string","enum":["set_text","insert","replace","delete","add_paragraph",' // &
-                '"format","paragraph","review"]},' // &
+                '"format","paragraph","review","add_shape","set_shape","delete_shape","connect"]},' // &
+                '"slide":{"type":"integer"},"shape":{"type":["integer","string"]},"geometry":{"type":"string"},' // &
+                '"x":{"type":"string"},"y":{"type":"string"},"width":{"type":"string"},' // &
+                '"height":{"type":"string"},"rotation":{"type":"number"},"fill":{"type":"string"},' // &
+                '"line":{"type":"string"},"line_width":{"type":"number"},"name":{"type":"string"},' // &
+                '"from":{"type":["integer","string"]},"to":{"type":["integer","string"]},' // &
+                '"route":{"type":"string","enum":["straight","elbow","curved"]},' // &
+                '"arrow":{"type":"string","enum":["end","start","both","none"]},' // &
+                '"from_side":{"type":"string","enum":["top","bottom","left","right"]},' // &
+                '"to_side":{"type":"string","enum":["top","bottom","left","right"]},' // &
                 '"at":{"type":"string","description":"Paragraph address p12, range p12-p15, start or end"},' // &
                 '"text":{"type":"string"},"offset":{"type":"integer"},' // &
                 '"find":{"type":"string"},"replace":{"type":"string"},"before":{"type":"boolean"},' // &
@@ -381,6 +404,13 @@ contains
                     itoa(count(p%slides(:)%hidden)) // " hidden), " // itoa(p%n_paras) // &
                     " paragraphs and " // itoa(steps) // " clicks of builds; " // &
                     itoa(nint(real(p%slide_w) / 12700.0)) // " by " // itoa(nint(real(p%slide_h) / 12700.0)) // " pt."
+            case ("shapes")
+                do s = 1, size(p%slides)
+                    out = out // "Slide " // itoa(s) // NL
+                    do j = 1, size(p%slides(s)%shapes)
+                        out = out // "  " // shape_summary(p, p%slides(s)%shapes(j)) // NL
+                    end do
+                end do
             case ("outline", "text", "changes")
                 do s = 1, size(p%slides)
                     title = ""
@@ -404,7 +434,7 @@ contains
                     do j = 1, size(p%slides(s)%shapes)
                         sh = p%slides(s)%shapes(j)
                         if (size(p%shapes(sh)%blocks) == 0) cycle
-                        out = out // "  " // trim(p%shapes(sh)%name)
+                        out = out // "  " // trim(p%shapes(sh)%name) // " [shape " // itoa(p%shapes(sh)%id) // "]"
                         if (detailed .and. p%shapes(sh)%appear > 0) out = out // " (click " // &
                             itoa(p%shapes(sh)%appear) // ")"
                         out = out // NL
@@ -505,7 +535,12 @@ contains
         do j = 0, n - 1
             pre = "edits." // itoa(j) // "."
             op = json_value(args, pre // "op")
-            call one_edit(e, args, pre, op, who, said, touched, is_error)
+            select case (op)
+            case ("add_shape", "set_shape", "delete_shape", "connect")
+                call shape_edit(e, args, pre, op, said, is_error)
+            case default
+                call one_edit(e, args, pre, op, who, said, touched, is_error)
+            end select
             out = out // itoa(j + 1) // ". " // op // ": " // said // NL
             if (is_error) then
                 if (j < n - 1) out = out // "The remaining " // itoa(n - 1 - j) // " edits were not made." // NL
@@ -520,6 +555,136 @@ contains
             end do
         end if
     end subroutine tool_edits
+
+    subroutine shape_edit(e, args, pre, op, said, failed)
+        !! A shape op on a deck's slide: what it made or changed, or why not.
+        class(editable_t), intent(inout) :: e
+        character(*), intent(in) :: args, pre, op
+        character(len=:), allocatable, intent(out) :: said
+        logical, intent(out) :: failed
+        type(shape_spec_t) :: spec
+        type(status_t) :: st
+        integer :: slide, id, made
+        character(len=:), allocatable :: v
+        failed = .true.
+        select type (e)
+        type is (pptx_t)
+            slide = int_or(json_value(args, pre // "slide"), 0)
+            id = shape_ref(e, slide, json_value(args, pre // "shape"))
+            spec%x = length_emu(json_value(args, pre // "x"), e%slide_w)
+            spec%y = length_emu(json_value(args, pre // "y"), e%slide_h)
+            spec%cx = length_emu(json_value(args, pre // "width"), e%slide_w)
+            spec%cy = length_emu(json_value(args, pre // "height"), e%slide_h)
+            v = json_value(args, pre // "rotation")
+            if (len(v) > 0) spec%rotation = real_or(v, 0.0)
+            v = json_value(args, pre // "line_width")
+            if (len(v) > 0) spec%line_w = nint(real_or(v, 0.0) * 12700.0, int64)
+            call optional_text("geometry", spec%geometry)
+            call optional_text("fill", spec%fill)
+            call optional_text("line", spec%line)
+            call optional_text("name", spec%name)
+            call optional_text("route", spec%route)
+            call optional_text("from_side", spec%from_side)
+            call optional_text("to_side", spec%to_side)
+            if (len(json_value(args, pre // "text")) > 0 .or. index(args, '"text":""') > 0) &
+                spec%text = json_value(args, pre // "text")
+            v = json_value(args, pre // "arrow")
+            if (len(v) > 0) then
+                spec%head = v == "start" .or. v == "both"
+                spec%tail = v == "end" .or. v == "both"
+            end if
+            select case (op)
+            case ("add_shape")
+                call e%shape_add(slide, spec, made, st)
+                said = "shape " // itoa(made) // " added on slide " // itoa(slide)
+            case ("set_shape")
+                call e%shape_set(slide, id, spec, st)
+                said = "shape " // itoa(id) // " changed"
+            case ("delete_shape")
+                call e%shape_delete(slide, id, st)
+                said = "shape " // itoa(id) // " deleted"
+            case ("connect")
+                call e%shape_connect(slide, shape_ref(e, slide, json_value(args, pre // "from")), &
+                    shape_ref(e, slide, json_value(args, pre // "to")), spec, made, st)
+                said = "connector " // itoa(made) // " from shape " // json_value(args, pre // "from") // &
+                    " to shape " // json_value(args, pre // "to")
+            end select
+            if (.not. st%ok()) then
+                said = "not done: " // st%message
+                return
+            end if
+            failed = .false.
+        class default
+            said = "shapes are edited on slides only"
+        end select
+    contains
+        subroutine optional_text(key, field)
+            character(*), intent(in) :: key
+            character(len=:), allocatable, intent(inout) :: field
+            if (len(json_value(args, pre // key)) > 0) field = json_value(args, pre // key)
+        end subroutine optional_text
+    end subroutine shape_edit
+
+    integer function shape_ref(p, slide, t) result(id)
+        !! A shape named by its id or its name on the slide, 0 if none.
+        type(pptx_t), intent(in) :: p
+        integer, intent(in) :: slide
+        character(*), intent(in) :: t
+        integer :: j, ios
+        id = 0
+        if (len_trim(t) == 0) return
+        read (t, *, iostat=ios) id
+        if (ios == 0 .and. verify(trim(t), "0123456789") == 0) return
+        id = 0
+        if (slide < 1 .or. slide > size(p%slides)) return
+        do j = 1, size(p%slides(slide)%shapes)
+            if (trim(p%shapes(p%slides(slide)%shapes(j))%name) == trim(t)) then
+                id = p%shapes(p%slides(slide)%shapes(j))%id
+                return
+            end if
+        end do
+    end function shape_ref
+
+    integer(int64) function length_emu(t, whole) result(v)
+        !! A length as an agent writes it (2in, 3cm, 20mm, 72pt, 40% of
+        !! `whole`, 914400emu, a plain number in points) in EMU; unset for "".
+        character(*), intent(in) :: t
+        integer(int64), intent(in) :: whole
+        character(len=:), allocatable :: s
+        real :: x, unit
+        integer :: ios
+        v = SHAPE_UNSET
+        s = trim(adjustl(t))
+        if (len(s) == 0) return
+        unit = 12700.0
+        if (ends_with(s, "in")) then
+            unit = 914400.0
+            s = s(:len(s) - 2)
+        else if (ends_with(s, "cm")) then
+            unit = 360000.0
+            s = s(:len(s) - 2)
+        else if (ends_with(s, "mm")) then
+            unit = 36000.0
+            s = s(:len(s) - 2)
+        else if (ends_with(s, "pt")) then
+            s = s(:len(s) - 2)
+        else if (ends_with(s, "emu")) then
+            unit = 1.0
+            s = s(:len(s) - 3)
+        else if (ends_with(s, "%")) then
+            unit = real(whole) / 100.0
+            s = s(:len(s) - 1)
+        end if
+        read (s, *, iostat=ios) x
+        if (ios /= 0) return
+        v = nint(x * unit, int64)
+    contains
+        logical function ends_with(a, b)
+            character(*), intent(in) :: a, b
+            ends_with = .false.
+            if (len(a) >= len(b)) ends_with = a(len(a) - len(b) + 1:) == b
+        end function ends_with
+    end function length_emu
 
     subroutine one_edit(e, args, pre, op, who, said, touched, failed)
         class(editable_t), intent(inout) :: e
@@ -1075,6 +1240,59 @@ contains
         read (s, *, iostat=ios) v
         if (ios /= 0) v = default
     end function int_or
+
+    function shape_summary(p, sh) result(s)
+        !! A shape as office_read lists it: id, name, kind, frame in points,
+        !! fill and outline, its text's first words.
+        use fortdoc, only: SHAPE_PICTURE, SHAPE_GROUP, SHAPE_TABLE, SHAPE_CHART, SHAPE_LINE
+        type(pptx_t), intent(in) :: p
+        integer, intent(in) :: sh
+        character(len=:), allocatable :: s, sort, words
+        character(len=80) :: frame
+        integer :: b, q
+        associate (x => p%shapes(sh))
+            select case (x%kind)
+            case (SHAPE_PICTURE); sort = "picture"
+            case (SHAPE_GROUP); sort = "group"
+            case (SHAPE_TABLE); sort = "table"
+            case (SHAPE_CHART); sort = "chart"
+            case (SHAPE_LINE); sort = "line"
+            case default; sort = "shape"
+            end select
+            write (frame, '(f0.1, ", ", f0.1, " pt, ", f0.1, " x ", f0.1, " pt")') real(x%x) / 12700.0, &
+                real(x%y) / 12700.0, real(x%cx) / 12700.0, real(x%cy) / 12700.0
+            s = "shape " // itoa(x%id) // " " // sort // ' "' // trim(x%name) // '" at ' // trim(frame)
+            if (abs(x%rotation) > 0.01) s = s // ", turned " // itoa(nint(x%rotation)) // " degrees"
+            if (x%fill >= 0) s = s // ", fill " // hex6(x%fill)
+            if (x%line >= 0) s = s // ", line " // hex6(x%line)
+            words = ""
+            if (allocated(x%blocks)) then
+                do b = 1, size(x%blocks)
+                    q = p%blocks(x%blocks(b))%index
+                    if (len(doc_para_text(p, q)) == 0) cycle
+                    if (len(words) > 0) words = words // " / "
+                    words = words // doc_para_text(p, q)
+                end do
+            end if
+            if (len(words) > 0) s = s // ': "' // clip(words, 80) // '"'
+        end associate
+    contains
+        function hex6(c) result(h)
+            integer, intent(in) :: c
+            character(len=6) :: h
+            write (h, '(z6.6)') c
+        end function hex6
+    end function shape_summary
+
+    real function real_or(s, default) result(v)
+        character(*), intent(in) :: s
+        real, intent(in) :: default
+        integer :: ios
+        v = default
+        if (len_trim(s) == 0) return
+        read (s, *, iostat=ios) v
+        if (ios /= 0) v = default
+    end function real_or
 
     function lower(s) result(l)
         character(*), intent(in) :: s

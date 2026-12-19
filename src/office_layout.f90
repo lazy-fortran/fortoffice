@@ -43,6 +43,9 @@ module office_layout
         logical :: behind = .false.
         ! text: a glyph of the font by its index, drawn for `text` (math)
         integer :: glyph = 0
+        ! on a slide: the click that shows it and the one that removes it
+        ! (0: shown from the start, never removed)
+        integer :: appear = 0, leave = 0
     end type item_t
 
     type, public :: page_t
@@ -50,6 +53,7 @@ module office_layout
         integer :: section = 1          ! the section whose header and footer it shows
         logical :: first = .false.      ! the section's first page
         integer :: number = 0           ! its page number, as fields show it
+        integer :: steps = 0            ! a slide's clicks of builds
     end type page_t
 
     type, public :: layout_t
@@ -163,7 +167,7 @@ module office_layout
     ! markup view: deletions shown struck, insertions underlined, comments marked
     logical, save :: markup = .false.     ! the footnote separator's paragraph
 
-    public :: layout_document, layout_slides, layout_sheets, text_family, picture_size
+    public :: layout_document, layout_slides, layout_builds, layout_sheets, text_family, picture_size
 
     type :: header_part_t
         character(len=:), allocatable :: s
@@ -2186,7 +2190,8 @@ contains
         if (allocated(d%slides)) then
             do k = 1, size(d%slides)
                 if (d%slides(k)%hidden) cycle
-                L%pages = [L%pages, page_t(w=w, h=h, section=1, first=.true., number=size(L%pages) + 1)]
+                L%pages = [L%pages, page_t(w=w, h=h, section=1, first=.true., number=size(L%pages) + 1, &
+                    steps=d%slides(k)%steps)]
                 f%page = size(L%pages)
                 f%page_w = w
                 f%page_h = h
@@ -2213,7 +2218,20 @@ contains
         type(flow_t) :: cf
         type(border_t) :: edge
         real :: x, y, w, h, top, used, room, dy
-        integer :: first, j
+        integer :: first, j, drawn
+        drawn = L%n_items + 1
+        call draw()
+        ! the shape's items, and its paragraphs', shown and removed by builds
+        do j = drawn, L%n_items
+            L%items(j)%appear = d%shapes(k)%appear
+            L%items(j)%leave = d%shapes(k)%leave
+            if (L%items(j)%para > 0 .and. L%items(j)%para <= size(d%paras)) then
+                L%items(j)%appear = max(L%items(j)%appear, d%paras(L%items(j)%para)%appear)
+                if (d%paras(L%items(j)%para)%leave > 0) L%items(j)%leave = d%paras(L%items(j)%para)%leave
+            end if
+        end do
+    contains
+    recursive subroutine draw()
         associate (s => d%shapes(k))
             x = real(s%x) / 12700.0
             y = real(s%y) / 12700.0
@@ -2269,7 +2287,50 @@ contains
             end select
             if (dy /= 0.0 .and. L%n_items >= first) call move_items(L, first, 0.0, dy, f%page)
         end associate
+    end subroutine draw
     end subroutine draw_shape
+
+    function layout_builds(L) result(B)
+        !! L with each slide of builds as one page per step: step 0 as the
+        !! slide opens, then one more after each click, each page with the
+        !! items shown at that step. Pages without builds stay as they are.
+        type(layout_t), intent(in) :: L
+        type(layout_t) :: B
+        integer :: p, s, j, n
+        integer, allocatable :: first(:)
+        B = L
+        deallocate (B%pages)
+        allocate (B%pages(0))
+        B%n_items = 0
+        allocate (first(size(L%pages)))
+        do p = 1, size(L%pages)
+            first(p) = size(B%pages) + 1
+            do s = 0, L%pages(p)%steps
+                B%pages = [B%pages, L%pages(p)]
+                B%pages(size(B%pages))%steps = 0
+            end do
+        end do
+        n = 0
+        do j = 1, L%n_items
+            if (L%items(j)%page < 1 .or. L%items(j)%page > size(L%pages)) cycle
+            n = n + L%pages(L%items(j)%page)%steps + 1
+        end do
+        deallocate (B%items)
+        allocate (B%items(max(1, n)))
+        do j = 1, L%n_items
+            p = L%items(j)%page
+            if (p < 1 .or. p > size(L%pages)) cycle
+            do s = 0, L%pages(p)%steps
+                if (L%pages(p)%steps > 0) then
+                    if (L%items(j)%appear > s) cycle
+                    if (L%items(j)%leave > 0 .and. L%items(j)%leave <= s) cycle
+                end if
+                B%n_items = B%n_items + 1
+                B%items(B%n_items) = L%items(j)
+                B%items(B%n_items)%page = first(p) + s
+            end do
+        end do
+    end function layout_builds
 
     recursive subroutine draw_box(d, m, L, f, j, x, y)
         !! Shape run j with its top left corner at (x, y): fill, outline and

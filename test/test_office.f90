@@ -61,7 +61,8 @@ program test_office
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
         docx_kind_spell, docx_kind_suggestions, docx_kind_caret_x
     use ooxml_sample, only: docx_sample
-    use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
+    use office_layout, only: layout_t, layout_document, layout_slides, layout_builds, layout_sheets, ITEM_TEXT, ITEM_RECT, &
+        ITEM_IMAGE
     use office_cli, only: docx_command
     use office_prefs, only: prefs_use_dir
     use office_measure, only: ui_measurer_t
@@ -1201,6 +1202,7 @@ contains
         type(fixed_t) :: m
         type(shape_t) :: s
         type(ui_measurer_t) :: pm
+        type(layout_t) :: built
         integer :: sh, p, r, i
         real :: y_text, red_y, red_h, asc, desc, lh
         d%slide_w = 9144000
@@ -1261,7 +1263,33 @@ contains
         call pm%metrics("Arial", .false., .false., 10.0, asc, desc, lh)
         call check(abs(asc - 9.0) < 1.0e-4 .and. abs(lh - 12.0) < 1.0e-4, &
             "PowerPoint's lines: 1.2 times the size, the baseline at 0.9")
+        ! builds: the red box leaves on the second click, the 90 % paragraph
+        ! appears on the first; a page per step, each with what it shows
+        d%shapes(d%slides(1)%shapes(1))%leave = 2
+        d%paras(p)%appear = 1
+        d%slides(1)%steps = 2
+        call layout_slides(d, m, lay)
+        built = layout_builds(lay)
+        call check(size(built%pages) == 3, "a slide of two clicks as three pages")
+        if (size(built%pages) /= 3) return
+        call check(count_on(built, 1, "ninety") == 0 .and. count_on(built, 2, "ninety") == 1 .and. &
+            count_on(built, 3, "ninety") == 1, "a paragraph shown from its click on")
+        call check(count_on(built, 1, "mid") == 1 .and. count_on(built, 2, "mid") == 1 .and. &
+            count_on(built, 3, "mid") == 0, "a shape removed on its click")
     end subroutine check_slides
+
+    integer function count_on(b, page, text) result(n)
+        !! The text items on a page of layout b that read `text`.
+        type(layout_t), intent(in) :: b
+        integer, intent(in) :: page
+        character(*), intent(in) :: text
+        integer :: j
+        n = 0
+        do j = 1, b%n_items
+            if (b%items(j)%page /= page .or. b%items(j)%kind /= ITEM_TEXT) cycle
+            if (b%items(j)%text == text) n = n + 1
+        end do
+    end function count_on
 
     subroutine check_sheets()
         !! A sheet of a text cell and a number cell in columns 48 pt wide on an

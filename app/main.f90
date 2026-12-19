@@ -3,7 +3,8 @@ program fortoffice
     !! fortoffice docx read|outline|info|layout FILE [--json]
     !! fortoffice docx find FILE TEXT [--json]
     !! fortoffice docx render FILE DIR [DPI]         pages as DIR/page-K.png
-    !! fortoffice docx pdf FILE [-o] [OUT.pdf]       pages as PDF (default FILE.pdf)
+    !! fortoffice docx pdf FILE [-o] [OUT.pdf] [--builds]  pages as PDF (default FILE.pdf),
+    !!                                                a slide of builds as a page per click
     !! fortoffice mcp                              MCP server over stdio
     !! fortoffice notices                          licences of compiled-in hyphenation patterns
     !! fortoffice --install                        list fortoffice under Open With
@@ -109,18 +110,29 @@ contains
         !! Any file the window opens (Word, PowerPoint, Excel, OpenDocument),
         !! laid out as the window lays it out.
         use office_docx, only: docx_kind_t
+        use office_layout, only: layout_builds
         use office_pdf, only: export_pdf
         character(*), intent(in) :: path
         integer, intent(in) :: used
         character(len=:), allocatable :: out
         type(docx_kind_t) :: doc
         integer :: k
+        logical :: builds
         out = pdf_name(path)
+        builds = .false.
         do k = 4, used
-            if (trim(args(k)) /= "-o") out = trim(args(k))
+            if (trim(args(k)) == "--builds") then
+                builds = .true.
+            else if (trim(args(k)) /= "-o") then
+                out = trim(args(k))
+            end if
         end do
         call doc%open(path, st)
-        if (st%ok()) call export_pdf(doc%doc, doc%lay, out, st)
+        if (st%ok()) then
+            ! a slide of builds as one page per click
+            if (builds) doc%lay = layout_builds(doc%lay)
+            call export_pdf(doc%doc, doc%lay, out, st)
+        end if
         if (.not. st%ok()) then
             write (0, '(a)') "fortoffice: " // st%message
             error stop 1
@@ -149,7 +161,7 @@ contains
             "       fortoffice docx read|outline|info|layout FILE [--json]" // achar(10) // &
             "       fortoffice docx find FILE TEXT [--json]" // achar(10) // &
             "       fortoffice docx render FILE DIR [DPI]" // achar(10) // &
-            "       fortoffice docx pdf FILE [-o OUT.pdf]" // achar(10) // &
+            "       fortoffice docx pdf FILE [-o OUT.pdf] [--builds]" // achar(10) // &
             "       fortoffice mcp" // achar(10) // &
             "       fortoffice notices"
         if (code /= 0) error stop 2

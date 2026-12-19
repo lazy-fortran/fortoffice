@@ -58,6 +58,8 @@ module office_app
         ! one chosen last
         logical :: outline = .false.
         logical, allocatable :: outline_open(:)
+        ! the window over the whole screen for a slide show
+        logical :: full = .false.
         integer :: outline_sel = 0
         ! Punchy in the corner; what it last saw of the document (words, the
         ! word at the caret misspelled) and when it last looked for hints
@@ -657,6 +659,24 @@ contains
         end if
     end subroutine find_field
 
+    logical function presenting(w) result(on)
+        !! A slide show runs in w; the window goes full screen as it starts
+        !! and back as it ends, however it ends.
+        type(office_window_t), intent(inout) :: w
+        on = .false.
+        if (allocated(w%doc)) then
+            select type (d => w%doc)
+            type is (docx_kind_t)
+                on = d%showing
+            end select
+        end if
+        if (on .eqv. w%full) return
+        call ui_set_fullscreen(on)
+        ! the show to the screen's edges, from the next frame on
+        call ui_set_window_margin(merge(0.0, -1.0, on))
+        w%full = on
+    end function presenting
+
     subroutine window_frame(w, open_new_path, want_new)
         type(office_window_t), intent(inout) :: w
         character(len=:), allocatable, intent(out), optional :: open_new_path
@@ -689,6 +709,12 @@ contains
         end if
         if (w%printing%active) then
             if (print_dialog_show(w%printing)) call print_doc(w)
+            return
+        end if
+        if (presenting(w)) then
+            ! the show alone, over the whole screen; agents still reach it
+            call w%doc%view("pages")
+            if (w%api) call api_serve(w)
             return
         end if
         call menu_bar(w, want_new)

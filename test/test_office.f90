@@ -2387,7 +2387,8 @@ contains
 
     subroutine check_show(path)
         !! The slide show of a deck of two slides: a page each, the next
-        !! step, the one before, and the end after the last.
+        !! step, the one before, the first and the last, a black end page
+        !! after the last, and the end after it.
         use fortui, only: ui_init, ui_shutdown
         use fortui_gui, only: gui_backend_t
         use office_app, only: app_setup, app_open, app_command
@@ -2406,7 +2407,19 @@ contains
         call k%run("show.next", st)
         call check(k%showing .and. k%show_page == 2, "next, back and next again: the second slide")
         call k%run("show.next", st)
-        call check(.not. k%showing, "the show ends after the last slide")
+        call check(k%showing .and. k%show_page == 3, "after the last slide a black end page")
+        call k%run("show.previous", st)
+        call check(k%show_page == 2, "and back from it to the last slide")
+        call k%run("show.first", st)
+        call check(k%show_page == 1, "Home: the first slide")
+        call k%run("show.last", st)
+        call k%run("show.next", st)
+        call k%run("show.next", st)
+        call check(.not. k%showing, "End, then the end page, then the show ends")
+        k%pv%page = 2
+        call k%run("view.slideshow_here", st)
+        call check(k%showing .and. k%show_page == 2, "Shift+F5: the show from the slide in view")
+        call k%run("show.end", st)
         ! the deck in a window, and its show there
         b%offscreen = .true.
         b%cpu_only = .true.

@@ -1294,6 +1294,18 @@ contains
                 index(lay%images(lay%items(i)%image), ";r=1;l=70000,-70000;") > 0) red_y = 1.0
         end do
         call check(red_y > 0, "a quarter-turned picture in its turned box with its effects")
+        ! a rectangle filled with a picture: the picture over its frame
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=12700_8 * 10, y=12700_8 * 20, cx=12700_8 * 30, &
+            cy=12700_8 * 40, image="ppt/media/icon.png"))
+        d%slides(1)%shapes = [sh]
+        call layout_slides(d, m, lay)
+        red_y = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_IMAGE .and. abs(lay%items(i)%x - 10.0) < 1.0e-3 .and. &
+                abs(lay%items(i)%h - 40.0) < 1.0e-3 .and. lay%images(lay%items(i)%image) == "ppt/media/icon.png") &
+                red_y = 1.0
+        end do
+        call check(red_y > 0, "a shape's picture fill over its frame")
     end subroutine check_slides
 
     integer function count_on(b, page, text) result(n)

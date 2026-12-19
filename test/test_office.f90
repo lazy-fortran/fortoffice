@@ -111,6 +111,7 @@ program test_office
     call check_pdf()
     call check_pages_against_libreoffice()
     call check_window()
+    call check_render_dark()
     call check_punchy()
     call check_punchy_model()
     call check_api()
@@ -2320,6 +2321,62 @@ contains
         call docx_kind_where(k, para, idx)
         call check(para == paras(at) .and. idx == 0, "choosing it puts the caret at its start")
     end subroutine check_outline
+
+    subroutine check_render_dark()
+        !! Two slides on a black background, the first with a white box,
+        !! rendered to PNG: each page is cut from the frame where the view
+        !! draws it, not where white begins, so its corners are black and the
+        !! box at its place.
+        use office_render, only: render_pages
+        use fortimg, only: png_decode
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(image_t) :: img
+        type(status_t) :: st
+        integer :: n, ios
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/><Relationship Id="rId3" Type="' // RELS // &
+            'slide" Target="slides/slide2.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst><p:sldSz cx="9144000" ' // &
+            'cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
+            '<a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:bgPr></p:bg><p:spTree/></p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
+            '<a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:bgPr></p:bg><p:spTree><p:sp><p:nvSpPr>' // &
+            '<p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" ' // &
+            'y="457200"/><a:ext cx="1828800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill>' // &
+            '<a:srgbClr val="FFFFFF"/></a:solidFill></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" ' // &
+            'name="Over"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="-457200" y="-457200"/>' // &
+            '<a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr ' // &
+            'val="FFFFFF"/></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/dark.pptx", bytes, st)
+        call execute_command_line("mkdir -p " // dir // "/dark", exitstat=ios)
+        call render_pages(dir // "/dark.pptx", dir // "/dark", 72.0, n, st)
+        call check(st%ok() .and. n == 2, "dark slides render: " // st%message)
+        if (.not. st%ok()) return
+        call read_file(dir // "/dark/page-1.png", bytes, st)
+        call png_decode(bytes, img, ios)
+        call check(ios == 0 .and. img%width == 720 .and. img%height == 540, "the page at its size")
+        if (ios /= 0 .or. img%width /= 720 .or. img%height /= 540) return
+        call check(all(img%pixels(1:3, 3, 3) == -1_int8) .and. all(img%pixels(1:3, 40, 40) == 0_int8) .and. &
+            all(img%pixels(1:3, 720, 540) == 0_int8), "a box over its corner cut at the page's edge")
+        call check(all(img%pixels(1:3, 144, 72) == -1_int8) .and. all(img%pixels(1:3, 68, 72) == 0_int8), &
+            "the white box at its place, black beside it")
+    end subroutine check_render_dark
 
     subroutine check_window()
         !! The app's frame offscreen on the CPU, with the sample open.

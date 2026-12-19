@@ -347,9 +347,11 @@ every format maps to: shape, connector, picture, group, table, chart.
       straight, elbow or curved, with arrowheads; connectors are routed
       again when a shape they join moves, without crossings where sites
       allow.
-- [ ] `add_diagram`: a graph in Mermaid or DOT laid out and written as
-      native preset shapes and glued connectors in a group, editable like
-      any other shapes.
+- [x] `add_diagram`: a Mermaid flowchart laid out in layers (or on a ring
+      for a cycle) and written as native preset shapes and glued
+      connectors, editable like any other shapes.
+- [ ] Subgraphs, DOT input, and the diagram kept as a group with its
+      source for later regeneration.
 - [x] All ECMA preset geometries drawn (from the standard's
       `presetShapeDefinitions.xml`), custom paths and line ends.
 - [ ] Gradients.

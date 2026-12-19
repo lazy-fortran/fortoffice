@@ -2384,6 +2384,45 @@ contains
             "a negative crop pads the picture with transparent pixels")
     end subroutine check_picture_effects
 
+    subroutine check_show(path)
+        !! The slide show of a deck of two slides: a page each, the next
+        !! step, the one before, and the end after the last.
+        use fortui, only: ui_init, ui_shutdown
+        use fortui_gui, only: gui_backend_t
+        use office_app, only: app_setup, app_open, app_command
+        character(*), intent(in) :: path
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        type(gui_backend_t) :: b
+        integer :: stat
+        call k%open(path, st)
+        call check(st%ok(), "a deck opens for its show")
+        if (.not. st%ok()) return
+        call k%run("view.slideshow", st)
+        call check(k%showing .and. size(k%show%pages) == 2 .and. k%show_page == 1, "the show starts on the first slide")
+        call k%run("show.next", st)
+        call k%run("show.previous", st)
+        call k%run("show.next", st)
+        call check(k%showing .and. k%show_page == 2, "next, back and next again: the second slide")
+        call k%run("show.next", st)
+        call check(.not. k%showing, "the show ends after the last slide")
+        ! the deck in a window, and its show there
+        b%offscreen = .true.
+        b%cpu_only = .true.
+        call ui_init(b, 800, 600, "show", stat=stat)
+        call check(stat == 0, "offscreen window for a deck")
+        if (stat /= 0) return
+        call app_setup()
+        call app_open(path)
+        call app_frames(3)
+        call app_command("view.slideshow", st)
+        call app_frames(3)
+        call check(st%ok(), "a deck opens in the window and shows: " // st%message)
+        call app_command("show.end", st)
+        call app_frames(1)
+        call ui_shutdown()
+    end subroutine check_show
+
     subroutine check_render_dark()
         !! Two slides on a black background, the first with a white box,
         !! rendered to PNG: each page is cut from the frame where the view
@@ -2438,6 +2477,7 @@ contains
             all(img%pixels(1:3, 720, 540) == 0_int8), "a box over its corner cut at the page's edge")
         call check(all(img%pixels(1:3, 144, 72) == -1_int8) .and. all(img%pixels(1:3, 68, 72) == 0_int8), &
             "the white box at its place, black beside it")
+        call check_show(dir // "/dark.pptx")
     end subroutine check_render_dark
 
     subroutine check_window()

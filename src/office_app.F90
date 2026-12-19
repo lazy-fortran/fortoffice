@@ -606,7 +606,11 @@ contains
         if (.not. recovery_ready()) return
         select type (d => w%doc)
         type is (docx_kind_t)
-            call d%doc%save(recovery_path(d%path), st)
+            if (d%slides) then
+                call d%pptx%save(recovery_path(d%path), st)
+            else if (allocated(d%doc)) then
+                call d%doc%save(recovery_path(d%path), st)
+            end if
         end select
     end subroutine autosave
 

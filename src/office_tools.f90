@@ -75,7 +75,8 @@ contains
                 "`at`). track=true records the edits as tracked changes. The answer gives each edit's result " // &
                 "and the changed paragraphs as they now read; check them, and after changes to formatting " // &
                 "or layout look at the pages with office_render. Addresses after an added or deleted " // &
-                "paragraph shift, so read again before further edits there. Slides are read-only for now."
+                "paragraph shift, so read again before further edits there. On slides the text in shapes is " // &
+                "edited, without tracked changes and paragraph styles. Sheets are read-only for now."
         case (4)
             s = "Look at pages or slides as images, as they stand now (unsaved edits too), to judge their " // &
                 "appearance: layout, fonts, overflowing or overlapping text, pictures, colours. Use it after " // &
@@ -201,14 +202,17 @@ contains
         case ("office_find")
             out = find_in(d, args)
         case ("office_edit")
-            if (d%slides .or. d%book .or. d%odf .or. .not. allocated(d%doc)) then
-                out = "This document cannot be edited yet: Word and OpenDocument texts can; slides and " // &
-                    "sheets are read, found, rendered and exported."
+            if (d%book .or. d%odf .or. .not. (d%slides .or. allocated(d%doc))) then
+                out = "Sheets cannot be edited yet: they are read, found, rendered and exported."
                 is_error = .true.
                 return
             end if
             call docx_kind_begin(d, old)
-            call tool_edits(d%doc, args, author, out, is_error, edited)
+            if (d%slides) then
+                call tool_edits(d%pptx, args, author, out, is_error, edited)
+            else
+                call tool_edits(d%doc, args, author, out, is_error, edited)
+            end if
             if (edited) call docx_kind_commit(d, old)
         case ("office_render")
             out = render(d, args, is_error)
@@ -862,10 +866,14 @@ contains
         end if
         dir = temp_dir()
         src = d%path
-        if (allocated(d%doc) .and. .not. (d%slides .or. d%book .or. d%odf)) then
+        if ((d%slides .and. d%modified) .or. (allocated(d%doc) .and. .not. (d%slides .or. d%book .or. d%odf))) then
             dot = index(d%path, ".", back=.true.)
             src = dir // "/snapshot" // d%path(dot:)
-            call d%doc%save(src, st)
+            if (d%slides) then
+                call d%pptx%save(src, st)
+            else
+                call d%doc%save(src, st)
+            end if
             if (.not. st%ok()) then
                 out = "Not rendered: " // st%message
                 return

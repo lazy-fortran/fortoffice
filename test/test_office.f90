@@ -112,6 +112,7 @@ program test_office
     call check_pages_against_libreoffice()
     call check_window()
     call check_render_dark()
+    call check_slide_tools()
     call check_picture_effects()
     call check_punchy()
     call check_punchy_model()
@@ -2479,6 +2480,57 @@ contains
             "the white box at its place, black beside it")
         call check_show(dir // "/dark.pptx")
     end subroutine check_render_dark
+
+    subroutine check_slide_tools()
+        !! A slide's text edited through office_edit: changed in the open
+        !! deck, undone in one step, and saved when the tool opens the file.
+        use office_tools, only: tool_run, tool_run_file
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: SET = '{"edits":[{"op":"set_text","at":"p1","text":"Hi there"}]}'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_kind_t) :: k, back
+        type(status_t) :: st
+        character(len=:), allocatable :: out
+        logical :: is_error, edited
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="914400" y="457200"/><a:ext cx="4572000" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="2400"/><a:t>Hello</a:t>' // &
+            '</a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/text.pptx", bytes, st)
+        call k%open(dir // "/text.pptx", st)
+        call check(st%ok(), "a deck with text opens")
+        if (.not. st%ok()) return
+        call tool_run(k, "office_edit", SET, "Punchy", out, is_error, edited)
+        call check(.not. is_error .and. edited .and. k%modified, "a slide's text edited: " // out)
+        call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(index(out, "Hi there") > 0 .and. index(out, "Hello") == 0, "the slide reads as edited")
+        call k%run("edit.undo", st)
+        call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(index(out, "Hello") > 0 .and. index(out, "Hi there") == 0, "the edit undone in one step")
+        call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx",' // SET(2:), out, is_error)
+        call check(.not. is_error, "a deck edited by file: " // out)
+        call back%open(dir // "/text.pptx", st)
+        call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(st%ok() .and. index(out, "Hi there") > 0, "and saved")
+    end subroutine check_slide_tools
 
     subroutine check_window()
         !! The app's frame offscreen on the CPU, with the sample open.

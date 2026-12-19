@@ -2702,6 +2702,13 @@ contains
                     ! Word 2013 on fits a word into a justified line by
                     ! shrinking its spaces by up to a fifth
                     ! spaces alone stand past the line's end rather than open a line
+                    ! a word wider than the whole line breaks between letters
+                    if (last < first .and. lw + pieces(i)%w > avail .and. avail - lw > 0.0) then
+                        if (cut_word(i, avail - lw)) then
+                            last = i
+                            exit
+                        end if
+                    end if
                     if (lw + pieces(i)%w - pieces(i)%hang - shrink * spaces_w > avail .and. last >= first .and. &
                         .not. (pieces(i)%kind == RUN_TEXT .and. len(pieces(i)%text) == 0)) then
                         ! a word that leaves more than the hyphenation zone free
@@ -2867,6 +2874,61 @@ contains
                 end do
             end associate
         end function split_word
+
+        logical function cut_word(ip, room) result(done)
+            !! Piece ip, a word wider than its line, cut after its last
+            !! character that still fits in `room` (at least one): the part
+            !! stays as piece ip, the rest becomes the piece after it.
+            integer, intent(in) :: ip
+            real, intent(in) :: room
+            integer :: b, c, best
+            real :: wp, wbest
+            character(len=:), allocatable :: family, word
+            type(piece_t), allocatable :: grown(:)
+            done = .false.
+            if (pieces(ip)%kind /= RUN_TEXT .or. pieces(ip)%run < 1) return
+            word = pieces(ip)%text
+            if (len(word) < 2) return
+            best = 0
+            wbest = 0.0
+            associate (rp => d%runs(pieces(ip)%run)%rp)
+                family = text_family(d, m, rp)
+                b = 0
+                do while (b < len(word))
+                    ! the next character's end (UTF-8)
+                    c = b + 1
+                    do while (c < len(word))
+                        if (iand(iachar(word(c + 1:c + 1)), 192) /= 128) exit
+                        c = c + 1
+                    end do
+                    if (c >= len(word)) exit
+                    wp = m%advance(family, rp%bold == 1, rp%italic == 1, pieces(ip)%size, word(1:c), &
+                        kerned(rp, pieces(ip)%size)) * char_scale(rp)
+                    if (wp > room + 0.01 .and. best > 0) exit
+                    best = c
+                    wbest = wp
+                    b = c
+                end do
+            end associate
+            if (best == 0) return
+            if (n == size(pieces)) then
+                allocate (grown(2 * size(pieces)))
+                grown(1:n) = pieces(1:n)
+                call move_alloc(grown, pieces)
+            end if
+            pieces(ip + 2:n + 1) = pieces(ip + 1:n)
+            pieces(ip + 1) = pieces(ip)
+            pieces(ip + 1)%text = word(best + 1:)
+            pieces(ip + 1)%offset = pieces(ip)%offset + best
+            pieces(ip + 1)%w = pieces(ip)%w - wbest
+            pieces(ip)%text = word(1:best)
+            pieces(ip)%w = wbest
+            pieces(ip)%spaces = 0
+            pieces(ip)%space = 0.0
+            pieces(ip)%opens = .false.
+            n = n + 1
+            done = .true.
+        end function cut_word
 
         subroutine around_pictures(xl, xr, dy)
             !! The line's left start and right edge in the widest stretch

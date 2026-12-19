@@ -8,7 +8,7 @@ module office_layout
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortdoc, only: PATH_MOVE, PATH_LINE, PATH_CUBIC, PATH_CLOSE, PATH_FILL_NONE, PATH_FILL_DARKEN, &
         PATH_FILL_DARKEN_LESS, PATH_FILL_LIGHTEN, PATH_FILL_LIGHTEN_LESS
-    use fortdoc, only: shape_t, SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
+    use fortdoc, only: shape_t, gradient_t, slide_t, PATH_FILL_NORM, SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
         HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
@@ -2206,8 +2206,7 @@ contains
                 f%page_w = w
                 f%page_h = h
                 f%paging = .false.
-                if (d%slides(k)%background >= 0 .and. d%slides(k)%background /= int(z'FFFFFF')) &
-                    call add_rect(L, f%page, 0.0, 0.0, w, h, d%slides(k)%background)
+                call draw_background(d%slides(k))
                 do j = 1, size(d%slides(k)%shapes)
                     call draw_shape(d, m, L, f, d%slides(k)%shapes(j))
                 end do
@@ -2216,6 +2215,26 @@ contains
         m%powerpoint = .false.
         if (size(L%pages) == 0) L%pages = [page_t(w=w, h=h)]
         call put_behind(L)
+    contains
+        subroutine draw_background(sl)
+            !! A slide's background picture, gradient or colour (white none).
+            type(slide_t), intent(in) :: sl
+            if (allocated(sl%background_image)) then
+                if (len(sl%background_image) > 0) then
+                    call add_image(L, f%page, 0.0, 0.0, w, h, sl%background_image, 0, 0)
+                    return
+                end if
+            end if
+            if (allocated(sl%background_gradient%colours)) then
+                if (size(sl%background_gradient%colours) > 0) then
+                    call add_gradient(L, f%page, reshape([0.0, 0.0, w, 0.0, w, h, 0.0, h], [2, 4]), &
+                        sl%background_gradient, 0.0, 0.0, w, h, 0.0)
+                    return
+                end if
+            end if
+            if (sl%background >= 0 .and. sl%background /= int(z'FFFFFF')) &
+                call add_rect(L, f%page, 0.0, 0.0, w, h, sl%background)
+        end subroutine draw_background
     end subroutine layout_slides
 
     recursive subroutine draw_shape(d, m, L, f, k)
@@ -2273,6 +2292,9 @@ contains
             if (allocated(s%paths)) then
                 ! its own outline
                 call add_geometry(L, f%page, s, x, y, w, h)
+            else if (s%fill >= 0 .and. graded(s%gradient)) then
+                call add_gradient(L, f%page, reshape([x, y, x + w, y, x + w, y + h, x, y + h], [2, 4]), &
+                    s%gradient, x, y, w, h, 0.0)
             else if (s%fill >= 0) then
                 call add_rect(L, f%page, x, y, w, h, s%fill)
             end if
@@ -4429,6 +4451,143 @@ contains
         end if
     end subroutine add_rect
 
+    logical function graded(g)
+        !! Whether g is a gradient (has stops).
+        type(gradient_t), intent(in) :: g
+        graded = .false.
+        if (allocated(g%colours)) graded = size(g%colours) > 0
+    end function graded
+
+    subroutine add_gradient(L, page, poly, g, x, y, w, h, rotation)
+        !! The polygon poly (points on the page) filled with gradient g over
+        !! the frame at (x, y), w by h points, turned by rotation degrees
+        !! about its centre: linear bands across it, or rings painted from
+        !! the outside in.
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page
+        real, intent(in) :: poly(:, :), x, y, w, h, rotation
+        type(gradient_t), intent(in) :: g
+        integer, parameter :: BANDS = 64, SIDES = 64
+        real :: a, nrm(2), t0, t1, t, dt, corner(2, 4), cs, sn, c(2), mid(2), rad, e(2, SIDES), u
+        real, allocatable :: q(:, :)
+        integer :: j, i
+        cs = cos(rotation * acos(-1.0) / 180.0)
+        sn = sin(rotation * acos(-1.0) / 180.0)
+        c = [x + w / 2, y + h / 2]
+        if (g%radial) then
+            ! the ellipse through the farthest corner, in the frame's
+            ! proportions, shrunk ring by ring
+            rad = 0.0
+            do j = 0, 3
+                rad = max(rad, norm2([real(mod(j, 2)) - g%centre(1), real(j / 2) - g%centre(2)]))
+            end do
+            mid = turn([x + w * g%centre(1), y + h * g%centre(2)])
+            call put(poly, colour_at(g, 1.0))
+            do i = BANDS - 1, 1, -1
+                u = real(i) / BANDS
+                do j = 1, SIDES
+                    t = 2 * acos(-1.0) * (j - 1) / SIDES
+                    e(:, j) = turn([x + w * (g%centre(1) + u * rad * cos(t)), &
+                        y + h * (g%centre(2) + u * rad * sin(t))])
+                end do
+                q = poly
+                do j = 1, SIDES
+                    ! inside the ring's edge from e(j) to e(j + 1), counter-clockwise on screen
+                    nrm = [e(2, j) - e(2, modulo(j, SIDES) + 1), e(1, modulo(j, SIDES) + 1) - e(1, j)]
+                    if (dot_product(nrm, mid - e(:, j)) < 0) nrm = -nrm
+                    q = clip_half(q, nrm, dot_product(nrm, e(:, j)))
+                    if (size(q, 2) < 3) exit
+                end do
+                if (size(q, 2) >= 3) call put(q, colour_at(g, u - 0.5 / BANDS))
+            end do
+            return
+        end if
+        a = g%angle * acos(-1.0) / 180.0
+        nrm = [cos(a), sin(a)]
+        ! the angle in the unit square, stretched with it to the frame
+        if (g%scaled .and. w > 0 .and. h > 0) nrm = [cos(a) / w, sin(a) / h]
+        nrm = [cs * nrm(1) - sn * nrm(2), sn * nrm(1) + cs * nrm(2)]
+        corner = reshape([turn([x, y]), turn([x + w, y]), turn([x + w, y + h]), turn([x, y + h])], [2, 4])
+        t0 = minval(matmul(nrm, corner))
+        t1 = maxval(matmul(nrm, corner))
+        dt = (t1 - t0) / BANDS
+        if (dt <= 0) then
+            call put(poly, colour_at(g, 0.0))
+            return
+        end if
+        do i = 1, BANDS
+            ! each band a little wider than its step, so no seam shows
+            q = clip_half(poly, nrm, t0 + (i - 1) * dt)
+            if (i < BANDS) q = clip_half(q, -nrm, -(t0 + (i + 0.5) * dt))
+            if (size(q, 2) >= 3) call put(q, colour_at(g, (i - 0.5) / BANDS))
+        end do
+    contains
+        function turn(p) result(r)
+            real, intent(in) :: p(2)
+            real :: r(2)
+            r = c + [cs * (p(1) - c(1)) - sn * (p(2) - c(2)), sn * (p(1) - c(1)) + cs * (p(2) - c(2))]
+        end function turn
+
+        subroutine put(pts, colour)
+            real, intent(in) :: pts(:, :)
+            integer, intent(in) :: colour
+            integer :: k
+            k = new_item(L)
+            L%items(k)%kind = ITEM_PATH
+            L%items(k)%page = page
+            L%items(k)%x = minval(pts(1, :))
+            L%items(k)%y = minval(pts(2, :))
+            L%items(k)%w = maxval(pts(1, :)) - L%items(k)%x
+            L%items(k)%h = maxval(pts(2, :)) - L%items(k)%y
+            L%items(k)%color = colour
+            L%items(k)%line = -1
+            L%items(k)%text = ""
+            L%items(k)%pts = pts
+            L%items(k)%starts = [1]
+            L%items(k)%shut = [.true.]
+        end subroutine put
+    end subroutine add_gradient
+
+    function clip_half(p, nrm, t) result(q)
+        !! The polygon p cut to the half plane nrm . x >= t.
+        real, intent(in) :: p(:, :), nrm(2), t
+        real, allocatable :: q(:, :)
+        integer :: j, m
+        real :: a, b, nxt(2)
+        allocate (q(2, 0))
+        m = size(p, 2)
+        do j = 1, m
+            nxt = p(:, modulo(j, m) + 1)
+            a = dot_product(nrm, p(:, j)) - t
+            b = dot_product(nrm, nxt) - t
+            if (a >= 0) q = reshape([q, p(:, j)], [2, size(q, 2) + 1])
+            if ((a >= 0) .neqv. (b >= 0)) q = reshape([q, p(:, j) + a / (a - b) * (nxt - p(:, j))], [2, size(q, 2) + 1])
+        end do
+    end function clip_half
+
+    integer function colour_at(g, u) result(c)
+        !! Gradient g's colour at u (0 to 1), between its stops.
+        type(gradient_t), intent(in) :: g
+        real, intent(in) :: u
+        integer :: j, ch
+        real :: f
+        c = g%colours(1)
+        if (u <= g%at(1)) return
+        c = g%colours(size(g%colours))
+        do j = 2, size(g%at)
+            if (u <= g%at(j)) then
+                f = 0.0
+                if (g%at(j) > g%at(j - 1)) f = (u - g%at(j - 1)) / (g%at(j) - g%at(j - 1))
+                c = 0
+                do ch = 2, 0, -1
+                    c = ior(ishft(c, 8), nint((1 - f) * iand(ishft(g%colours(j - 1), -8 * ch), 255) + &
+                        f * iand(ishft(g%colours(j), -8 * ch), 255)))
+                end do
+                return
+            end if
+        end do
+    end function colour_at
+
     subroutine add_geometry(L, page, s, x, y, w, h)
         !! Shape s's outline paths as items, its frame at (x, y), w by h
         !! points: flipped, turned about the frame's centre, curves as short
@@ -4504,6 +4663,12 @@ contains
                 if (len_trim(s%dash) > 0 .and. line >= 0 .and. size(pts, 2) >= 2) then
                     call dashed(pts, starts, shut)
                     line = -1
+                end if
+                ! a gradient in a single closed outline: its bands, then the stroke
+                if (fill >= 0 .and. graded(s%gradient) .and. g%fill == PATH_FILL_NORM .and. size(starts) == 1 &
+                    .and. size(pts, 2) >= 3) then
+                    call add_gradient(L, page, pts, s%gradient, x, y, w, h, s%rotation)
+                    fill = -1
                 end if
                 if (size(pts, 2) >= 2 .and. (fill >= 0 .or. line >= 0)) then
                     i = new_item(L)

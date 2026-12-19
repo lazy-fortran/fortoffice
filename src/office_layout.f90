@@ -2579,6 +2579,7 @@ contains
         logical, intent(in), optional :: wrap
         integer :: i, j, first, last
         real :: avail, x, lw, asc, h, lw_tab, text_h, y_line, skip, full, shrink, spaces_w
+        real :: spacing
         real :: sym_asc, sym_desc, sym_h, text_asc, text_desc, text_nat
         logical :: hard_end, break_page, break_column, wrapping, hyphenate
         real, parameter :: MIN_SIDE = 36.0
@@ -2686,10 +2687,15 @@ contains
             if (grid_pitch(d, f) > 0.0 .and. d%paras(k)%pp%snap_to_grid /= 0 .and. &
                 d%paras(k)%pp%line_rule /= LINE_EXACT) asc = asc + 0.5 * (grid_pitch(d, f) * &
                 max(1.0, real(ceiling(h / grid_pitch(d, f) - 0.01))) - h)
-            ! PowerPoint scales the ascent with proportional spacing too, so a
-            ! line of 90 % starts higher, not only ends earlier
-            if (m%powerpoint .and. d%paras(k)%pp%line_rule == LINE_AUTO .and. d%paras(k)%pp%line /= UNSET) &
-                asc = asc * d%paras(k)%pp%line / 240.0
+            ! PowerPoint's baseline in a line of proportional spacing f: the
+            ! single line's (its descent above the foot) moved up with the
+            ! foot below 100 %, but never above 0.9 f of the size, where it
+            ! stays above 100 % (PowerPoint 2024's PDFs, f from 0.8 to 1.5)
+            if (m%powerpoint .and. d%paras(k)%pp%line_rule == LINE_AUTO) then
+                spacing = 1.0
+                if (d%paras(k)%pp%line /= UNSET) spacing = d%paras(k)%pp%line / 240.0
+                asc = max(0.75 * spacing * h, asc - (1.0 - min(spacing, 1.0)) * h)
+            end if
             ln%asc(ln%n) = asc
             ln%hard(ln%n) = hard_end
             ln%page(ln%n) = break_page

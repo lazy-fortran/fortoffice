@@ -326,6 +326,44 @@ titles, add a slide with three builds, fill a table, accept a reviewer's
 changes) passes through MCP, Punchy with the local model, HTTP and C with
 the same result.
 
+## O11: shapes, diagrams and vector art for agents
+
+Agents and Punchy draw and edit shapes as a designer does in PowerPoint, in
+every format, through `office_edit`. The model is one element tree that
+every format maps to: shape, connector, picture, group, table, chart.
+
+| Part | Semantics |
+|---|---|
+| Geometry | an ECMA-376 preset with its adjustments (`roundRect`, `rightArrow`, ...), a custom path in SVG path syntax written as DrawingML `custGeom`, or SVG art, kept as a picture (`svgBlip` with a rendered PNG fallback) or turned into editable paths in a group |
+| Style | fill and line solid, gradient or none, in theme colours (`accent1`) or hex; line width, dash, arrowheads; shadow and glow; text in the shape with insets, anchor and autofit |
+| Place | x, y, width, height, rotation and flips in EMU, written by agents as `2.5in`, `18pt` or `40%` of the slide |
+| Address | the shape's id on its slide (`p:cNvPr`), its name as an alias; every answer gives the ids it made |
+
+- [ ] `add_shape`, `set_geometry`, `set_style`, `set_transform`, `delete`,
+      `group`, `ungroup`, `z_order`, `align` and `distribute` (to the
+      selection, the slide or a shape).
+- [ ] `connect`: a connector glued to connection sites (`stCxn`, `endCxn`),
+      straight, elbow or curved, with arrowheads; connectors are routed
+      again when a shape they join moves.
+- [ ] `add_diagram`: a graph in Mermaid or DOT laid out and written as
+      native preset shapes and glued connectors in a group, editable like
+      any other shapes.
+- [ ] All ECMA preset geometries drawn (from the standard's
+      `presetShapeDefinitions.xml`), custom paths, gradients and line ends.
+- [ ] Checks before an answer: shapes off the slide, overlaps, text that
+      overflows its shape, loose connector ends, connectors over labels,
+      low contrast; then the changed slides rendered for the agent to look
+      at, with at most two repair passes.
+
+Acceptance: through `fortoffice mcp` and Punchy, a six-node flowchart with a
+decision, the same chart after one node moved (connectors still attached),
+an aligned and distributed row of icons, a cycle diagram of custom paths and
+"draw a pelican riding a bicycle on slide 3" (presets only, then with
+paths and SVG) pass the checks and look right in their renders. The drivers
+are Punchy on the local model through its endpoint, Pi on the local model
+for MCP, and Codex with the Luna model only to confirm that the MCP tools
+work.
+
 ## O10: Helpy's office actions retired
 
 Helpy's 77 office actions (`docx_*`, `pptx_*`, `sheet_*`) are each mapped to

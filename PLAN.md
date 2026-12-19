@@ -314,7 +314,8 @@ valid choices. Read-only tools carry `readOnlyHint`, results also come as
       shows at once and undoes as one step. The API is on by default,
       bound to 127.0.0.1 with a token readable only by the user.
 - [x] Punchy's tools are the same table without the file argument.
-- [ ] Rendered pages as MCP image content, not only as files.
+- [x] Rendered pages as MCP image content, and as images in Punchy's next
+      request, of the document as it stands, unsaved edits included.
 - [ ] Commands with typed arguments (font, size, colour) for menus, Punchy
       and agents.
 - [ ] `fortoffice mcp` registered for Claude Code, Codex, Pi, Antigravity

@@ -6,7 +6,9 @@ module office_mcp
     use fortmcp, only: mcp_server_t, mcp_server_init, mcp_server_add_tool, mcp_server_run, mcp_extract_param
     use office_api, only: api_address
     use office_punchy_brain, only: json_value
-    use office_tools, only: N_TOOLS, tool_name, tool_description, tool_schema, tool_annotations, tool_run_file
+    use office_tools, only: N_TOOLS, tool_name, tool_description, tool_schema, tool_annotations, tool_run_file, &
+        tool_images
+    use fortstd_json_build, only: json_escape_string
     use fortui_http_client, only: http_request, http_response_t
     implicit none
     private
@@ -33,11 +35,16 @@ contains
         character(len=*), intent(in) :: action, params
         character(len=:), allocatable, intent(out) :: response
         logical, intent(out) :: is_error
-        character(len=:), allocatable :: args
+        character(len=:), allocatable :: args, images
         call mcp_extract_param(params, "arguments", args)
         if (len_trim(args) == 0) args = "{}"
-        if (in_window(action, args, response, is_error)) return
-        call tool_run_file(action, args, response, is_error)
+        if (.not. in_window(action, args, response, is_error)) call tool_run_file(action, args, response, is_error)
+        ! rendered pages go to the agent as images it can look at
+        if (action == "office_render" .and. .not. is_error) then
+            images = tool_images(response, .true.)
+            if (len(images) > 0) response = '{"content":[{"type":"text","text":"' // &
+                json_escape_string(response) // '"},' // images // '],"isError":false}'
+        end if
     end subroutine office_mcp_action
 
     logical function in_window(name, args, response, is_error) result(done)

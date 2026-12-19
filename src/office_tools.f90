@@ -9,7 +9,7 @@ module office_tools
     !! ranges as p12-p15. Reading lists every paragraph with its address, so
     !! an agent reads, then edits by address, and each edit answers with the
     !! paragraphs it changed as they read afterwards.
-    use fortstd, only: status_t
+    use fortstd, only: status_t, read_file, base64_encode
     use fortdoc, only: document_t, editable_t, edit_place_t, doc_para_text, doc_place_at, PROP_BOLD, &
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
@@ -23,7 +23,11 @@ module office_tools
     private
 
     public :: N_TOOLS, tool_name, tool_description, tool_schema, tool_annotations, tool_run, tool_run_file, &
-        tools_openai, tool_edits
+        tools_openai, tool_edits, tool_images
+
+    ! set by the window: rendering runs as a separate process, since the
+    ! window's own frame cannot also draw offscreen
+    logical, public, save :: tools_in_window = .false.
 
     integer, parameter :: N_TOOLS = 5
     character(len=*), parameter :: NL = achar(10)
@@ -69,11 +73,14 @@ contains
                 "style, space_before, space_after and indents in points, line as a multiple, list " // &
                 "bullet|number|none), review (accept=true or false the tracked changes in `at`, all without " // &
                 "`at`). track=true records the edits as tracked changes. The answer gives each edit's result " // &
-                "and the changed paragraphs as they now read; check them. Addresses after an added or deleted " // &
+                "and the changed paragraphs as they now read; check them, and after changes to formatting " // &
+                "or layout look at the pages with office_render. Addresses after an added or deleted " // &
                 "paragraph shift, so read again before further edits there. Slides are read-only for now."
         case (4)
-            s = "Render pages or slides as PNG images to look at the layout: their paths are returned. " // &
-                "pages is a range like 1-3 (default the first three)."
+            s = "Look at pages or slides as images, as they stand now (unsaved edits too), to judge their " // &
+                "appearance: layout, fonts, overflowing or overlapping text, pictures, colours. Use it after " // &
+                "formatting or layout edits and when asked how something looks. pages is a range like 2-3 " // &
+                "(default the first three); dpi 72 to 150 (default 96)."
         case default
             s = "Export a document as PDF to `out` (default next to the file). builds=true prints a slide " // &
                 "with builds as one page per click."
@@ -827,36 +834,110 @@ contains
     ! --- looking and exporting ----------------------------------------------------------------
 
     function render(d, args, failed) result(out)
-        type(docx_kind_t), intent(in) :: d
+        !! Pages of the document as it stands, unsaved edits too: a text
+        !! document through a copy written from the window's model, a deck or
+        !! workbook (not edited here) from its file.
+        type(docx_kind_t), intent(inout) :: d
         character(*), intent(in) :: args
         logical, intent(out) :: failed
-        character(len=:), allocatable :: out, dir
+        character(len=:), allocatable :: out, dir, src, v
+        character(len=512) :: exe
         type(status_t) :: st
         real :: dpi
-        integer :: a, b, n, k, ios
+        integer :: a, b, n, k, ios, dot
         failed = .true.
         if (.not. allocated(d%path)) then
             out = "The document has no file yet; save it first."
             return
         end if
         dpi = 96.0
-        dir = json_value(args, "dpi")
-        if (len(dir) > 0) read (dir, *, iostat=ios) dpi
-        if (dpi <= 0.0 .or. dpi > 600.0) dpi = 96.0
+        v = json_value(args, "dpi")
+        if (len(v) > 0) read (v, *, iostat=ios) dpi
+        if (dpi < 36.0 .or. dpi > 300.0) dpi = 96.0
         call range_of(json_value(args, "pages"), size(d%lay%pages), a, b)
         if (len(json_value(args, "pages")) == 0) b = min(size(d%lay%pages), 3)
-        dir = temp_dir()
-        call render_pages(d%path, dir, dpi, n, st)
-        if (.not. st%ok()) then
-            out = "Not rendered: " // st%message
+        if (a < 1 .or. b < a) then
+            out = "No pages " // json_value(args, "pages") // "; there are " // itoa(size(d%lay%pages)) // "."
             return
         end if
-        out = "Pages as PNG (of the saved file):"
+        dir = temp_dir()
+        src = d%path
+        if (allocated(d%doc) .and. .not. (d%slides .or. d%book .or. d%odf)) then
+            dot = index(d%path, ".", back=.true.)
+            src = dir // "/snapshot" // d%path(dot:)
+            call d%doc%save(src, st)
+            if (.not. st%ok()) then
+                out = "Not rendered: " // st%message
+                return
+            end if
+        end if
+        if (tools_in_window) then
+            ! fortoffice itself, unless another program (a test) hosts the
+            ! window: then $FORTOFFICE or fortoffice on the PATH
+            call get_command_argument(0, exe)
+            if (index(exe, "/", back=.true.) > 0) then
+                v = trim(exe(index(exe, "/", back=.true.) + 1:))
+            else
+                v = trim(exe)
+            end if
+            if (v /= "fortoffice" .and. v /= "fortoffice.exe") then
+                call get_environment_variable("FORTOFFICE", exe, n)
+                if (n == 0) exe = "fortoffice"
+            end if
+            call execute_command_line("'" // trim(exe) // "' docx render '" // src // "' '" // dir // "' " // &
+                itoa(nint(dpi)) // " " // itoa(a) // "-" // itoa(b) // " > /dev/null 2>&1", exitstat=ios)
+            n = b
+            if (ios /= 0) then
+                out = "Not rendered: the renderer failed."
+                return
+            end if
+        else
+            call render_pages(src, dir, dpi, n, st, a, b)
+            if (.not. st%ok()) then
+                out = "Not rendered: " // st%message
+                return
+            end if
+        end if
+        out = "Pages " // itoa(a) // "-" // itoa(min(b, n)) // " of " // itoa(size(d%lay%pages)) // &
+            " as PNG images; look at them:"
         do k = a, min(b, n)
             out = out // NL // dir // "/page-" // itoa(k) // ".png"
         end do
         failed = .false.
     end function render
+
+    function tool_images(text, mcp) result(json)
+        !! The PNG files an office_render answer lists (at most four) as
+        !! content parts, comma-separated: MCP image content, or OpenAI-style
+        !! image_url parts for a chat model; "" for none.
+        character(*), intent(in) :: text
+        logical, intent(in) :: mcp
+        character(len=:), allocatable :: json, line, rest
+        integer(kind=1), allocatable :: bytes(:)
+        type(status_t) :: st
+        integer :: e, n
+        json = ""
+        rest = text
+        n = 0
+        do while (len(rest) > 0 .and. n < 4)
+            e = index(rest, NL)
+            if (e == 0) e = len(rest) + 1
+            line = rest(1:e - 1)
+            rest = rest(min(e + 1, len(rest) + 1):)
+            if (len(line) < 5) cycle
+            if (line(len(line) - 3:) /= ".png") cycle
+            call read_file(line, bytes, st)
+            if (.not. st%ok()) cycle
+            if (n > 0) json = json // ","
+            if (mcp) then
+                json = json // '{"type":"image","data":"' // base64_encode(bytes) // '","mimeType":"image/png"}'
+            else
+                json = json // '{"type":"image_url","image_url":{"url":"data:image/png;base64,' // &
+                    base64_encode(bytes) // '"}}'
+            end if
+            n = n + 1
+        end do
+    end function tool_images
 
     function export(d, args, failed) result(out)
         type(docx_kind_t), intent(in) :: d

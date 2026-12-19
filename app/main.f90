@@ -2,7 +2,7 @@ program fortoffice
     !! fortoffice [FILE.docx ...]                  documents in windows
     !! fortoffice docx read|outline|info|layout FILE [--json]
     !! fortoffice docx find FILE TEXT [--json]
-    !! fortoffice docx render FILE DIR [DPI]         pages as DIR/page-K.png
+    !! fortoffice docx render FILE DIR [DPI] [A-B]   pages as DIR/page-K.png
     !! fortoffice docx pdf FILE [-o] [OUT.pdf] [--builds]  pages as PDF (default FILE.pdf),
     !!                                                a slide of builds as a page per click
     !! fortoffice mcp                              MCP server over stdio
@@ -90,14 +90,22 @@ contains
         character(*), intent(in) :: path, dir
         integer, intent(in) :: used
         real :: dpi
-        integer :: pages, ios
+        integer :: pages, ios, a, b
         if (len(dir) == 0) call usage(2)
         dpi = 96.0
         if (used >= 5) then
             read (args(5), *, iostat=ios) dpi
             if (ios /= 0 .or. dpi <= 0.0) call usage(2)
         end if
-        call render_pages(path, dir, dpi, pages, st)
+        if (used >= 6) then
+            ! a range of pages, as 2-4
+            read (args(6)(1:max(1, index(args(6), "-") - 1)), *, iostat=ios) a
+            read (args(6)(index(args(6), "-") + 1:), *, iostat=ios) b
+            if (ios /= 0 .or. a < 1 .or. b < a) call usage(2)
+            call render_pages(path, dir, dpi, pages, st, a, b)
+        else
+            call render_pages(path, dir, dpi, pages, st)
+        end if
         if (.not. st%ok()) then
             write (0, '(a)') "fortoffice: " // st%message
             error stop 1
@@ -160,7 +168,7 @@ contains
             "usage: fortoffice [FILE.docx ...]" // achar(10) // &
             "       fortoffice docx read|outline|info|layout FILE [--json]" // achar(10) // &
             "       fortoffice docx find FILE TEXT [--json]" // achar(10) // &
-            "       fortoffice docx render FILE DIR [DPI]" // achar(10) // &
+            "       fortoffice docx render FILE DIR [DPI] [FIRST-LAST]" // achar(10) // &
             "       fortoffice docx pdf FILE [-o OUT.pdf] [--builds]" // achar(10) // &
             "       fortoffice mcp" // achar(10) // &
             "       fortoffice notices"

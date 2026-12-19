@@ -23,11 +23,13 @@ module office_docx
         ui_clipboard_text, ui_clipboard_html, ui_time, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
-        menu_separator
+        menu_separator, canvas_begin, canvas_end, canvas_view_t, canvas_events_t, ui_key_pressed, KEY_ESCAPE, &
+        KEY_PAGE_UP, KEY_PAGE_DOWN
     use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
-    use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
+    use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, &
+        ITEM_RECT, ITEM_IMAGE
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
@@ -65,6 +67,11 @@ module office_docx
         logical :: book = .false.
         type(layout_t) :: lay
         type(page_view_t) :: pv
+        ! the slide show: on, its pages (a slide per click of its builds)
+        ! and the one shown
+        logical :: showing = .false.
+        type(layout_t) :: show
+        integer :: show_page = 1
         type(picture_t), allocatable :: pictures(:)
         ! The selection from `anchor` to `focus`; a drag that started on a page
         ! moves the focus, a double click selects a word, a third a paragraph.
@@ -130,6 +137,8 @@ contains
         type(odt_t) :: odt
         self%path = path
         self%odf = .false.
+        ! a deck or workbook has no text model; one of an earlier file goes
+        if (allocated(self%doc)) deallocate (self%doc)
         self%slides = ends_with(path, ".pptx")
         self%book = ends_with(path, ".xlsx") .or. ends_with(path, ".ods")
         if (ends_with(path, ".ods")) then
@@ -163,6 +172,8 @@ contains
             call layout_document(self%doc, m, self%lay)
             self%words = word_count(self%doc)
         end if
+        ! spelling is checked in texts only
+        if (.not. allocated(self%doc)) self%spelling = .false.
         ! a kind opened again starts afresh
         if (allocated(self%order)) deallocate (self%order, self%start)
         if (allocated(self%wrong)) deallocate (self%wrong, self%spelled)
@@ -219,6 +230,10 @@ contains
             self%picker%status = FILE_IDLE
             call insert_picture(self)
         end if
+        if (self%showing) then
+            call show_view(self)
+            return
+        end if
         if (self%view_height > 0.0) then
             call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, &
                 height=self%view_height, keyboard=.true.)
@@ -268,6 +283,58 @@ contains
         call page_view_end(self%pv)
         call page_menu(self)
     end subroutine docx_kind_view
+
+    subroutine show_view(self)
+        !! One page of the slide show on black, as large as the view allows:
+        !! a click, Space, Enter, Right, Down or Page Down shows the next,
+        !! Left, Up, Page Up or Backspace the one before, Escape (or the end)
+        !! ends the show.
+        class(docx_kind_t), intent(inout) :: self
+        type(canvas_view_t) :: view
+        type(canvas_events_t) :: ev
+        real :: aw, ah, pw, ph
+        integer :: i
+        character(len=16) :: key
+        type(status_t) :: st
+        if (ui_key_pressed(KEY_ESCAPE)) call self%run("show.end", st)
+        if (ui_key_pressed(KEY_SPACE) .or. ui_key_pressed(KEY_ENTER) .or. ui_key_pressed(KEY_ARROW_RIGHT) .or. &
+            ui_key_pressed(KEY_ARROW_DOWN) .or. ui_key_pressed(KEY_PAGE_DOWN)) call self%run("show.next", st)
+        if (ui_key_pressed(KEY_ARROW_LEFT) .or. ui_key_pressed(KEY_ARROW_UP) .or. ui_key_pressed(KEY_PAGE_UP) .or. &
+            ui_key_pressed(KEY_BACKSPACE)) call self%run("show.previous", st)
+        if (.not. self%showing) return
+        aw = max(100.0, self%pv%width)
+        ah = max(100.0, self%pv%height)
+        pw = self%show%pages(self%show_page)%w
+        ph = self%show%pages(self%show_page)%h
+        view%zoom = min(aw / pw, ah / ph)
+        view%pan_x = (aw - pw * view%zoom) / 2
+        view%pan_y = (ah - ph * view%zoom) / 2
+        call canvas_begin("slide-show", view, ev, width=aw, height=ah, keyboard=.true.)
+        call canvas_rect(-view%pan_x / view%zoom, -view%pan_y / view%zoom, aw / view%zoom, ah / view%zoom, &
+            ui_rgba(0, 0, 0))
+        call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(255, 255, 255))
+        do i = 1, self%show%n_items
+            associate (it => self%show%items(i))
+                if (it%page /= self%show_page) cycle
+                select case (it%kind)
+                case (ITEM_TEXT)
+                    call canvas_run(it%x, it%y, it%text, it%size, it%family, rgba=colour(it%color), bold=it%bold, &
+                        italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, scale=it%scale, &
+                        glyph=it%glyph)
+                case (ITEM_RECT)
+                    call canvas_rect(it%x, it%y, it%w, it%h, colour(it%color))
+                case (ITEM_IMAGE)
+                    call ensure_picture(self, it%image)
+                    if (self%pictures(it%image)%ok) then
+                        write (key, '(a, i0)') "show", i
+                        call canvas_image(trim(key), 1, self%pictures(it%image)%rgba, it%x, it%y, it%w, it%h)
+                    end if
+                end select
+            end associate
+        end do
+        call canvas_end(view)
+        if (ev%clicked) call self%run("show.next", st)
+    end subroutine show_view
 
     subroutine page_menu(self)
         !! The menu of a right click on the pages: the spelling's suggestions
@@ -420,7 +487,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(47))
+        allocate (cmds(51))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -494,6 +561,12 @@ contains
         cmds(46)%checked = list_kind(self) == 2
         cmds(45:46)%enabled = self%focus_para > 0
         cmds(47) = command_t(id="insert.table", label="Table", icon="table")
+        cmds(48) = command_t(id="view.slideshow", label="Slide show", icon="media-playback-start", shortcut="F5")
+        cmds(48)%enabled = self%slides
+        cmds(49) = command_t(id="show.next", label="Next step")
+        cmds(50) = command_t(id="show.previous", label="Previous step")
+        cmds(51) = command_t(id="show.end", label="End show")
+        cmds(49:51)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0
         cmds(40)%enabled = self%focus_para > 0
@@ -529,6 +602,18 @@ contains
             call page_view_go(self%pv, 1)
         case ("go.last_page")
             call page_view_go(self%pv, self%pv%count)
+        case ("view.slideshow")
+            ! from the first slide, each click of its builds a page
+            self%show = layout_builds(self%lay)
+            self%show_page = 1
+            self%showing = size(self%show%pages) > 0
+        case ("show.next")
+            self%show_page = self%show_page + 1
+            if (self%show_page > size(self%show%pages)) self%showing = .false.
+        case ("show.previous")
+            self%show_page = max(1, self%show_page - 1)
+        case ("show.end")
+            self%showing = .false.
         case ("view.actual_size")
             ! Word's 100 %: a point as 96/72 pixels
             call page_view_zoom(self%pv, 96.0 / 72.0)
@@ -1700,6 +1785,7 @@ contains
         class(docx_kind_t), intent(in) :: self
         type(edit_place_t) :: a
         rp = rprops_t()
+        if (.not. allocated(self%doc)) return
         if (self%focus_para == 0) return
         if (self%anchor_para < self%focus_para .or. (self%anchor_para == self%focus_para .and. &
             self%anchor_index <= self%focus_index)) then
@@ -1983,6 +2069,7 @@ contains
         !! or none (0), by its label.
         class(docx_kind_t), intent(in) :: self
         k = 0
+        if (.not. allocated(self%doc)) return
         if (self%focus_para < 1 .or. self%focus_para > self%doc%n_paras) return
         associate (lb => self%doc%paras(self%focus_para)%label)
             if (len(lb) == 0) return
@@ -1998,6 +2085,7 @@ contains
         !! The alignment of the caret's paragraph (0 left, ALIGN_*).
         class(docx_kind_t), intent(in) :: self
         a = 0
+        if (.not. allocated(self%doc)) return
         if (self%focus_para < 1 .or. self%focus_para > self%doc%n_paras) return
         a = self%doc%paras(self%focus_para)%pp%align
         if (a == UNSET) a = 0
@@ -2151,6 +2239,7 @@ contains
     logical function in_table(self)
         class(docx_kind_t), intent(in) :: self
         in_table = .false.
+        if (.not. allocated(self%doc)) return
         if (self%focus_para < 1 .or. self%focus_para > self%doc%n_paras) return
         in_table = doc_next_cell(self%doc, self%focus_para, 1) > 0 .or. &
             doc_next_cell(self%doc, self%focus_para, -1) > 0

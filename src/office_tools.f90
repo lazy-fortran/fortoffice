@@ -91,7 +91,8 @@ contains
                 "shortest way without crossings), add_diagram (`slide`, `mermaid` a flowchart such as " // &
                 "'flowchart TD; a[Start] --> b{OK?}; b -->|yes| c(Go); b -->|no| d[Stop]', laid out in " // &
                 "layers into `x`, `y`, `width`, `height` (default the slide less 0.5in) as named shapes and " // &
-                "glued connectors, its ids the shapes' names for later edits; `size` the text in points, " // &
+                "glued connectors, its ids the shapes' names for later edits, colours from Mermaid's style, " // &
+                "classDef, class and :::; `size` the text in points, " // &
                 "default 18, smaller where it must fit): " // &
                 "connectors stay glued and follow their shapes when these move. A shape is named by its id or " // &
                 "its `name`, so shapes added with names can be connected in the same call. Sheets are " // &
@@ -684,6 +685,9 @@ contains
                     cx=nint(g%nodes(k)%w, int64), cy=nint(g%nodes(k)%h, int64), text_size=max(8.0, font * scale))
                 spec%geometry = trim(g%nodes(k)%geometry)
                 spec%name = g%nodes(k)%id
+                if (len_trim(g%nodes(k)%fill) > 0) spec%fill = g%nodes(k)%fill
+                if (len_trim(g%nodes(k)%stroke) > 0) spec%line = g%nodes(k)%stroke
+                if (len_trim(g%nodes(k)%color) > 0) spec%text_color = g%nodes(k)%color
                 spec%text = g%nodes(k)%text
                 call e%shape_add(slide, spec, made, st)
                 if (.not. st%ok()) then
@@ -714,6 +718,7 @@ contains
                     spec%from_side = out_side
                     if (abs(g%nodes(t)%layer - g%nodes(f)%layer) == 1) spec%to_side = in_side
                 end if
+                spec%name = g%nodes(f)%id // "->" // g%nodes(t)%id
                 call e%shape_connect(slide, node_id(e, slide, g%nodes(f)%id), node_id(e, slide, g%nodes(t)%id), &
                     spec, made, st)
                 if (.not. st%ok()) then
@@ -1453,6 +1458,13 @@ contains
             write (frame, '(f0.1, ", ", f0.1, " pt, ", f0.1, " x ", f0.1, " pt")') real(x%x) / 12700.0, &
                 real(x%y) / 12700.0, real(x%cx) / 12700.0, real(x%cy) / 12700.0
             s = "shape " // itoa(x%id) // " " // sort // ' "' // trim(x%name) // '" at ' // trim(frame)
+            if (x%glued_from > 0 .or. x%glued_to > 0) then
+                s = "connector " // itoa(x%id) // ' "' // trim(x%name) // '" from ' // end_name(x%glued_from) // &
+                    " to " // end_name(x%glued_to)
+                if (len_trim(x%tail) > 0) s = s // ", arrow at its end"
+                if (len_trim(x%head) > 0) s = s // ", arrow at its start"
+                return
+            end if
             if (abs(x%rotation) > 0.01) s = s // ", turned " // itoa(nint(x%rotation)) // " degrees"
             if (x%fill >= 0) s = s // ", fill " // hex6(x%fill)
             if (x%line >= 0) s = s // ", line " // hex6(x%line)
@@ -1468,6 +1480,21 @@ contains
             if (len(words) > 0) s = s // ': "' // clip(words, 80) // '"'
         end associate
     contains
+        function end_name(id) result(n)
+            !! A glued end by its shape's name and id, or "nothing".
+            integer, intent(in) :: id
+            character(len=:), allocatable :: n
+            integer :: q
+            n = "nothing (loose)"
+            if (id == 0) return
+            do q = 1, p%n_shapes
+                if (p%shapes(q)%id == id) then
+                    n = 'shape ' // itoa(id) // ' "' // trim(p%shapes(q)%name) // '"'
+                    return
+                end if
+            end do
+        end function end_name
+
         function hex6(c) result(h)
             integer, intent(in) :: c
             character(len=6) :: h

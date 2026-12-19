@@ -6,6 +6,8 @@ module office_measurer
     private
 
     type, abstract, public :: measurer_t
+        ! lines set as PowerPoint sets them, not with Word's font metrics
+        logical :: powerpoint = .false.
     contains
 
         procedure(advance_i), deferred :: advance

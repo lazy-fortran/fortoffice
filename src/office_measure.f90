@@ -50,6 +50,16 @@ contains
         real, intent(in) :: size
         real, intent(out) :: ascent, descent, height
         real :: win_ascent, win_descent, em
+        if (self%powerpoint) then
+            ! PowerPoint's single line is 1.2 times the size with the baseline
+            ! at 0.9, whatever the font: the fit to PowerPoint's PDFs of the
+            ! reference decks (Aptos, Calibri, Arial; ink score 0.873 with the
+            ! fonts' own ascents, 0.878 with these)
+            ascent = 0.9 * size
+            descent = 0.3 * size
+            height = 1.2 * size
+            return
+        end if
         call ui_font_metrics(family, bold, italic, size, ascent, descent, height)
         ! a missing Windows font: its own line and baseline, not its stand-in's
         ! (Caladea for Cambria: 1.15 against 1.172 of the size)

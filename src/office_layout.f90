@@ -2182,6 +2182,7 @@ contains
         L%note_page = 0
         w = real(d%slide_w) / 12700.0
         h = real(d%slide_h) / 12700.0
+        m%powerpoint = .true.
         if (allocated(d%slides)) then
             do k = 1, size(d%slides)
                 if (d%slides(k)%hidden) cycle
@@ -2197,6 +2198,7 @@ contains
                 end do
             end do
         end if
+        m%powerpoint = .false.
         if (size(L%pages) == 0) L%pages = [page_t(w=w, h=h)]
         call put_behind(L)
     end subroutine layout_slides
@@ -2555,6 +2557,10 @@ contains
             if (grid_pitch(d, f) > 0.0 .and. d%paras(k)%pp%snap_to_grid /= 0 .and. &
                 d%paras(k)%pp%line_rule /= LINE_EXACT) asc = asc + 0.5 * (grid_pitch(d, f) * &
                 max(1.0, real(ceiling(h / grid_pitch(d, f) - 0.01))) - h)
+            ! PowerPoint scales the ascent with proportional spacing too, so a
+            ! line of 90 % starts higher, not only ends earlier
+            if (m%powerpoint .and. d%paras(k)%pp%line_rule == LINE_AUTO .and. d%paras(k)%pp%line /= UNSET) &
+                asc = asc * d%paras(k)%pp%line / 240.0
             ln%asc(ln%n) = asc
             ln%hard(ln%n) = hard_end
             ln%page(ln%n) = break_page

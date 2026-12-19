@@ -1193,14 +1193,16 @@ contains
         !! whose text is anchored in the middle: one page of the slide's size,
         !! the box's fill, and the text's line centred in the box.
         use fortooxml, only: pptx_t, pptx_open
+        use office_measure, only: ui_measurer_t
         use fortdoc, only: shape_t, SHAPE_RECT, SHAPE_CHART, ANCHOR_MIDDLE, BLOCK_PARA, slide_t, doc_add_shape, doc_add_para, &
             doc_add_run, doc_add_block, pprops_t, rprops_t
         type(pptx_t) :: d
         type(layout_t) :: lay
         type(fixed_t) :: m
         type(shape_t) :: s
+        type(ui_measurer_t) :: pm
         integer :: sh, p, r, i
-        real :: y_text, red_y, red_h
+        real :: y_text, red_y, red_h, asc, desc, lh
         d%slide_w = 9144000
         d%slide_h = 6858000
         s = shape_t(kind=SHAPE_RECT, x=914400_8, y=457200_8, cx=1828800_8, cy=914400_8, fill=int(z'FF0000'), &
@@ -1239,6 +1241,26 @@ contains
                 abs(lay%items(i)%w - 200.0) < 1.0e-3) red_y = 1.0
         end do
         call check(red_y > 0, "a slide's chart in its frame")
+        ! a 10 pt line at 90 % at the top of a shape: PowerPoint scales the
+        ! ascent (8 pt) too, so the baseline lies 7.2 pt below the top
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=0_8, y=12700_8 * 400, cx=12700_8 * 200, &
+            cy=12700_8 * 100, insets=0_8))
+        p = doc_add_para(d, pprops_t(space_before=0, space_after=0, line=216, line_rule=0), rprops_t(size=20))
+        r = doc_add_run(d, RUN_TEXT, "ninety", rprops_t(size=20))
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        d%slides(1)%shapes = [d%slides(1)%shapes, sh]
+        call layout_slides(d, m, lay)
+        y_text = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "ninety") y_text = lay%items(i)%y
+        end do
+        call check(abs(y_text - 407.2) < 1.0e-2, "proportional spacing scales a slide line's ascent")
+        ! the desktop measures slide lines as PowerPoint sets them
+        pm%powerpoint = .true.
+        call pm%metrics("Arial", .false., .false., 10.0, asc, desc, lh)
+        call check(abs(asc - 9.0) < 1.0e-4 .and. abs(lh - 12.0) < 1.0e-4, &
+            "PowerPoint's lines: 1.2 times the size, the baseline at 0.9")
     end subroutine check_slides
 
     subroutine check_sheets()

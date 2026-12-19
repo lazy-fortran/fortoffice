@@ -2260,6 +2260,10 @@ contains
                 return
             end if
             if (s%fill >= 0) call add_rect(L, f%page, x, y, w, h, s%fill)
+            ! a picture fill over the frame
+            if (allocated(s%image)) then
+                if (len(s%image) > 0) call add_image(L, f%page, x, y, w, h, s%image // picture_fx(s, 0), 0, 0)
+            end if
             if (s%line >= 0 .and. s%line_w > 0) then
                 edge = border_t(style=1, size=max(1, nint(8.0 * real(s%line_w) / 12700.0)), color=s%line)
                 if (s%kind == SHAPE_LINE) then

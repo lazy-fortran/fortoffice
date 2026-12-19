@@ -2544,6 +2544,21 @@ contains
             "white in its frame's corners")
     end subroutine check_render_ellipse
 
+    function arrowheads(lay) result(yes)
+        !! Which items are closed triangles (arrowheads).
+        use office_layout, only: ITEM_PATH
+        type(layout_t), intent(in) :: lay
+        logical, allocatable :: yes(:)
+        integer :: i
+        allocate (yes(lay%n_items))
+        yes = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_PATH) cycle
+            if (.not. allocated(lay%items(i)%pts)) cycle
+            yes(i) = size(lay%items(i)%pts, 2) == 3 .and. lay%items(i)%line < 0
+        end do
+    end function arrowheads
+
     logical function is_red(img, x, y)
         type(image_t), intent(in) :: img
         integer, intent(in) :: x, y
@@ -2600,6 +2615,19 @@ contains
         call back%open(dir // "/text.pptx", st)
         call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(st%ok() .and. index(out, "Hi there") > 0, "and saved")
+        ! two boxes named in the call joined by an elbow with an arrowhead
+        call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[' // &
+            '{"op":"add_shape","slide":1,"name":"a","x":"1in","y":"3in","width":"2in","height":"1in",' // &
+            '"fill":"4472C4","text":"A"},{"op":"add_shape","slide":1,"name":"b","geometry":"ellipse",' // &
+            '"x":"5in","y":"4in","width":"2in","height":"1in","fill":"ED7D31"},{"op":"connect","slide":1,' // &
+            '"from":"a","to":"b","route":"elbow","line":"000000"}]}', out, is_error)
+        call check(.not. is_error .and. index(out, "connector 5 from shape a to shape b") > 0, &
+            "shapes added by name and connected: " // out)
+        call tool_run_file("office_read", '{"file":"' // dir // '/text.pptx","what":"shapes"}', out, is_error)
+        call check(index(out, 'shape 3 shape "a" at 72.0, 216.0 pt, 144.0 x 72.0 pt, fill 4472C4') > 0 .and. &
+            index(out, 'shape 4 shape "b"') > 0, "listed with ids, frames and fills")
+        call back%open(dir // "/text.pptx", st)
+        call check(st%ok() .and. count(arrowheads(back%lay)) == 1, "the connector's arrowhead drawn")
     end subroutine check_slide_tools
 
     subroutine check_window()

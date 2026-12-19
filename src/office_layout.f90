@@ -4428,7 +4428,7 @@ contains
         integer, intent(in) :: page
         type(shape_t), intent(in) :: s
         real, intent(in) :: x, y, w, h
-        integer :: j, k, q, i, n, seg
+        integer :: j, k, q, i, n, seg, b
         real, allocatable :: pts(:, :)
         integer, allocatable :: starts(:)
         logical, allocatable :: shut(:)
@@ -4477,6 +4477,19 @@ contains
                 if (s%fill >= 0) fill = shade(s%fill, g%fill)
                 line = -1
                 if (g%stroke .and. s%line >= 0 .and. s%line_w > 0) line = s%line
+                ! arrowheads at the outline's open ends
+                if (line >= 0 .and. size(starts) > 0 .and. size(pts, 2) >= 2) then
+                    if (j == 1 .and. len_trim(s%head) > 0 .and. .not. shut(1)) then
+                        b = size(pts, 2)
+                        if (size(starts) > 1) b = starts(2) - 1
+                        if (b > 1) call arrowhead(pts(:, 1), pts(:, 2), s%head, s%head_w, s%head_len)
+                    end if
+                    if (j == size(s%paths) .and. len_trim(s%tail) > 0 .and. .not. shut(size(shut))) then
+                        b = size(pts, 2)
+                        if (b - starts(size(starts)) >= 1) &
+                            call arrowhead(pts(:, b), pts(:, b - 1), s%tail, s%tail_w, s%tail_len)
+                    end if
+                end if
                 if (size(pts, 2) >= 2 .and. (fill >= 0 .or. line >= 0)) then
                     i = new_item(L)
                     L%items(i)%kind = ITEM_PATH
@@ -4497,6 +4510,57 @@ contains
             end associate
         end do
     contains
+        subroutine arrowhead(tip, from, kind, w, length)
+            !! An arrowhead filled in the outline's colour with its tip at
+            !! `tip`, pointing away from `from`: its length and width 3
+            !! line widths (6 pt at least), times 0.7 for sm and 1.5 for lg.
+            real, intent(in) :: tip(2), from(2)
+            character(*), intent(in) :: kind, w, length
+            real :: u(2), n(2), hl, hw
+            real, allocatable :: tri(:, :)
+            integer :: q
+            u = tip - from
+            if (norm2(u) <= 0.0) return
+            u = u / norm2(u)
+            n = [-u(2), u(1)]
+            hl = max(3.0 * lw, 6.0) * size_of(length)
+            hw = max(3.0 * lw, 6.0) * size_of(w) * 0.7
+            select case (kind)
+            case ("oval", "diamond")
+                tri = reshape([tip + u * hl / 2, tip + n * hw / 2, tip - u * hl / 2, tip - n * hw / 2], [2, 4])
+            case ("arrow")
+                ! an open arrow: two strokes, drawn as a thin chevron
+                tri = reshape([tip, tip - u * hl + n * hw / 2, tip - u * hl * 0.85 + n * hw * 0.4, tip - u * lw, &
+                    tip - u * hl * 0.85 - n * hw * 0.4, tip - u * hl - n * hw / 2], [2, 6])
+            case ("stealth")
+                tri = reshape([tip, tip - u * hl + n * hw / 2, tip - u * hl * 0.7, tip - u * hl - n * hw / 2], [2, 4])
+            case default
+                tri = reshape([tip, tip - u * hl + n * hw / 2, tip - u * hl - n * hw / 2], [2, 3])
+            end select
+            q = new_item(L)
+            L%items(q)%kind = ITEM_PATH
+            L%items(q)%page = page
+            L%items(q)%x = minval(tri(1, :))
+            L%items(q)%y = minval(tri(2, :))
+            L%items(q)%w = maxval(tri(1, :)) - L%items(q)%x
+            L%items(q)%h = maxval(tri(2, :)) - L%items(q)%y
+            L%items(q)%color = line
+            L%items(q)%line = -1
+            L%items(q)%text = ""
+            L%items(q)%pts = tri
+            L%items(q)%starts = [1]
+            L%items(q)%shut = [.true.]
+        end subroutine arrowhead
+
+        real function size_of(t)
+            character(*), intent(in) :: t
+            select case (t)
+            case ("sm"); size_of = 0.7
+            case ("lg"); size_of = 1.5
+            case default; size_of = 1.0
+            end select
+        end function size_of
+
         subroutine put(e)
             !! A point of the frame in EMU, placed on the page.
             real, intent(in) :: e(2)

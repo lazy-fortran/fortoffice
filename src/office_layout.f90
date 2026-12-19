@@ -2351,6 +2351,22 @@ contains
             cf%ncol = 1
             first = L%n_items + 1
             call layout_blocks(d, m, L, cf, s%blocks)
+            ! unwrapped text laid out from the frame's left edge: centred and
+            ! right-aligned paragraphs then about the frame's middle or to its
+            ! right edge
+            if (.not. s%wrap) then
+                do j = first, L%n_items
+                    if (L%items(j)%para < 1 .or. L%items(j)%para > size(d%paras)) cycle
+                    select case (d%paras(L%items(j)%para)%pp%align)
+                    case (ALIGN_CENTER)
+                        call move_items(L, j, (tb(3) - tb(1) - real(s%insets(1) + s%insets(3)) / 12700.0 - &
+                            cf%width) / 2, 0.0, f%page, j)
+                    case (ALIGN_RIGHT)
+                        call move_items(L, j, tb(3) - tb(1) - real(s%insets(1) + s%insets(3)) / 12700.0 - &
+                            cf%width, 0.0, f%page, j)
+                    end select
+                end do
+            end if
             used = cf%y - top
             room = tb(4) - tb(2) - real(s%insets(2) + s%insets(4)) / 12700.0
             dy = 0.0

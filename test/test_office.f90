@@ -96,6 +96,7 @@ program test_office
     call check_slides()
     call check_slide_gradients()
     call check_hidden_slide()
+    call check_unwrapped()
     call check_sheets()
     call check_selection()
     call check_editing()
@@ -1389,6 +1390,36 @@ contains
         pdf = transfer(bytes, repeat(" ", size(bytes)))
         call check(index(pdf, "/Count 1 ") > 0, "a hidden slide left out of the PDF")
     end subroutine check_hidden_slide
+
+    subroutine check_unwrapped()
+        !! A centred line in a 200 pt box that does not wrap: centred in
+        !! the box, not in the 10000 pt it is laid out in.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, SHAPE_RECT, doc_add_shape, doc_add_para, doc_add_run, doc_add_block, &
+            pprops_t, rprops_t, BLOCK_PARA, ALIGN_CENTER
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: sh, p, r, i
+        real :: mid
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        allocate (d%slides(1), d%sections(0), d%body(0))
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=12700_8 * 100, cx=12700_8 * 200, cy=12700_8 * 50, &
+            insets=0_8, wrap=.false.))
+        p = doc_add_para(d, pprops_t(align=ALIGN_CENTER, space_before=0, space_after=0), rprops_t(size=20))
+        r = doc_add_run(d, RUN_TEXT, "mid", rprops_t(size=20))
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        d%slides(1)%shapes = [sh]
+        call layout_slides(d, m, lay)
+        mid = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "mid") &
+                mid = lay%items(i)%x + lay%items(i)%w / 2
+        end do
+        call check(abs(mid - 200.0) < 1.0, "unwrapped centred text in the middle of its box")
+    end subroutine check_unwrapped
 
     integer function count_on(b, page, text) result(n)
         !! The text items on a page of layout b that read `text`.

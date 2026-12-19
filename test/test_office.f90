@@ -2360,6 +2360,16 @@ contains
         x = iand(int(img%pixels(1, 2, 1)), 255)
         call check(abs(x - 222) <= 2 .and. iand(int(img%pixels(1, 1, 1)), 255) == 255, &
             "washout keeps white and lifts grey 90 to 222")
+        ! a negative crop pads: half the width more on the left, transparent
+        img%width = 2
+        img%height = 1
+        img%channels = 3
+        deallocate (img%pixels)
+        allocate (img%pixels(3, 2, 1))
+        img%pixels = -1_int8
+        call picture_effects(img, "ppt/media/a.png#c=-0.5,0,0,0;")
+        call check(img%width == 3 .and. img%pixels(4, 1, 1) == 0_int8 .and. img%pixels(4, 2, 1) == -1_int8, &
+            "a negative crop pads the picture with transparent pixels")
     end subroutine check_picture_effects
 
     subroutine check_render_dark()

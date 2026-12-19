@@ -102,20 +102,32 @@ contains
         end do
     contains
         subroutine crop_image(im, c)
-            !! The share c of each edge (left, top, right, bottom) cut off.
+            !! The share c of each edge (left, top, right, bottom) cut off; a
+            !! negative share pads that edge with transparent pixels, as
+            !! PowerPoint shows a picture smaller than its frame.
             type(image_t), intent(inout) :: im
             real, intent(in) :: c(4)
-            integer :: x0, y0, x1, y1
+            integer :: x0, y0, nw, nh, x, y, sx, sy
             integer(kind(im%pixels)), allocatable :: px(:, :, :)
-            x0 = 1 + max(0, nint(c(1) * im%width))
-            y0 = 1 + max(0, nint(c(2) * im%height))
-            x1 = im%width - max(0, nint(c(3) * im%width))
-            y1 = im%height - max(0, nint(c(4) * im%height))
-            if (x1 < x0 .or. y1 < y0) return
-            px = im%pixels(:, x0:x1, y0:y1)
+            x0 = nint(c(1) * im%width)
+            y0 = nint(c(2) * im%height)
+            nw = im%width - x0 - nint(c(3) * im%width)
+            nh = im%height - y0 - nint(c(4) * im%height)
+            if (nw < 1 .or. nh < 1) return
+            allocate (px(4, nw, nh))
+            px = 0
+            do y = 1, nh
+                sy = y0 + y
+                if (sy < 1 .or. sy > im%height) cycle
+                do x = 1, nw
+                    sx = x0 + x
+                    if (sx < 1 .or. sx > im%width) cycle
+                    px(:, x, y) = im%pixels(:, sx, sy)
+                end do
+            end do
             call move_alloc(px, im%pixels)
-            im%width = x1 - x0 + 1
-            im%height = y1 - y0 + 1
+            im%width = nw
+            im%height = nh
         end subroutine crop_image
         subroutine lum(im, bright, contrast)
             !! Contrast about the middle grey and half the brightness added,

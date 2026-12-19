@@ -666,6 +666,11 @@ contains
         select type (e)
         type is (pptx_t)
             slide = int_or(json_value(args, pre // "slide"), 0)
+            if (len_trim(json_value(args, pre // "mermaid")) == 0) then
+                said = "not drawn: add_diagram needs `mermaid`, the flowchart as text, for example " // &
+                    '"mermaid":"flowchart TD\n  a[Idea] --> b{Works?}\n  b -->|yes| c[Ship]\n  b -->|no| a"'
+                return
+            end if
             call graph_parse(json_value(args, pre // "mermaid"), g, error)
             if (len(error) > 0) then
                 said = "not drawn, the Mermaid text has an error: " // error

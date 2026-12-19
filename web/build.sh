@@ -47,7 +47,19 @@ done
 mkdir -p "$obj/fs/documents" "$obj/fs/usr/share/fonts"
 # Welcome.docx is the synthetic sample of fortooxml (ooxml_sample).
 cp "$here/Welcome.docx" "$obj/fs/documents/Welcome.docx"
-for f in ${FORTOFFICE_WEB_FONTS:-}; do cp "$f" "$obj/fs/usr/share/fonts/"; done
+# The page is public: only openly licensed families may go into it, never
+# fonts installed under a Windows or Office licence.
+for f in ${FORTOFFICE_WEB_FONTS:-}; do
+    fam=$(fc-scan --format '%{family[0]}' "$f" 2>/dev/null)
+    case "$fam" in
+        Carlito | Caladea | Liberation* | DejaVu* | Noto* | STIX* | "Latin Modern"* | "TeX Gyre"* | Gelasio | "Source "*) ;;
+        *)
+            echo "build.sh: $f (family '$fam') is not on the list of openly licensed fonts" >&2
+            exit 1
+            ;;
+    esac
+    cp "$f" "$obj/fs/usr/share/fonts/"
+done
 "$emcc" --target=wasm32-unknown-emscripten -O2 -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=16mb \
     -sEXPORTED_FUNCTIONS=_main,_fortui_web_step,_fortui_web_key,_fortui_web_layer_ptr,_fortui_web_net_deliver \
     -sEXPORTED_RUNTIME_METHODS=HEAPU8,FS \

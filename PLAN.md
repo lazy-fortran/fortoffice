@@ -171,7 +171,7 @@ Not planned: VBA, OLE editing, 3D models and ink from PowerPoint.
 - [ ] Tables (`a:tbl` in graphic frames), backgrounds and picture fills.
 - [ ] Preset geometry for all ECMA-376 preset shapes, from the
       standard's `presetShapeDefinitions.xml`.
-- [ ] Editing of slides (step 5).
+- [ ] Editing of slides (step 5): text done, shapes in O11.
 
 Acceptance: on the reference decks the mean ink score against PowerPoint's
 PDF exceeds OnlyOffice's 0.952 (fortoffice 0.770, LibreOffice 0.906 on
@@ -309,7 +309,7 @@ valid choices. Read-only tools carry `readOnlyHint`, results also come as
 - [x] The table, and all five tools on files without a window: reading,
       finding, rendering and exporting every format, editing Word and
       OpenDocument texts.
-- [ ] Editing slides through `office_edit` (needs fortooxml X5).
+- [x] Editing slide text through `office_edit`, in a window undone as one step.
 - [x] Requests for a file open in a window go to that window, so the edit
       shows at once and undoes as one step. The API is on by default,
       bound to 127.0.0.1 with a token readable only by the user.

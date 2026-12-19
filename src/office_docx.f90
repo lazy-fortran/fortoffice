@@ -802,13 +802,19 @@ contains
         !! The pages again after a change of view or text; the selection is cleared.
         class(docx_kind_t), intent(inout) :: self
         type(ui_measurer_t) :: m
-        call layout_document(self%doc, m, self%lay, self%markup)
+        if (self%slides) then
+            call layout_slides(self%pptx, m, self%lay)
+        else
+            call layout_document(self%doc, m, self%lay, self%markup)
+        end if
         if (allocated(self%order)) deallocate (self%order, self%start)
         call sort_items(self)
         if (size(self%pictures) /= self%lay%n_images) then
             deallocate (self%pictures)
             allocate (self%pictures(self%lay%n_images))
         end if
+        ! a deck's text is edited through the tools only, without a caret
+        if (self%slides) return
         self%anchor = place_t()
         self%focus = place_t()
         call sync(self)
@@ -975,6 +981,17 @@ contains
         type(odt_t) :: odt
         type(ui_measurer_t) :: m
         logical :: as_odt
+        if (self%slides) then
+            if (.not. ends_with(path, ".pptx")) then
+                st = status_fail(STD_ERR_FORMAT, "A presentation is saved as .pptx.")
+                return
+            end if
+            call self%pptx%save(path, st)
+            if (.not. st%ok()) return
+            self%modified = .false.
+            self%path = path
+            return
+        end if
         as_odt = ends_with(path, ".odt")
         select type (doc => self%doc)
         type is (odt_t)
@@ -1279,16 +1296,20 @@ contains
         if (n_from == 0) return
         u = from(n_from)
         n_from = n_from - 1
-        do part = 1, self%doc%part_count()
+        do part = 1, part_count(self)
             if (part_name(self, part) == u%part) exit
         end do
-        if (part > self%doc%part_count()) return
-        call sync(self)
+        if (part > part_count(self)) return
+        if (.not. self%slides) call sync(self)
         call push_undo(to, n_to, u%part, part_xml(self, part), self%focus_para, self%focus_index)
-        call self%doc%restore(u%part, u%text, st)
+        if (self%slides) then
+            call self%pptx%restore(u%part, u%text, st)
+        else
+            call self%doc%restore(u%part, u%text, st)
+        end if
         self%modified = .true.
         call relayout(self)
-        call set_caret(self, u%para, u%index)
+        if (.not. self%slides) call set_caret(self, u%para, u%index)
     end subroutine undo_step
 
     subroutine push_undo(stack, n, part, text, para, index)
@@ -1899,9 +1920,10 @@ contains
         class(docx_kind_t), intent(inout) :: self
         type(undo_t), allocatable, intent(out) :: old(:)
         integer :: k
-        allocate (old(self%doc%part_count()))
+        allocate (old(part_count(self)))
         do k = 1, size(old)
-            call self%doc%part_text(k, old(k)%part, old(k)%text)
+            old(k)%part = part_name(self, k)
+            old(k)%text = part_xml(self, k)
         end do
     end subroutine docx_kind_begin
 
@@ -1914,7 +1936,7 @@ contains
         logical :: changed
         changed = .false.
         do k = 1, size(old)
-            if (k > self%doc%part_count()) exit
+            if (k > part_count(self)) exit
             if (old(k)%text == part_xml(self, k)) cycle
             call push_undo(self%undo, self%n_undo, old(k)%part, old(k)%text, self%focus_para, self%focus_index)
             changed = .true.
@@ -1929,6 +1951,10 @@ contains
         !! The pages again with the caret kept where it was in the document.
         class(docx_kind_t), intent(inout) :: self
         integer :: para, index
+        if (self%slides) then
+            call relayout(self)
+            return
+        end if
         call sync(self)
         para = min(self%focus_para, self%doc%n_paras)
         index = self%focus_index
@@ -2128,15 +2154,32 @@ contains
         class(docx_kind_t), intent(in) :: self
         integer, intent(in) :: part
         character(len=:), allocatable :: text, name
-        call self%doc%part_text(part, name, text)
+        if (self%slides) then
+            call self%pptx%part_text(part, name, text)
+        else
+            call self%doc%part_text(part, name, text)
+        end if
     end function part_xml
 
     function part_name(self, part) result(name)
         class(docx_kind_t), intent(in) :: self
         integer, intent(in) :: part
         character(len=:), allocatable :: text, name
-        call self%doc%part_text(part, name, text)
+        if (self%slides) then
+            call self%pptx%part_text(part, name, text)
+        else
+            call self%doc%part_text(part, name, text)
+        end if
     end function part_name
+
+    integer function part_count(self) result(n)
+        class(docx_kind_t), intent(in) :: self
+        if (self%slides) then
+            n = self%pptx%part_count()
+        else
+            n = self%doc%part_count()
+        end if
+    end function part_count
 
 
     integer function next_size(sz, dir) result(v)

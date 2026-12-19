@@ -94,6 +94,7 @@ program test_office
     call check_top_figure()
     call check_math_spacing()
     call check_slides()
+    call check_slide_gradients()
     call check_sheets()
     call check_selection()
     call check_editing()
@@ -1313,6 +1314,48 @@ contains
         end do
         call check(red_y > 0, "a shape's picture fill over its frame")
     end subroutine check_slides
+
+    subroutine check_slide_gradients()
+        !! A 720 by 540 pt slide whose background runs from red at the top to
+        !! blue at the bottom, a box with a white centre fading to black, and
+        !! a slide with a picture background.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, gradient_t, SHAPE_RECT, doc_add_shape
+        use office_layout, only: ITEM_PATH
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: i, top, foot, inner
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        allocate (d%slides(2), d%sections(0), d%body(0))
+        d%slides(1)%background_gradient = gradient_t(colours=[int(z'FF0000'), int(z'0000FF')], at=[0.0, 1.0], &
+            angle=90.0)
+        d%slides(1)%shapes = [doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=12700_8 * 300, y=12700_8 * 200, &
+            cx=12700_8 * 100, cy=12700_8 * 100, fill=int(z'808080'), gradient=gradient_t(colours=[int(z'FFFFFF'), &
+            0], at=[0.0, 1.0], radial=.true.)))]
+        d%slides(2)%background_image = "ppt/media/sky.png"
+        allocate (d%slides(2)%shapes(0))
+        call layout_slides(d, m, lay)
+        top = 0
+        foot = 0
+        inner = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_PATH .and. lay%items(i)%page == 1) then
+                if (lay%items(i)%y < 1.0e-3 .and. lay%items(i)%w > 719.0) top = lay%items(i)%color
+                if (lay%items(i)%y + lay%items(i)%h > 539.0 .and. lay%items(i)%w > 719.0) foot = lay%items(i)%color
+                ! the last ring, around the box's centre
+                if (lay%items(i)%x > 300.0 .and. lay%items(i)%x < 350.0) inner = lay%items(i)%color
+            end if
+        end do
+        call check(iand(ishft(top, -16), 255) > 240 .and. iand(foot, 255) > 240, &
+            "a linear gradient background from its first stop at the top to its last at the foot")
+        call check(iand(inner, 255) > 240, "a radial gradient's first stop at the centre")
+        i = lay%n_items
+        call check(lay%items(i)%kind == ITEM_IMAGE .and. lay%items(i)%page == 2 .and. abs(lay%items(i)%w - 720.0) &
+            < 1.0e-3 .and. index(lay%images(lay%items(i)%image), "ppt/media/sky.png") == 1, &
+            "a picture background over the whole slide")
+    end subroutine check_slide_gradients
 
     integer function count_on(b, page, text) result(n)
         !! The text items on a page of layout b that read `text`.

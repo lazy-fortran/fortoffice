@@ -16,9 +16,10 @@ static const char *script[] = {
     /* a tool call whose arguments arrive in two pieces */
     "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n"
     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\","
-    "\"function\":{\"name\":\"add_paragraph\",\"arguments\":\"{\\\"text\\\":\\\"Reviewed by \"}}]}}]}\n\n"
+    "\"function\":{\"name\":\"office_edit\",\"arguments\":\"{\\\"edits\\\":[{\\\"op\\\":"
+    "\\\"add_paragraph\\\",\\\"at\\\":\\\"end\\\",\\\"text\\\":\\\"Reviewed by \"}}]}}]}\n\n"
     "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":"
-    "\"Punchy.\\\",\\\"after\\\":-1}\"}}]}}]}\n\n"
+    "\"Punchy.\\\"}]}\"}}]}}]}\n\n"
     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
     "data: [DONE]\n\n",
     /* the answer in words, in two pieces */

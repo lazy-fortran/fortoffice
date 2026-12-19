@@ -2483,7 +2483,7 @@ contains
         asked = ""
         if (st%ok()) asked = transfer(bytes, repeat(" ", size(bytes)))
         call check(index(asked, '"stream":true') > 0 .and. index(asked, 'Coil design review') > 0 .and. &
-            index(asked, '"name":"add_paragraph"') > 0 .and. index(asked, '"role":"tool"') > 0, &
+            index(asked, '"name":"office_edit"') > 0 .and. index(asked, '"role":"tool"') > 0, &
             "the model got the document, the tools and the tool's result")
     end subroutine check_punchy_model
 
@@ -2526,7 +2526,8 @@ contains
         call check(ok .and. len(key) == 32, "the API's address and token in the settings folder")
         if (.not. ok) return
         auth = "Authorization: Bearer " // key // achar(13) // achar(10)
-        call net_fetch(req, url // "/tool?name=add_paragraph", body='{"text":"From outside.","after":-1}', &
+        call net_fetch(req, url // "/tool?name=office_edit", &
+            body='{"edits":[{"op":"add_paragraph","at":"end","text":"From outside."}]}', &
             content_type="application/json", headers=auth)
         call api_wait(req)
         call check(req%status == NET_DONE .and. req%code == 200 .and. index(app_text(), "From outside.") > 0, &
@@ -2543,7 +2544,8 @@ contains
         call check(index(req%body, "Not done") > 0 .and. size(bytes) == size(before), &
             "saving waits for the user's leave")
         call execute_command_line("rm -f " // dir // "/client.out")
-        pid = test_client("add_paragraph" // c_null_char, '{"text":"Via C.","after":-1}' // c_null_char, &
+        pid = test_client("office_edit" // c_null_char, '{"edits":[{"op":"add_paragraph","at":"end",' // &
+            '"text":"Via C."}],"track":true}' // c_null_char, &
             dir // "/client.out" // c_null_char)
         got = ""
         do k = 1, 300
@@ -2557,7 +2559,7 @@ contains
             end if
             call execute_command_line("sleep 0.02")
         end do
-        call check(index(got, "0 ") == 1 .and. index(got, "tracked change") > 0 .and. &
+        call check(index(got, "0 ") == 1 .and. index(got, "added as p") > 0 .and. &
             index(app_text(), achar(10) // "Via C." // achar(10)) > 0, &
             "a C client adds a paragraph through the window: " // got(1:min(len(got), 80)))
         call ui_shutdown()
@@ -2565,7 +2567,8 @@ contains
         call read_file(settings_dir() // "/actions.log", bytes, st)
         log = ""
         if (st%ok()) log = transfer(bytes, repeat(" ", size(bytes)))
-        call check(index(log, "api" // achar(9) // "add_paragraph" // achar(9) // '{"text":"Via C."') > 0, &
+        call check(index(log, "api" // achar(9) // "office_edit" // achar(9) // '{"edits":[{"op":"add_paragraph"') &
+            > 0, &
             "every call is logged with its arguments")
     end subroutine check_api
 
@@ -2636,17 +2639,17 @@ contains
         character(len=:), allocatable :: response, bin, requests
         logical :: is_error
         type(status_t) :: st
-        call office_mcp_action("docx_outline", '{"name":"fortoffice","arguments":{"action":' // &
-            '"docx_outline","path":"' // dir // '/sample.docx"}}', response, is_error)
-        call check(.not. is_error .and. index(response, '"text": "Coil design review"') > 0, &
-            "the MCP action gives the outline")
-        call office_mcp_action("docx_read", '{"arguments":{"action":"docx_read"}}', response, is_error)
-        call check(is_error .and. index(response, "path") > 0, "a missing path is an MCP error")
+        call office_mcp_action("office_read", '{"name":"office_read","arguments":{"file":"' // dir // &
+            '/sample.docx","what":"outline"}}', response, is_error)
+        call check(.not. is_error .and. index(response, "Coil design review") > 0, &
+            "the MCP tool gives the outline")
+        call office_mcp_action("office_read", '{"name":"office_read","arguments":{}}', response, is_error)
+        call check(is_error .and. index(response, "file") > 0, "a missing file is an MCP error")
         bin = binary()
         if (len(bin) == 0) return
         requests = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":' // &
             '"2025-03-26"}}' // achar(10) // '{"jsonrpc":"2.0","id":2,"method":"tools/call",' // &
-            '"params":{"name":"fortoffice","arguments":{"action":"docx_find","path":"' // dir // &
+            '"params":{"name":"office_find","arguments":{"file":"' // dir // &
             '/sample.docx","query":"pears"}}}' // achar(10)
         call write_file(dir // "/mcp.in", str_to_bytes(requests), st)
         call check(run(bin // " mcp < " // dir // "/mcp.in > " // dir // "/mcp.out && grep -q Pears " // &
@@ -2659,8 +2662,9 @@ contains
         character(len=512) :: line
         integer :: u, ios
         path = ""
-        if (.not. run("find build -type f -name fortoffice -perm -u+x 2>/dev/null | grep -v dependencies " // &
-            "| head -1 > " // dir // "/bin.txt")) return
+        ! the newest: other build trees may hold older ones
+        if (.not. run("ls -t $(find build -type f -name fortoffice -perm -u+x 2>/dev/null | grep -v " // &
+            "dependencies) | head -1 > " // dir // "/bin.txt")) return
         open (newunit=u, file=dir // "/bin.txt", status="old", iostat=ios)
         if (ios /= 0) return
         read (u, '(a)', iostat=ios) line

@@ -9,7 +9,6 @@ module office_capi
     use office_cli, only: docx_command
     use office_measure, only: ui_measurer_t
     use office_mcp, only: office_mcp_action
-    use fortstd_json_build, only: json_escape_string
     implicit none
     private
 
@@ -123,8 +122,9 @@ contains
 
     integer(c_int) function c_app_tool(name, arguments, out, cap, needed) &
             bind(C, name="fortoffice_app_tool") result(rc)
-        !! A tool in the running fortoffice window (its local API on), as
-        !! `fortoffice mcp`'s app_tool: its JSON answer.
+        !! An office tool (office_read, office_edit, ...) with its JSON
+        !! arguments, as `fortoffice mcp` runs it: on the file they name, or
+        !! without one on the running window's document; its answer.
         character(kind=c_char), intent(in) :: name(*), arguments(*)
         character(kind=c_char), intent(out) :: out(*)
         integer(c_size_t), value :: cap
@@ -132,8 +132,7 @@ contains
         character(len=:), allocatable :: text
         logical :: failed
         needed = 0
-        call office_mcp_action("app_tool", '{"arguments":{"name":"' // json_escape_string(c_string(name)) // &
-            '","arguments":"' // json_escape_string(c_string(arguments)) // '"}}', text, failed)
+        call office_mcp_action(c_string(name), '{"arguments":' // c_string(arguments) // '}', text, failed)
         if (failed) then
             last_error = text
             rc = ERR_COMMAND

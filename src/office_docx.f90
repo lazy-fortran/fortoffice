@@ -43,7 +43,7 @@ module office_docx
         logical :: tried = .false., ok = .false.
     end type picture_t
 
-    type :: undo_t
+    type, public :: undo_t
         !! A part's text before an edit and the caret then (paragraph, index).
         character(len=:), allocatable :: part, text
         integer :: para = 0, index = 0
@@ -112,7 +112,7 @@ module office_docx
 
     public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
         docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
-        docx_kind_selection, docx_kind_undo_group
+        docx_kind_selection, docx_kind_undo_group, docx_kind_begin, docx_kind_commit
 
 contains
 
@@ -1793,10 +1793,7 @@ contains
         pa = min(self%anchor_para, self%focus_para)
         pb = max(self%anchor_para, self%focus_para)
         if (.not. all .and. pa == 0) return
-        allocate (old(self%doc%part_count()))
-        do k = 1, size(old)
-            call self%doc%part_text(k, old(k)%part, old(k)%text)
-        end do
+        call docx_kind_begin(self, old)
         if (all) then
             call self%doc%review(accept, 0, 0, st)
         else
@@ -1806,16 +1803,40 @@ contains
             self%message = st%message
             return
         end if
-        ! every part that changed is one entry; undo restores them in turn
+        call docx_kind_commit(self, old)
+    end subroutine review
+
+    subroutine docx_kind_begin(self, old)
+        !! The parts' text before edits made through the document's
+        !! interface; docx_kind_commit makes them undoable.
+        class(docx_kind_t), intent(inout) :: self
+        type(undo_t), allocatable, intent(out) :: old(:)
+        integer :: k
+        allocate (old(self%doc%part_count()))
+        do k = 1, size(old)
+            call self%doc%part_text(k, old(k)%part, old(k)%text)
+        end do
+    end subroutine docx_kind_begin
+
+    subroutine docx_kind_commit(self, old)
+        !! The edits since docx_kind_begin as undo entries, one per changed
+        !! part, which undo restores in turn; the pages laid out again.
+        class(docx_kind_t), intent(inout) :: self
+        type(undo_t), intent(in) :: old(:)
+        integer :: k
+        logical :: changed
+        changed = .false.
         do k = 1, size(old)
             if (k > self%doc%part_count()) exit
             if (old(k)%text == part_xml(self, k)) cycle
             call push_undo(self%undo, self%n_undo, old(k)%part, old(k)%text, self%focus_para, self%focus_index)
+            changed = .true.
         end do
+        if (.not. changed) return
         self%n_redo = 0
         self%modified = .true.
         call relayout_kept(self)
-    end subroutine review
+    end subroutine docx_kind_commit
 
     subroutine relayout_kept(self)
         !! The pages again with the caret kept where it was in the document.

@@ -1,0 +1,1029 @@
+module office_tools
+    !! The office tools for agents: read, find, edit, render and export any
+    !! document the window opens. One table gives their names, descriptions
+    !! and input schemas to MCP, to Punchy and to the window's HTTP API, and
+    !! tool_run runs them on a window's document; tool_run_file opens a file,
+    !! runs a tool and saves what it edited.
+    !!
+    !! Paragraphs are addressed as p12, their number in the document, and
+    !! ranges as p12-p15. Reading lists every paragraph with its address, so
+    !! an agent reads, then edits by address, and each edit answers with the
+    !! paragraphs it changed as they read afterwards.
+    use fortstd, only: status_t
+    use fortdoc, only: document_t, editable_t, edit_place_t, doc_para_text, doc_place_at, PROP_BOLD, &
+        PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
+        PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
+        CHANGE_INSERT, CHANGE_DELETE
+    use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit
+    use office_punchy_brain, only: json_value
+    use office_layout, only: layout_builds, layout_t
+    use office_pdf, only: export_pdf
+    use office_render, only: render_pages
+    implicit none
+    private
+
+    public :: N_TOOLS, tool_name, tool_description, tool_schema, tool_annotations, tool_run, tool_run_file, &
+        tools_openai, tool_edits
+
+    integer, parameter :: N_TOOLS = 5
+    character(len=*), parameter :: NL = achar(10)
+
+contains
+
+    ! --- the table ------------------------------------------------------------------------------
+
+    function tool_name(k) result(s)
+        integer, intent(in) :: k
+        character(len=:), allocatable :: s
+        select case (k)
+        case (1); s = "office_read"
+        case (2); s = "office_find"
+        case (3); s = "office_edit"
+        case (4); s = "office_render"
+        case default; s = "office_export"
+        end select
+    end function tool_name
+
+    function tool_description(k) result(s)
+        integer, intent(in) :: k
+        character(len=:), allocatable :: s
+        select case (k)
+        case (1)
+            s = "Read a Word, OpenDocument, PowerPoint or Excel document. what=info gives its kind, pages, " // &
+                "slides and paragraphs; what=outline its headings or slide titles; what=text its paragraphs, " // &
+                "each with its address (p12) that office_edit takes, slides under their slide and shape; " // &
+                "what=changes its tracked changes. Read text in pages with offset and limit (paragraphs); " // &
+                "detailed=true adds styles, formatting and the click a slide paragraph appears on."
+        case (2)
+            s = "Find text in a document (ignoring case unless case_sensitive): each match with its paragraph's " // &
+                "address and the words around it. Use it to locate what to edit instead of reading everything."
+        case (3)
+            s = "Edit a document with a list of edits applied in order as one step (one undo in the window). " // &
+                "Each edit has an op and the paragraph `at` (p12, a range p12-p15, start or end of the main " // &
+                "text): set_text (the " // &
+                "paragraph's text becomes `text`), insert (`text` at `offset`, default the end), replace " // &
+                "(`find` by `replace`, in `at` or everywhere), delete (the paragraphs, or only `find` in them), " // &
+                "add_paragraph (`text` after `at`, or before it with before=true, optional `style`), format " // &
+                "(bold, italic, underline, strike as true/false, size in points, color and highlight as RRGGBB, " // &
+                "font, on the paragraphs or only on `find`), paragraph (align left|center|right|justify, " // &
+                "style, space_before, space_after and indents in points, line as a multiple, list " // &
+                "bullet|number|none), review (accept=true or false the tracked changes in `at`, all without " // &
+                "`at`). track=true records the edits as tracked changes. The answer gives each edit's result " // &
+                "and the changed paragraphs as they now read; check them. Addresses after an added or deleted " // &
+                "paragraph shift, so read again before further edits there. Slides are read-only for now."
+        case (4)
+            s = "Render pages or slides as PNG images to look at the layout: their paths are returned. " // &
+                "pages is a range like 1-3 (default the first three)."
+        case default
+            s = "Export a document as PDF to `out` (default next to the file). builds=true prints a slide " // &
+                "with builds as one page per click."
+        end select
+    end function tool_description
+
+    function tool_schema(k, with_file) result(s)
+        !! The JSON Schema of tool k's arguments; without `file` for a
+        !! window's own document (Punchy).
+        integer, intent(in) :: k
+        logical, intent(in) :: with_file
+        character(len=:), allocatable :: s, props, req
+        props = ""
+        req = ""
+        if (with_file) then
+            props = '"file":{"type":"string","description":"Absolute path of a .docx, .odt, .pptx, .xlsx or ' // &
+                '.ods file"},'
+            req = '"file"'
+        end if
+        select case (k)
+        case (1)
+            props = props // '"what":{"type":"string","enum":["info","outline","text","changes"],' // &
+                '"description":"What to read; default text"},' // &
+                '"range":{"type":"string","description":"Only these paragraphs, as p10-p40"},' // &
+                '"offset":{"type":"integer","description":"Paragraphs to skip; default 0"},' // &
+                '"limit":{"type":"integer","description":"Paragraphs to read; default 200"},' // &
+                '"detailed":{"type":"boolean","description":"Styles, formatting and builds too"}'
+        case (2)
+            props = props // '"query":{"type":"string","description":"The text to find"},' // &
+                '"case_sensitive":{"type":"boolean"},' // &
+                '"limit":{"type":"integer","description":"Matches to list; default 50"}'
+            req = join(req, '"query"')
+        case (3)
+            props = props // '"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{' // &
+                '"op":{"type":"string","enum":["set_text","insert","replace","delete","add_paragraph",' // &
+                '"format","paragraph","review"]},' // &
+                '"at":{"type":"string","description":"Paragraph address p12, range p12-p15, start or end"},' // &
+                '"text":{"type":"string"},"offset":{"type":"integer"},' // &
+                '"find":{"type":"string"},"replace":{"type":"string"},"before":{"type":"boolean"},' // &
+                '"style":{"type":"string"},"bold":{"type":"boolean"},"italic":{"type":"boolean"},' // &
+                '"underline":{"type":"boolean"},"strike":{"type":"boolean"},"size":{"type":"number"},' // &
+                '"color":{"type":"string"},"highlight":{"type":"string"},"font":{"type":"string"},' // &
+                '"align":{"type":"string","enum":["left","center","right","justify"]},' // &
+                '"space_before":{"type":"number"},"space_after":{"type":"number"},"line":{"type":"number"},' // &
+                '"indent_left":{"type":"number"},"indent_right":{"type":"number"},' // &
+                '"indent_first":{"type":"number"},"list":{"type":"string","enum":["bullet","number","none"]},' // &
+                '"accept":{"type":"boolean"}},"required":["op"]}},' // &
+                '"track":{"type":"boolean","description":"Record the edits as tracked changes"}'
+            if (with_file) props = props // ',"dry_run":{"type":"boolean","description":"Report the edits ' // &
+                'without saving"}'
+            req = join(req, '"edits"')
+        case (4)
+            props = props // '"pages":{"type":"string","description":"Pages or slides, as 1-3"},' // &
+                '"dpi":{"type":"number","description":"Resolution; default 96"}'
+        case default
+            props = props // '"to":{"type":"string","enum":["pdf"]},"out":{"type":"string"},' // &
+                '"builds":{"type":"boolean","description":"A page per click of a slide'' builds"}'
+        end select
+        if (len(props) > 0) then
+            if (props(len(props):len(props)) == ",") props = props(1:len(props) - 1)
+        end if
+        s = '{"type":"object","properties":{' // props // '},"required":[' // req // '],' // &
+            '"additionalProperties":false}'
+    contains
+        function join(a, b) result(c)
+            character(*), intent(in) :: a, b
+            character(len=:), allocatable :: c
+            if (len(a) == 0) then
+                c = b
+            else
+                c = a // "," // b
+            end if
+        end function join
+    end function tool_schema
+
+    function tool_annotations(k) result(s)
+        !! MCP's hints: reading, finding and rendering change nothing.
+        integer, intent(in) :: k
+        character(len=:), allocatable :: s
+        select case (k)
+        case (1, 2, 4)
+            s = '{"readOnlyHint":true,"openWorldHint":false}'
+        case (3)
+            s = '{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}'
+        case default
+            s = '{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}'
+        end select
+    end function tool_annotations
+
+    function tools_openai() result(s)
+        !! The tools for a window's own document as OpenAI-style function
+        !! tools (Punchy's model), without the file argument.
+        character(len=:), allocatable :: s
+        integer :: k
+        s = ""
+        do k = 1, N_TOOLS
+            if (k > 1) s = s // ","
+            s = s // '{"type":"function","function":{"name":"' // tool_name(k) // '","description":' // &
+                quoted(tool_description(k)) // ',"parameters":' // tool_schema(k, .false.) // '}}'
+        end do
+    end function tools_openai
+
+    ! --- running them -------------------------------------------------------------------------
+
+    subroutine tool_run(d, name, args, author, out, is_error, edited)
+        !! Tool `name` with JSON `args` on the opened document d; edits by
+        !! `author` when tracked, one undo step. `edited` when d changed.
+        type(docx_kind_t), intent(inout) :: d
+        character(*), intent(in) :: name, args, author
+        character(len=:), allocatable, intent(out) :: out
+        logical, intent(out) :: is_error, edited
+        type(undo_t), allocatable :: old(:)
+        is_error = .false.
+        edited = .false.
+        select case (name)
+        case ("office_read")
+            out = read_doc(d, args)
+        case ("office_find")
+            out = find_in(d, args)
+        case ("office_edit")
+            if (d%slides .or. d%book .or. d%odf .or. .not. allocated(d%doc)) then
+                out = "This document cannot be edited yet: Word and OpenDocument texts can; slides and " // &
+                    "sheets are read, found, rendered and exported."
+                is_error = .true.
+                return
+            end if
+            call docx_kind_begin(d, old)
+            call tool_edits(d%doc, args, author, out, is_error, edited)
+            if (edited) call docx_kind_commit(d, old)
+        case ("office_render")
+            out = render(d, args, is_error)
+        case ("office_export")
+            out = export(d, args, is_error)
+        case default
+            out = "No tool " // name // "; the tools are office_read, office_find, office_edit, office_render " // &
+                "and office_export."
+            is_error = .true.
+        end select
+    end subroutine tool_run
+
+    subroutine tool_run_file(name, args, out, is_error)
+        !! Tool `name` on the file its arguments name: opened, run, and
+        !! saved when it edited (not on a dry run).
+        character(*), intent(in) :: name, args
+        character(len=:), allocatable, intent(out) :: out
+        logical, intent(out) :: is_error
+        type(docx_kind_t) :: d
+        type(status_t) :: st
+        character(len=:), allocatable :: path
+        logical :: edited
+        is_error = .true.
+        path = json_value(args, "file")
+        if (len_trim(path) == 0) then
+            out = "Missing argument file: the absolute path of the document."
+            return
+        end if
+        call d%open(path, st)
+        if (.not. st%ok()) then
+            out = "Cannot open " // path // ": " // st%message
+            return
+        end if
+        d%spelling = .false.
+        call tool_run(d, name, args, "Agent", out, is_error, edited)
+        if (.not. edited .or. is_error) return
+        if (json_value(args, "dry_run") == "true") then
+            out = out // NL // "(dry run: not saved)"
+            return
+        end if
+        call d%save(path, st)
+        if (.not. st%ok()) then
+            out = out // NL // "Not saved: " // st%message
+            is_error = .true.
+        end if
+    end subroutine tool_run_file
+
+    ! --- reading ------------------------------------------------------------------------------
+
+    function read_doc(d, args) result(out)
+        type(docx_kind_t), intent(in) :: d
+        character(*), intent(in) :: args
+        character(len=:), allocatable :: out, what
+        what = json_value(args, "what")
+        if (len(what) == 0) what = "text"
+        if (d%slides) then
+            out = read_slides(d, args, what)
+        else if (d%book .or. d%odf .or. .not. allocated(d%doc)) then
+            out = "A workbook of " // itoa(size(d%lay%pages)) // " printed pages; office_render and " // &
+                "office_export show it. Reading its cells comes with the sheet editor."
+        else
+            out = read_text(d%doc, args, what, size(d%lay%pages))
+        end if
+    end function read_doc
+
+    function read_text(e, args, what, pages) result(out)
+        class(editable_t), intent(in) :: e
+        character(*), intent(in) :: args, what
+        integer, intent(in) :: pages
+        character(len=:), allocatable :: out
+        integer :: k, a, b, first, n, limit, shown, ins, del
+        logical :: detailed
+        detailed = json_value(args, "detailed") == "true"
+        select case (what)
+        case ("info")
+            ins = 0
+            del = 0
+            do k = 1, e%n_runs
+                if (e%runs(k)%change == CHANGE_INSERT) ins = ins + 1
+                if (e%runs(k)%change == CHANGE_DELETE) del = del + 1
+            end do
+            out = "A text document of " // itoa(pages) // " pages and " // itoa(count_main(e)) // &
+                " paragraphs (p1-p" // itoa(e%n_paras) // " with headers, notes and cells); " // &
+                itoa(ins) // " tracked insertions and " // itoa(del) // " tracked deletions."
+        case ("outline")
+            out = ""
+            do k = 1, e%n_paras
+                if (e%paras(k)%part /= 1 .or. e%paras(k)%level < 0) cycle
+                out = out // repeat("  ", e%paras(k)%level) // "p" // itoa(k) // ": " // &
+                    clip(doc_para_text(e, k), 120) // NL
+            end do
+            if (len(out) == 0) out = "No headings."
+        case ("changes")
+            out = ""
+            do k = 1, e%n_paras
+                if (.not. any(e%runs(e%paras(k)%first_run:e%paras(k)%first_run + e%paras(k)%n_runs - 1)%change &
+                    /= 0)) cycle
+                out = out // "p" // itoa(k) // ": " // changes_of(e, k) // NL
+            end do
+            if (len(out) == 0) out = "No tracked changes."
+        case default
+            call range_of(json_value(args, "range"), e%n_paras, a, b)
+            first = int_or(json_value(args, "offset"), 0)
+            limit = int_or(json_value(args, "limit"), 200)
+            out = ""
+            n = 0
+            shown = 0
+            do k = a, b
+                if (e%paras(k)%part /= 1 .and. len(json_value(args, "range")) == 0) cycle
+                n = n + 1
+                if (n <= first) cycle
+                if (shown >= limit) then
+                    out = out // "... more paragraphs: read on with offset=" // itoa(n - 1) // NL
+                    exit
+                end if
+                shown = shown + 1
+                out = out // "p" // itoa(k) // describe(e, k, detailed) // ": " // doc_para_text(e, k) // NL
+            end do
+            if (len(out) == 0) out = "No paragraphs there."
+        end select
+    end function read_text
+
+    function describe(e, k, detailed) result(s)
+        !! A paragraph's style, list label and formatting in brackets.
+        class(document_t), intent(in) :: e
+        integer, intent(in) :: k
+        logical, intent(in) :: detailed
+        character(len=:), allocatable :: s
+        integer :: r
+        s = ""
+        if (e%paras(k)%level >= 0) s = s // " heading " // itoa(e%paras(k)%level + 1)
+        if (allocated(e%paras(k)%label)) then
+            if (len(e%paras(k)%label) > 0) s = s // " list " // e%paras(k)%label
+        end if
+        if (detailed) then
+            if (len_trim(e%paras(k)%pp%style) > 0) s = s // " style " // trim(e%paras(k)%pp%style)
+            r = e%paras(k)%first_run
+            if (e%paras(k)%n_runs > 0) then
+                s = s // " " // itoa(e%runs(r)%rp%size / 2) // " pt"
+                if (e%runs(r)%rp%bold == 1) s = s // " bold"
+                if (e%runs(r)%rp%italic == 1) s = s // " italic"
+                if (len_trim(e%runs(r)%rp%font) > 0) s = s // " " // trim(e%runs(r)%rp%font)
+            end if
+            if (e%paras(k)%appear > 0) s = s // " click " // itoa(e%paras(k)%appear)
+        end if
+        if (len(s) > 0) s = " [" // s(2:) // "]"
+    end function describe
+
+    function read_slides(d, args, what) result(out)
+        type(docx_kind_t), intent(in) :: d
+        character(*), intent(in) :: args, what
+        character(len=:), allocatable :: out, title
+        integer :: s, j, sh, b, q, steps
+        logical :: detailed
+        detailed = json_value(args, "detailed") == "true"
+        out = ""
+        associate (p => d%pptx)
+            if (.not. allocated(p%slides)) then
+                out = "No slides."
+                return
+            end if
+            select case (what)
+            case ("info")
+                steps = sum(p%slides(:)%steps)
+                out = "A presentation of " // itoa(size(p%slides)) // " slides (" // &
+                    itoa(count(p%slides(:)%hidden)) // " hidden), " // itoa(p%n_paras) // &
+                    " paragraphs and " // itoa(steps) // " clicks of builds; " // &
+                    itoa(nint(real(p%slide_w) / 12700.0)) // " by " // itoa(nint(real(p%slide_h) / 12700.0)) // " pt."
+            case ("outline", "text", "changes")
+                do s = 1, size(p%slides)
+                    title = ""
+                    out = out // "Slide " // itoa(s)
+                    if (p%slides(s)%hidden) out = out // " (hidden)"
+                    if (p%slides(s)%steps > 0) out = out // ", " // itoa(p%slides(s)%steps) // " clicks"
+                    if (what == "outline") then
+                        do j = 1, size(p%slides(s)%shapes)
+                            sh = p%slides(s)%shapes(j)
+                            if (index(p%shapes(sh)%name, "Title") == 0 .and. index(p%shapes(sh)%name, "Titel") == 0) &
+                                cycle
+                            if (size(p%shapes(sh)%blocks) == 0) cycle
+                            q = p%blocks(p%shapes(sh)%blocks(1))%index
+                            title = doc_para_text(p, q)
+                            exit
+                        end do
+                        out = out // ": " // clip(title, 120) // NL
+                        cycle
+                    end if
+                    out = out // NL
+                    do j = 1, size(p%slides(s)%shapes)
+                        sh = p%slides(s)%shapes(j)
+                        if (size(p%shapes(sh)%blocks) == 0) cycle
+                        out = out // "  " // trim(p%shapes(sh)%name)
+                        if (detailed .and. p%shapes(sh)%appear > 0) out = out // " (click " // &
+                            itoa(p%shapes(sh)%appear) // ")"
+                        out = out // NL
+                        do b = 1, size(p%shapes(sh)%blocks)
+                            q = p%blocks(p%shapes(sh)%blocks(b))%index
+                            if (len(doc_para_text(p, q)) == 0) cycle
+                            out = out // "    p" // itoa(q) // describe(p, q, detailed) // ": " // &
+                                doc_para_text(p, q) // NL
+                        end do
+                    end do
+                end do
+            end select
+        end associate
+    end function read_slides
+
+    function find_in(d, args) result(out)
+        type(docx_kind_t), intent(in) :: d
+        character(*), intent(in) :: args
+        character(len=:), allocatable :: out, q
+        integer :: limit
+        q = json_value(args, "query")
+        if (len(q) == 0) then
+            out = "Missing argument query."
+            return
+        end if
+        limit = int_or(json_value(args, "limit"), 50)
+        if (d%slides) then
+            out = matches(d%pptx, q, json_value(args, "case_sensitive") == "true", limit)
+        else if (allocated(d%doc) .and. .not. (d%book .or. d%odf)) then
+            out = matches(d%doc, q, json_value(args, "case_sensitive") == "true", limit)
+        else
+            out = "Finding in workbooks comes with the sheet editor."
+        end if
+    end function find_in
+
+    function matches(e, q, exact, limit) result(out)
+        class(document_t), intent(in) :: e
+        character(*), intent(in) :: q
+        logical, intent(in) :: exact
+        integer, intent(in) :: limit
+        character(len=:), allocatable :: out, t, tl, ql
+        integer :: k, at, from, n
+        out = ""
+        n = 0
+        ql = q
+        if (.not. exact) ql = lower(q)
+        do k = 1, e%n_paras
+            t = doc_para_text(e, k)
+            tl = t
+            if (.not. exact) tl = lower(t)
+            from = 1
+            do
+                at = index(tl(from:), ql)
+                if (at == 0) exit
+                at = at + from - 1
+                n = n + 1
+                if (n <= limit) out = out // "p" // itoa(k) // " at " // itoa(at - 1) // ": ..." // &
+                    t(max(1, at - 40):min(len(t), at + len(q) + 39)) // "..." // NL
+                from = at + max(1, len(q))
+                if (from > len(tl)) exit
+            end do
+        end do
+        if (n == 0) then
+            out = "Not found: " // q
+        else if (n > limit) then
+            out = out // itoa(n - limit) // " more matches; narrow the query."
+        end if
+    end function matches
+
+    ! --- editing ------------------------------------------------------------------------------
+
+    subroutine tool_edits(e, args, author, out, is_error, edited)
+        !! The edits of `args` on e in order; the first that fails stops the
+        !! rest. `author` marks them when track=true.
+        class(editable_t), intent(inout) :: e
+        character(*), intent(in) :: args, author
+        character(len=:), allocatable, intent(out) :: out
+        logical, intent(out) :: is_error, edited
+        character(len=:), allocatable :: op, pre, said, who
+        logical, allocatable :: touched(:)
+        integer :: j, k, n
+        out = ""
+        is_error = .false.
+        edited = .false.
+        who = ""
+        if (json_value(args, "track") == "true") who = author
+        n = 0
+        do while (len(json_value(args, "edits." // itoa(n) // ".op")) > 0)
+            n = n + 1
+        end do
+        if (n == 0) then
+            out = "No edits: pass edits as a list of objects with an op, as " // &
+                '[{"op":"set_text","at":"p3","text":"New text"}].'
+            is_error = .true.
+            return
+        end if
+        allocate (touched(0))
+        do j = 0, n - 1
+            pre = "edits." // itoa(j) // "."
+            op = json_value(args, pre // "op")
+            call one_edit(e, args, pre, op, who, said, touched, is_error)
+            out = out // itoa(j + 1) // ". " // op // ": " // said // NL
+            if (is_error) then
+                if (j < n - 1) out = out // "The remaining " // itoa(n - 1 - j) // " edits were not made." // NL
+                exit
+            end if
+            edited = .true.
+        end do
+        if (any(touched)) then
+            out = out // "Now:" // NL
+            do k = 1, min(size(touched), e%n_paras)
+                if (touched(k)) out = out // "p" // itoa(k) // ": " // clip(doc_para_text(e, k), 300) // NL
+            end do
+        end if
+    end subroutine tool_edits
+
+    subroutine one_edit(e, args, pre, op, who, said, touched, failed)
+        class(editable_t), intent(inout) :: e
+        character(*), intent(in) :: args, pre, op, who
+        character(len=:), allocatable, intent(out) :: said
+        logical, allocatable, intent(inout) :: touched(:)
+        logical, intent(out) :: failed
+        type(status_t) :: st
+        character(len=:), allocatable :: at, text, find
+        integer :: a, b, k, n, off
+        failed = .true.
+        at = json_value(args, pre // "at")
+        text = json_value(args, pre // "text")
+        find = json_value(args, pre // "find")
+        a = 0
+        b = 0
+        ! the main text's first and last paragraphs by name
+        if (at == "start" .or. at == "end") then
+            do k = 1, e%n_paras
+                if (e%paras(k)%part /= 1) cycle
+                if (a == 0) a = k
+                b = k
+            end do
+            if (at == "start") b = a
+            if (at == "end") a = b
+            at = "p" // itoa(a)
+        end if
+        if (len(at) > 0) then
+            call range_of(at, e%n_paras, a, b)
+            if (a < 1 .or. b < a) then
+                said = "no paragraph " // at // "; the paragraphs are p1-p" // itoa(e%n_paras)
+                return
+            end if
+        else if (op /= "review" .and. op /= "replace") then
+            said = "missing at, the paragraph as p12 (office_read or office_find give addresses)"
+            return
+        end if
+        select case (op)
+        case ("set_text")
+            do k = a, b
+                if (k == a) then
+                    call replace_span(e, k, 0, len(doc_para_text(e, k)), text, who, st)
+                else
+                    call replace_span(e, k, 0, len(doc_para_text(e, k)), "", who, st)
+                end if
+                if (.not. st%ok()) exit
+                call mark(k)
+            end do
+            said = "done"
+        case ("insert")
+            off = int_or(json_value(args, pre // "offset"), -1)
+            if (off < 0 .or. off > len(doc_para_text(e, a))) off = len(doc_para_text(e, a))
+            call replace_span(e, a, off, off, text, who, st)
+            call mark(a)
+            said = "done"
+        case ("replace")
+            if (len(find) == 0) then
+                said = "missing find, the text to replace"
+                return
+            end if
+            if (a == 0) then
+                a = 1
+                b = e%n_paras
+            end if
+            n = 0
+            do k = a, b
+                call replace_all(e, k, find, json_value(args, pre // "replace"), who, n, st)
+                if (.not. st%ok()) exit
+            end do
+            said = itoa(n) // " replaced"
+            if (n == 0) said = "not found: " // find
+        case ("delete")
+            if (len(find) > 0) then
+                n = 0
+                do k = a, b
+                    call replace_all(e, k, find, "", who, n, st)
+                    if (.not. st%ok()) exit
+                end do
+                said = itoa(n) // " deleted"
+            else
+                call delete_paras(e, a, b, who, st)
+                said = "deleted p" // itoa(a)
+                if (b > a) said = said // "-p" // itoa(b)
+                said = said // "; later paragraphs moved up by " // itoa(b - a + 1)
+            end if
+        case ("add_paragraph")
+            if (json_value(args, pre // "before") == "true") then
+                k = a
+                call split_at(e, a, 0, who, st)
+            else
+                k = b + 1
+                call split_at(e, b, len(doc_para_text(e, b)), who, st)
+            end if
+            if (st%ok() .and. len(text) > 0) call replace_span(e, k, 0, len(doc_para_text(e, k)), text, who, st)
+            if (st%ok() .and. len(json_value(args, pre // "style")) > 0) &
+                call e%para_style(k, json_value(args, pre // "style"), st)
+            call mark(k)
+            said = "added as p" // itoa(k) // "; later paragraphs moved down by 1"
+        case ("format")
+            call format_paras(e, args, pre, a, b, find, st, n)
+            do k = a, b
+                call mark(k)
+            end do
+            said = "done"
+            if (n == 0 .and. len(find) > 0) said = "not found: " // find
+        case ("paragraph")
+            call paragraph_props(e, args, pre, a, b, st)
+            do k = a, b
+                call mark(k)
+            end do
+            said = "done"
+        case ("review")
+            if (a == 0) then
+                call e%review(json_value(args, pre // "accept") /= "false", 0, 0, st)
+            else
+                call e%review(json_value(args, pre // "accept") /= "false", a, b, st)
+            end if
+            said = merge("accepted", "rejected", json_value(args, pre // "accept") /= "false")
+        case default
+            said = "no op " // op // "; the ops are set_text, insert, replace, delete, add_paragraph, " // &
+                "format, paragraph and review"
+            return
+        end select
+        if (.not. st%ok()) then
+            said = "failed: " // st%message
+            return
+        end if
+        failed = .false.
+    contains
+        subroutine mark(k)
+            integer, intent(in) :: k
+            logical, allocatable :: grown(:)
+            if (k < 1) return
+            if (k > size(touched)) then
+                allocate (grown(max(k, e%n_paras)))
+                grown = .false.
+                grown(1:size(touched)) = touched
+                call move_alloc(grown, touched)
+            end if
+            touched(k) = .true.
+        end subroutine mark
+    end subroutine one_edit
+
+    subroutine replace_span(e, k, i0, i1, text, who, st)
+        !! Bytes i0..i1 of paragraph k's text replaced by `text`.
+        class(editable_t), intent(inout) :: e
+        integer, intent(in) :: k, i0, i1
+        character(*), intent(in) :: text, who
+        type(status_t), intent(out) :: st
+        st = status_t()
+        if (i1 > i0) then
+            if (len(who) > 0) then
+                call e%delete(doc_place_at(e, k, i0), doc_place_at(e, k, i1), st, author=who)
+            else
+                call e%delete(doc_place_at(e, k, i0), doc_place_at(e, k, i1), st)
+            end if
+            if (.not. st%ok()) return
+        end if
+        if (len(text) == 0) return
+        if (len(who) > 0) then
+            call e%insert(doc_place_at(e, k, i0), text, st, author=who)
+        else
+            call e%insert(doc_place_at(e, k, i0), text, st)
+        end if
+    end subroutine replace_span
+
+    subroutine replace_all(e, k, find, by, who, n, st)
+        !! Every `find` in paragraph k replaced by `by`, from the end so that
+        !! the earlier places stay; n counts them.
+        class(editable_t), intent(inout) :: e
+        integer, intent(in) :: k
+        character(*), intent(in) :: find, by, who
+        integer, intent(inout) :: n
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: t
+        integer, allocatable :: at(:)
+        integer :: from, p, j
+        st = status_t()
+        t = doc_para_text(e, k)
+        allocate (at(0))
+        from = 1
+        do
+            p = index(t(from:), find)
+            if (p == 0) exit
+            at = [at, from + p - 1]
+            from = from + p - 1 + len(find)
+            if (from > len(t)) exit
+        end do
+        do j = size(at), 1, -1
+            call replace_span(e, k, at(j) - 1, at(j) - 1 + len(find), by, who, st)
+            if (.not. st%ok()) return
+            n = n + 1
+        end do
+    end subroutine replace_all
+
+    subroutine split_at(e, k, i, who, st)
+        class(editable_t), intent(inout) :: e
+        integer, intent(in) :: k, i
+        character(*), intent(in) :: who
+        type(status_t), intent(out) :: st
+        if (len(who) > 0) then
+            call e%split(doc_place_at(e, k, i), st, author=who)
+        else
+            call e%split(doc_place_at(e, k, i), st)
+        end if
+    end subroutine split_at
+
+    subroutine delete_paras(e, a, b, who, st)
+        !! Paragraphs a..b with their marks: from a's start to the next
+        !! paragraph's start, or from the previous one's end for the last.
+        class(editable_t), intent(inout) :: e
+        integer, intent(in) :: a, b
+        character(*), intent(in) :: who
+        type(status_t), intent(out) :: st
+        type(edit_place_t) :: from, to
+        if (b < e%n_paras .and. e%paras(min(b + 1, e%n_paras))%part == e%paras(a)%part) then
+            from = doc_place_at(e, a, 0)
+            to = doc_place_at(e, b + 1, 0)
+        else if (a > 1) then
+            from = doc_place_at(e, a - 1, len(doc_para_text(e, a - 1)))
+            to = doc_place_at(e, b, len(doc_para_text(e, b)))
+        else
+            from = doc_place_at(e, a, 0)
+            to = doc_place_at(e, b, len(doc_para_text(e, b)))
+        end if
+        if (len(who) > 0) then
+            call e%delete(from, to, st, author=who)
+        else
+            call e%delete(from, to, st)
+        end if
+    end subroutine delete_paras
+
+    subroutine format_paras(e, args, pre, a, b, find, st, n)
+        !! The run properties an edit names on paragraphs a..b, or on the
+        !! places of `find` in them; n counts those places.
+        class(editable_t), intent(inout) :: e
+        character(*), intent(in) :: args, pre, find
+        integer, intent(in) :: a, b
+        type(status_t), intent(out) :: st
+        integer, intent(out) :: n
+        character(len=16), parameter :: NAMES(8) = [character(16) :: "bold", "italic", "underline", "strike", &
+            "size", "color", "highlight", "font"]
+        integer, parameter :: PROPS(8) = [PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, &
+            PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT]
+        character(len=:), allocatable :: v, t
+        integer :: j, k, p, from
+        st = status_t()
+        n = 0
+        do j = 1, size(NAMES)
+            v = json_value(args, pre // trim(NAMES(j)))
+            if (len(v) == 0) cycle
+            if (j <= 4) v = merge("   ", "off", v == "true")
+            if (j == 6 .or. j == 7) then
+                if (v(1:1) == "#") v = v(2:)
+            end if
+            v = trim(v)
+            do k = a, b
+                t = doc_para_text(e, k)
+                if (len(find) == 0) then
+                    if (len(t) == 0) cycle
+                    call e%format(doc_place_at(e, k, 0), doc_place_at(e, k, len(t)), PROPS(j), v, st)
+                    if (.not. st%ok()) return
+                    cycle
+                end if
+                from = 1
+                do
+                    p = index(t(from:), find)
+                    if (p == 0) exit
+                    p = from + p - 1
+                    call e%format(doc_place_at(e, k, p - 1), doc_place_at(e, k, p - 1 + len(find)), PROPS(j), &
+                        v, st)
+                    if (.not. st%ok()) return
+                    if (j == 1 .or. len(find) > 0) n = n + 1
+                    from = p + len(find)
+                    if (from > len(t)) exit
+                end do
+            end do
+        end do
+    end subroutine format_paras
+
+    subroutine paragraph_props(e, args, pre, a, b, st)
+        class(editable_t), intent(inout) :: e
+        character(*), intent(in) :: args, pre
+        integer, intent(in) :: a, b
+        type(status_t), intent(out) :: st
+        character(len=16), parameter :: NAMES(7) = [character(16) :: "align", "indent_left", "indent_right", &
+            "indent_first", "space_before", "space_after", "line"]
+        integer, parameter :: PROPS(7) = [PARA_ALIGN, PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, &
+            PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE]
+        character(len=:), allocatable :: v
+        integer :: j, k
+        st = status_t()
+        v = json_value(args, pre // "style")
+        if (len(v) > 0) then
+            do k = a, b
+                call e%para_style(k, v, st)
+                if (.not. st%ok()) return
+            end do
+        end if
+        do j = 1, size(NAMES)
+            v = json_value(args, pre // trim(NAMES(j)))
+            if (len(v) == 0) cycle
+            do k = a, b
+                call e%para_prop(k, PROPS(j), v, st)
+                if (.not. st%ok()) return
+            end do
+        end do
+        v = json_value(args, pre // "list")
+        if (v == "none") then
+            call e%list(a, b, "", st)
+        else if (len(v) > 0) then
+            call e%list(a, b, v, st)
+        end if
+    end subroutine paragraph_props
+
+    ! --- looking and exporting ----------------------------------------------------------------
+
+    function render(d, args, failed) result(out)
+        type(docx_kind_t), intent(in) :: d
+        character(*), intent(in) :: args
+        logical, intent(out) :: failed
+        character(len=:), allocatable :: out, dir
+        type(status_t) :: st
+        real :: dpi
+        integer :: a, b, n, k, ios
+        failed = .true.
+        if (.not. allocated(d%path)) then
+            out = "The document has no file yet; save it first."
+            return
+        end if
+        dpi = 96.0
+        dir = json_value(args, "dpi")
+        if (len(dir) > 0) read (dir, *, iostat=ios) dpi
+        if (dpi <= 0.0 .or. dpi > 600.0) dpi = 96.0
+        call range_of(json_value(args, "pages"), size(d%lay%pages), a, b)
+        if (len(json_value(args, "pages")) == 0) b = min(size(d%lay%pages), 3)
+        dir = temp_dir()
+        call render_pages(d%path, dir, dpi, n, st)
+        if (.not. st%ok()) then
+            out = "Not rendered: " // st%message
+            return
+        end if
+        out = "Pages as PNG (of the saved file):"
+        do k = a, min(b, n)
+            out = out // NL // dir // "/page-" // itoa(k) // ".png"
+        end do
+        failed = .false.
+    end function render
+
+    function export(d, args, failed) result(out)
+        type(docx_kind_t), intent(in) :: d
+        character(*), intent(in) :: args
+        logical, intent(out) :: failed
+        character(len=:), allocatable :: out, path
+        type(layout_t) :: lay
+        type(status_t) :: st
+        integer :: dot
+        failed = .true.
+        path = json_value(args, "out")
+        if (len(path) == 0) then
+            if (.not. allocated(d%path)) then
+                out = "Missing out, the PDF's path."
+                return
+            end if
+            path = d%path
+            dot = index(path, ".", back=.true.)
+            if (dot > index(path, "/", back=.true.)) path = path(1:dot - 1)
+            path = path // ".pdf"
+        end if
+        lay = d%lay
+        if (json_value(args, "builds") == "true") lay = layout_builds(lay)
+        if (d%slides) then
+            call export_pdf(d%pptx, lay, path, st)
+        else if (d%book) then
+            call export_pdf(d%xlsx, lay, path, st)
+        else if (d%odf) then
+            call export_pdf(d%odt, lay, path, st)
+        else
+            call export_pdf(d%doc, lay, path, st)
+        end if
+        if (.not. st%ok()) then
+            out = "Not exported: " // st%message
+            return
+        end if
+        out = itoa(size(lay%pages)) // " pages to " // path
+        failed = .false.
+    end function export
+
+    ! --- small helpers ------------------------------------------------------------------------
+
+    subroutine range_of(text, n, a, b)
+        !! "p12" or "p12-p15" (p optional) as paragraphs a..b; all 1..n for "".
+        character(*), intent(in) :: text
+        integer, intent(in) :: n
+        integer, intent(out) :: a, b
+        character(len=:), allocatable :: t
+        integer :: dash
+        t = ""
+        do dash = 1, len(text)
+            if (index("pP ", text(dash:dash)) == 0) t = t // text(dash:dash)
+        end do
+        a = 1
+        b = n
+        if (len(t) == 0) return
+        dash = index(t, "-")
+        if (dash == 0) then
+            a = int_or(t, 0)
+            b = a
+        else
+            a = int_or(t(1:dash - 1), 0)
+            b = int_or(t(dash + 1:), 0)
+        end if
+        if (a > n .or. b > n) then
+            a = 0
+            b = -1
+        end if
+    end subroutine range_of
+
+    integer function count_main(e) result(n)
+        class(document_t), intent(in) :: e
+        integer :: k
+        n = 0
+        do k = 1, e%n_paras
+            if (e%paras(k)%part == 1) n = n + 1
+        end do
+    end function count_main
+
+    function changes_of(e, k) result(s)
+        !! Paragraph k's tracked insertions and deletions with their authors.
+        class(document_t), intent(in) :: e
+        integer, intent(in) :: k
+        character(len=:), allocatable :: s
+        integer :: r
+        s = ""
+        do r = e%paras(k)%first_run, e%paras(k)%first_run + e%paras(k)%n_runs - 1
+            if (e%runs(r)%change == 0 .or. .not. allocated(e%runs(r)%text)) cycle
+            if (e%runs(r)%change == CHANGE_INSERT) then
+                s = s // "+" // quoted(e%runs(r)%text)
+            else if (e%runs(r)%change == CHANGE_DELETE) then
+                s = s // "-" // quoted(e%runs(r)%text)
+            else
+                cycle
+            end if
+            if (len_trim(e%runs(r)%author) > 0) s = s // " by " // trim(e%runs(r)%author)
+            s = s // "; "
+        end do
+    end function changes_of
+
+    function temp_dir() result(dir)
+        !! A new directory for rendered pages.
+        character(len=:), allocatable :: dir
+        character(len=256) :: base
+        integer :: n, k
+        call get_environment_variable("TMPDIR", base, n)
+        if (n == 0) base = "/tmp"
+        call system_clock(k)
+        dir = trim(base) // "/fortoffice-render-" // itoa(abs(k))
+        call execute_command_line("mkdir -p '" // dir // "'")
+    end function temp_dir
+
+    function clip(s, n) result(c)
+        character(*), intent(in) :: s
+        integer, intent(in) :: n
+        character(len=:), allocatable :: c
+        c = s
+        if (len(c) > n) c = c(1:n) // "..."
+    end function clip
+
+    integer function int_or(s, default) result(v)
+        character(*), intent(in) :: s
+        integer, intent(in) :: default
+        integer :: ios
+        v = default
+        if (len_trim(s) == 0) return
+        read (s, *, iostat=ios) v
+        if (ios /= 0) v = default
+    end function int_or
+
+    function lower(s) result(l)
+        character(*), intent(in) :: s
+        character(len=len(s)) :: l
+        integer :: i
+        l = s
+        do i = 1, len(s)
+            if (s(i:i) >= "A" .and. s(i:i) <= "Z") l(i:i) = achar(iachar(s(i:i)) + 32)
+        end do
+    end function lower
+
+    function quoted(s) result(q)
+        !! s as a JSON string.
+        character(*), intent(in) :: s
+        character(len=:), allocatable :: q
+        integer :: i
+        q = '"'
+        do i = 1, len(s)
+            select case (s(i:i))
+            case ('"'); q = q // '\"'
+            case ('\'); q = q // '\\'
+            case (achar(10)); q = q // '\n'
+            case (achar(9)); q = q // '\t'
+            case (achar(13)); q = q // '\r'
+            case default
+                if (iachar(s(i:i)) < 32) cycle
+                q = q // s(i:i)
+            end select
+        end do
+        q = q // '"'
+    end function quoted
+
+    pure function itoa(v) result(s)
+        integer, intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        write (buf, '(i0)') v
+        s = trim(buf)
+    end function itoa
+
+end module office_tools

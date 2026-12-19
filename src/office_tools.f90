@@ -84,7 +84,8 @@ contains
                 "what=shapes): add_shape (`slide`, `geometry` a preset such as rect, roundRect, ellipse, diamond, " // &
                 "rightArrow, chevron, flowChartDecision; `x`, `y`, `width`, `height` as 2in, 3cm, 72pt or 40% " // &
                 "of the slide, plain numbers in points; `rotation` in degrees; `fill`, `line` and `text_color` as RRGGBB, " // &
-                "accent1..accent6, tx1, bg1 or none, else the theme's; `line_width` in points; `text` and its " // &
+                "accent1..accent6, tx1, bg1 or none, else the theme's; `line_width` in points; `dash` (dash, dot, " // &
+                "sysDash, ...); `text` and its " // &
                 "`size` in points; `name`), " // &
                 "set_shape (`slide`, `shape` and what changes), delete_shape (`slide`, `shape`), connect " // &
                 "(`slide`, `from` and `to` shapes, `route` straight|elbow|curved, `arrow` end|start|both|none, " // &
@@ -150,6 +151,8 @@ contains
                 '"height":{"type":"string"},"rotation":{"type":"number"},"fill":{"type":"string"},' // &
                 '"line":{"type":"string"},"line_width":{"type":"number"},"name":{"type":"string"},' // &
                 '"text_color":{"type":"string"},' // &
+                '"dash":{"type":"string","enum":["solid","dash","dot","lgDash","dashDot","lgDashDot",' // &
+                '"lgDashDotDot","sysDash","sysDot","sysDashDot","sysDashDotDot"]},' // &
                 '"from":{"type":["integer","string"]},"to":{"type":["integer","string"]},' // &
                 '"route":{"type":"string","enum":["straight","elbow","curved"]},' // &
                 '"arrow":{"type":"string","enum":["end","start","both","none"]},' // &
@@ -605,6 +608,7 @@ contains
             call optional_text("line", spec%line)
             call optional_text("name", spec%name)
             call optional_text("route", spec%route)
+            call optional_text("dash", spec%dash)
             call optional_text("from_side", spec%from_side)
             call optional_text("to_side", spec%to_side)
             if (len(json_value(args, pre // "text")) > 0 .or. index(args, '"text":""') > 0) &
@@ -734,6 +738,7 @@ contains
                 end if
                 spec%tail = g%edges(j)%arrow
                 if (g%edges(j)%thick) spec%line_w = 28575
+                if (g%edges(j)%dashed) spec%dash = "dash"
                 call flow_sides(g%direction, out_side, in_side)
                 ! along the flow between neighbouring layers; an edge over
                 ! more finds its own way in
@@ -776,7 +781,8 @@ contains
                     text_size=max(8.0, 0.8 * font * scale), text_box=.true.)
                 if (look /= "theme") spec%text_color = "tx1:35"
                 spec%text = g%edges(j)%label
-                spec%name = g%nodes(f)%id // "-" // g%nodes(t)%id // " label"
+                ! named after its connector, so that it moves with it
+                spec%name = g%nodes(f)%id // "->" // g%nodes(t)%id // " label"
                 spec%geometry = "rect"
                 call e%shape_add(slide, spec, made, st)
             end do
@@ -1578,7 +1584,8 @@ contains
         ! a few shapes huddled in a corner of a large slide
         call spread(s, found)
         out = ""
-        if (len(found) > 0) out = "Problems on slide " // itoa(s) // ":" // NL // found
+        if (len(found) > 0) out = "Not finished: fix these problems on slide " // itoa(s) // &
+            " before you say it is done:" // NL // found
     contains
         real function smallest(k)
             !! The smallest text size in shape k on the slide's page.

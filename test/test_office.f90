@@ -2545,6 +2545,20 @@ contains
             "white in its frame's corners")
     end subroutine check_render_ellipse
 
+    integer function most_dashes(lay, colour) result(n)
+        !! The most subpaths of any stroke in `colour` (a dashed outline has
+        !! one a dash).
+        use office_layout, only: ITEM_PATH
+        type(layout_t), intent(in) :: lay
+        integer, intent(in) :: colour
+        integer :: i
+        n = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_PATH .or. lay%items(i)%line /= colour) cycle
+            if (allocated(lay%items(i)%starts)) n = max(n, size(lay%items(i)%starts))
+        end do
+    end function most_dashes
+
     function arrowheads(lay) result(yes)
         !! Which items are closed triangles (arrowheads).
         use office_layout, only: ITEM_PATH
@@ -2708,6 +2722,12 @@ contains
         call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[{"op":"add_diagram",' // &
             '"slide":1,"look":"sparkly","mermaid":"flowchart TD\n  a --> b"}]}', out, is_error)
         call check(is_error .and. index(out, "look is clean, soft, bold or theme") > 0, "an unknown look refused")
+        ! a dashed outline drawn as dashes
+        call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[{"op":"add_shape",' // &
+            '"slide":1,"name":"dashed","x":"1in","y":"6in","width":"2in","height":"1in","fill":"none",' // &
+            '"line":"C00000","line_width":2,"dash":"dash"}]}', out, is_error)
+        call back%open(dir // "/text.pptx", st)
+        call check(st%ok() .and. most_dashes(back%lay, int(z'C00000')) > 10, "a dashed outline in dashes")
         ! a designer's problems reported after the edit
         call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx","edits":[' // &
             '{"op":"add_shape","slide":1,"name":"wide","x":"9in","y":"6in","width":"2in","height":"1in"},' // &

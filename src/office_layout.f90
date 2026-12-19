@@ -56,6 +56,8 @@ module office_layout
         logical, allocatable :: shut(:)
         integer :: line = -1
         real :: line_w = 0.0
+        ! the fill's opacity (rectangles and paths; 1 opaque)
+        real :: opacity = 1.0
     end type item_t
 
     type, public :: page_t
@@ -2302,6 +2304,7 @@ contains
                     s%gradient, x, y, w, h, 0.0)
             else if (s%fill >= 0) then
                 call add_rect(L, f%page, x, y, w, h, s%fill)
+                L%items(L%n_items)%opacity = s%fill_alpha / 100000.0
             end if
             ! a picture fill over the frame
             if (allocated(s%image)) then
@@ -4580,8 +4583,9 @@ contains
         type(gradient_t), intent(in) :: g
         integer, parameter :: BANDS = 64, SIDES = 64
         real :: a, nrm(2), t0, t1, t, dt, corner(2, 4), cs, sn, c(2), mid(2), rad, e(2, SIDES), u
-        real, allocatable :: q(:, :)
+        real, allocatable :: q(:, :), outer(:, :)
         integer :: j, i
+        logical :: see
         cs = cos(rotation * acos(-1.0) / 180.0)
         sn = sin(rotation * acos(-1.0) / 180.0)
         c = [x + w / 2, y + h / 2]
@@ -4593,7 +4597,11 @@ contains
                 rad = max(rad, norm2([real(mod(j, 2)) - g%centre(1), real(j / 2) - g%centre(2)]))
             end do
             mid = turn([x + w * g%centre(1), y + h * g%centre(2)])
-            call put(poly, colour_at(g, 1.0))
+            ! opaque rings painted over each other, see-through ones as
+            ! rings with their inner ring cut out
+            see = allocated(g%alphas)
+            outer = poly
+            if (.not. see) call put(poly, colour_at(g, 1.0), alpha_at(g, 1.0))
             do i = BANDS - 1, 1, -1
                 u = real(i) / BANDS
                 do j = 1, SIDES
@@ -4609,8 +4617,19 @@ contains
                     q = clip_half(q, nrm, dot_product(nrm, e(:, j)))
                     if (size(q, 2) < 3) exit
                 end do
-                if (size(q, 2) >= 3) call put(q, colour_at(g, u - 0.5 / BANDS))
+                if (see) then
+                    if (size(q, 2) >= 3) then
+                        call put(outer, colour_at(g, u + 0.5 / BANDS), alpha_at(g, u + 0.5 / BANDS), q)
+                    else
+                        call put(outer, colour_at(g, u + 0.5 / BANDS), alpha_at(g, u + 0.5 / BANDS))
+                    end if
+                    if (size(q, 2) < 3) return
+                    outer = q
+                else if (size(q, 2) >= 3) then
+                    call put(q, colour_at(g, u - 0.5 / BANDS), alpha_at(g, u - 0.5 / BANDS))
+                end if
             end do
+            if (see) call put(outer, colour_at(g, 0.5 / BANDS), alpha_at(g, 0.5 / BANDS))
             return
         end if
         a = g%angle * acos(-1.0) / 180.0
@@ -4623,14 +4642,14 @@ contains
         t1 = maxval(matmul(nrm, corner))
         dt = (t1 - t0) / BANDS
         if (dt <= 0) then
-            call put(poly, colour_at(g, 0.0))
+            call put(poly, colour_at(g, 0.0), alpha_at(g, 0.0))
             return
         end if
         do i = 1, BANDS
-            ! each band a little wider than its step, so no seam shows
+            ! each opaque band a little wider than its step, so no seam shows
             q = clip_half(poly, nrm, t0 + (i - 1) * dt)
-            if (i < BANDS) q = clip_half(q, -nrm, -(t0 + (i + 0.5) * dt))
-            if (size(q, 2) >= 3) call put(q, colour_at(g, (i - 0.5) / BANDS))
+            if (i < BANDS) q = clip_half(q, -nrm, -(t0 + (i + merge(0.0, 0.5, allocated(g%alphas))) * dt))
+            if (size(q, 2) >= 3) call put(q, colour_at(g, (i - 0.5) / BANDS), alpha_at(g, (i - 0.5) / BANDS))
         end do
     contains
         function turn(p) result(r)
@@ -4639,9 +4658,12 @@ contains
             r = c + [cs * (p(1) - c(1)) - sn * (p(2) - c(2)), sn * (p(1) - c(1)) + cs * (p(2) - c(2))]
         end function turn
 
-        subroutine put(pts, colour)
+        subroutine put(pts, colour, opacity, hole)
+            !! A band or ring of the gradient: pts filled, less `hole`.
             real, intent(in) :: pts(:, :)
             integer, intent(in) :: colour
+            real, intent(in) :: opacity
+            real, intent(in), optional :: hole(:, :)
             integer :: k
             k = new_item(L)
             L%items(k)%kind = ITEM_PATH
@@ -4651,11 +4673,19 @@ contains
             L%items(k)%w = maxval(pts(1, :)) - L%items(k)%x
             L%items(k)%h = maxval(pts(2, :)) - L%items(k)%y
             L%items(k)%color = colour
+            L%items(k)%opacity = opacity
             L%items(k)%line = -1
             L%items(k)%text = ""
-            L%items(k)%pts = pts
-            L%items(k)%starts = [1]
-            L%items(k)%shut = [.true.]
+            if (present(hole)) then
+                ! the hole the other way round, a hole by either fill rule
+                L%items(k)%pts = reshape([pts, hole(:, size(hole, 2):1:-1)], [2, size(pts, 2) + size(hole, 2)])
+                L%items(k)%starts = [1, size(pts, 2) + 1]
+                L%items(k)%shut = [.true., .true.]
+            else
+                L%items(k)%pts = pts
+                L%items(k)%starts = [1]
+                L%items(k)%shut = [.true.]
+            end if
         end subroutine put
     end subroutine add_gradient
 
@@ -4675,6 +4705,27 @@ contains
             if ((a >= 0) .neqv. (b >= 0)) q = reshape([q, p(:, j) + a / (a - b) * (nxt - p(:, j))], [2, size(q, 2) + 1])
         end do
     end function clip_half
+
+    real function alpha_at(g, u) result(a)
+        !! Gradient g's opacity at u (0 to 1), between its stops.
+        type(gradient_t), intent(in) :: g
+        real, intent(in) :: u
+        integer :: j
+        real :: f
+        a = 1.0
+        if (.not. allocated(g%alphas)) return
+        a = g%alphas(1) / 100000.0
+        if (u <= g%at(1)) return
+        a = g%alphas(size(g%alphas)) / 100000.0
+        do j = 2, size(g%at)
+            if (u <= g%at(j)) then
+                f = 0.0
+                if (g%at(j) > g%at(j - 1)) f = (u - g%at(j - 1)) / (g%at(j) - g%at(j - 1))
+                a = ((1 - f) * g%alphas(j - 1) + f * g%alphas(j)) / 100000.0
+                return
+            end if
+        end do
+    end function alpha_at
 
     integer function colour_at(g, u) result(c)
         !! Gradient g's colour at u (0 to 1), between its stops.
@@ -4792,6 +4843,7 @@ contains
                     L%items(i)%color = fill
                     L%items(i)%line = line
                     L%items(i)%line_w = lw
+                    L%items(i)%opacity = s%fill_alpha / 100000.0
                     L%items(i)%text = ""
                     call move_alloc(pts, L%items(i)%pts)
                     call move_alloc(starts, L%items(i)%starts)

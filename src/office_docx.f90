@@ -284,7 +284,7 @@ contains
                     scale=it%scale, glyph=it%glyph)
             end if
         case (ITEM_RECT)
-            call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color))
+            call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color, it%opacity))
         case (ITEM_PATH)
             call draw_path(it, x0, y0)
         case (ITEM_IMAGE)
@@ -333,7 +333,7 @@ contains
             end do
             ring(1, :) = ring(1, :) + x0
             ring(2, :) = ring(2, :) + y0
-            call canvas_path(ring, colour(it%color), NONE)
+            call canvas_path(ring, colour(it%color, it%opacity), NONE)
         end if
         if (it%line < 0) return
         do j = 1, size(it%starts)
@@ -540,9 +540,14 @@ contains
         b = iand(int(v), 255)
     end function b
 
-    integer(int32) function colour(rgb) result(c)
+    integer(int32) function colour(rgb, opacity) result(c)
+        !! 0xRRGGBB as FortUI's colour, with an opacity (0 to 1) if given.
         integer, intent(in) :: rgb
-        c = ui_rgba(iand(ishft(rgb, -16), 255), iand(ishft(rgb, -8), 255), iand(rgb, 255))
+        real, intent(in), optional :: opacity
+        integer :: a
+        a = 255
+        if (present(opacity)) a = max(0, min(255, nint(255 * opacity)))
+        c = ui_rgba(iand(ishft(rgb, -16), 255), iand(ishft(rgb, -8), 255), iand(rgb, 255), a)
     end function colour
 
     function docx_kind_commands(self) result(cmds)

@@ -8,7 +8,7 @@ module office_pdf
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, str_to_bytes
     use fortdoc, only: document_t
-    use fortpdf, only: pdf_move_to, pdf_line_to, pdf_close_path, pdf_fill, pdf_stroke
+    use fortpdf, only: pdf_move_to, pdf_line_to, pdf_close_path, pdf_fill, pdf_stroke, pdf_opacity
     use fortpdf, only: pdf_t, pdf_page, pdf_rect, pdf_text, pdf_font_file, pdf_image_rgba, &
         pdf_image_jpeg, pdf_draw_image, pdf_save, pdf_restore, pdf_clip_rect, pdf_write
     use fortimg, only: image_t, image_decode, image_convert
@@ -61,7 +61,12 @@ contains
                 case (ITEM_TEXT)
                     call text_item(i)
                 case (ITEM_RECT)
+                    if (L%items(i)%opacity < 1.0) then
+                        call pdf_save(pdf)
+                        call pdf_opacity(pdf, L%items(i)%opacity)
+                    end if
                     call pdf_rect(pdf, L%items(i)%x, L%items(i)%y, L%items(i)%w, L%items(i)%h, L%items(i)%color)
+                    if (L%items(i)%opacity < 1.0) call pdf_restore(pdf)
                 case (ITEM_IMAGE)
                     call image_item(i)
                 case (ITEM_PATH)
@@ -78,8 +83,13 @@ contains
             associate (it => L%items(i))
                 if (.not. allocated(it%pts)) return
                 if (it%color >= 0) then
+                    if (it%opacity < 1.0) then
+                        call pdf_save(pdf)
+                        call pdf_opacity(pdf, it%opacity)
+                    end if
                     call trace(i, .true.)
                     call pdf_fill(pdf, it%color)
+                    if (it%opacity < 1.0) call pdf_restore(pdf)
                 end if
                 if (it%line >= 0) then
                     call trace(i, .false.)

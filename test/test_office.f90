@@ -477,6 +477,14 @@ contains
             "a vertically merged cell's text does not stretch its first row")
         call check(abs(item_y(lay, "after") - item_y(lay, "m1") - 36.0) < 1.0e-3, &
             "the last merged row grows to hold the merged text")
+        ! a centred cell merged over two rows of a line each: its line in
+        ! the middle of both
+        call layout(docx('<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' // &
+            '<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/><w:vAlign w:val="center"/></w:tcPr>' // para("mc") // &
+            '</w:tc><w:tc>' // para("r1") // '</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/>' // &
+            '</w:tc><w:tc>' // para("r2") // '</w:tc></w:tr></w:tbl>', "Mono"), d, lay)
+        call check(abs(item_y(lay, "mc") - item_y(lay, "r1") - 6.0) < 1.0e-3, &
+            "a centred merged cell's text in the middle of all its rows")
         call layout(docx(para("a") // '<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr></w:p>' // para("b"), &
             "Mono"), d, lay)
         call check(abs(item_y(lay, "b") - item_y(lay, "a") - 12.0) < 1.0e-3, &

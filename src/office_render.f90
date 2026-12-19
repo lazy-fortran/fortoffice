@@ -27,7 +27,7 @@ contains
         type(fortui_context_t), pointer :: ctx
         integer(int8), allocatable :: px(:, :, :)
         real :: zoom
-        integer :: stat, w, h, k, frame, pw, ph
+        integer :: stat, w, h, k, frame, pw, ph, inset
         n = 0
         call doc%open(path, st)
         ! the pages as printed: no marks of the editor
@@ -54,7 +54,13 @@ contains
             end do
             ctx => get_default_context()
             call gui_read_pixels(ctx%backend, px, w, h)
-            call write_page(px, w, h, nint(doc%lay%pages(k)%w * zoom), &
+            ! the page view lies in the frame with an equal margin on every
+            ! side; the page's place follows from the view's scroll (the last
+            ! pages cannot scroll to the top), whatever the page shows
+            pw = nint(doc%lay%pages(k)%w * zoom)
+            inset = nint((w - doc%pv%width) / 2.0)
+            call write_page(px, w, h, 1 + inset + nint(-doc%pv%scroll_x * doc%pv%zoom), &
+                1 + inset + nint((doc%pv%top(k) - doc%pv%scroll) * doc%pv%zoom), pw, &
                 nint(doc%lay%pages(k)%h * zoom), page_file(dir, k), st)
             if (.not. st%ok()) exit
             n = k
@@ -71,33 +77,17 @@ contains
         s = dir // "/page-" // trim(num) // ".png"
     end function page_file
 
-    subroutine write_page(px, w, h, pw, ph, file, st)
-        !! The page is the block of pure white whose top left corner is the
-        !! first white pixel below and right of other pixels whose column is
-        !! white for the page's height (the page before may show above it).
+    subroutine write_page(px, w, h, x0, y0, pw, ph, file, st)
+        !! The page of pw by ph pixels whose top left corner is (x0, y0) in
+        !! the frame, as a PNG file.
         integer(int8), intent(in) :: px(:, :, :)
-        integer, intent(in) :: w, h, pw, ph
+        integer, intent(in) :: w, h, x0, y0, pw, ph
         character(*), intent(in) :: file
         type(status_t), intent(out) :: st
         type(image_t) :: img
         integer(int8), allocatable :: bytes(:)
-        integer :: x0, y0, x, y, u, ios
-        x0 = 0
-        y0 = 0
-        outer: do y = 2, h - 8
-            do x = 2, w - 8
-                if (white(x, y) .and. .not. white(x, y - 1) .and. .not. white(x - 1, y) .and. &
-                    white(x + 8, y) .and. white(x, y + 8) .and. column_white(x, y)) then
-                    x0 = x
-                    y0 = y
-                    exit outer
-                end if
-            end do
-        end do outer
-        ! a picture over the page's edge: the first row with a run of the
-        ! page's width in colours other than the background's
-        if (x0 == 0) call page_by_background()
-        if (x0 == 0 .or. x0 + pw - 1 > w .or. y0 + ph - 1 > h) then
+        integer :: u, ios
+        if (x0 < 1 .or. y0 < 1 .or. x0 + pw - 1 > w .or. y0 + ph - 1 > h) then
             st = status_fail(STD_ERR_FORMAT, "the page is not fully inside the offscreen frame")
             return
         end if
@@ -115,47 +105,6 @@ contains
         end if
         write (u) bytes
         close (u)
-    contains
-        subroutine page_by_background()
-            integer :: i, j, run, start
-            do j = 1, h - ph + 1
-                run = 0
-                start = 0
-                do i = 1, w
-                    if (any(px(1:3, i, j) /= px(1:3, 12, h - 12))) then
-                        if (run == 0) start = i
-                        run = run + 1
-                    else
-                        if (abs(run - pw) <= 1) exit
-                        run = 0
-                    end if
-                end do
-                if (abs(run - pw) <= 1) then
-                    x0 = start
-                    y0 = j
-                    return
-                end if
-            end do
-        end subroutine page_by_background
-
-        logical function column_white(i, j)
-            !! The page's left edge: white for the page's full height.
-            integer, intent(in) :: i, j
-            integer :: jj
-            column_white = j + ph - 1 <= h
-            if (.not. column_white) return
-            do jj = j, j + ph - 1
-                if (.not. white(i, jj)) then
-                    column_white = .false.
-                    return
-                end if
-            end do
-        end function column_white
-
-        logical function white(i, j)
-            integer, intent(in) :: i, j
-            white = all(iand(int(px(1:3, i, j)), 255) == 255)
-        end function white
     end subroutine write_page
 
 end module office_render

@@ -95,6 +95,7 @@ program test_office
     call check_math_spacing()
     call check_slides()
     call check_slide_gradients()
+    call check_hidden_slide()
     call check_sheets()
     call check_selection()
     call check_editing()
@@ -1356,6 +1357,38 @@ contains
             < 1.0e-3 .and. index(lay%images(lay%items(i)%image), "ppt/media/sky.png") == 1, &
             "a picture background over the whole slide")
     end subroutine check_slide_gradients
+
+    subroutine check_hidden_slide()
+        !! Two slides, the second hidden: both pages in the editor, only the
+        !! first in the slide show and in the PDF.
+        use fortooxml, only: pptx_t
+        use office_pdf, only: export_pdf
+        use fortdoc, only: shape_t, SHAPE_RECT, doc_add_shape
+        type(pptx_t) :: d
+        type(layout_t) :: lay, show
+        type(fixed_t) :: m
+        type(status_t) :: st
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: pdf
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        allocate (d%slides(2), d%sections(0), d%body(0))
+        d%slides(1)%shapes = [doc_add_shape(d, shape_t(kind=SHAPE_RECT, cx=914400_8, cy=914400_8, &
+            fill=int(z'FF0000')))]
+        d%slides(2)%shapes = [doc_add_shape(d, shape_t(kind=SHAPE_RECT, cx=914400_8, cy=914400_8, &
+            fill=int(z'0000FF')))]
+        d%slides(2)%hidden = .true.
+        call layout_slides(d, m, lay)
+        call check(size(lay%pages) == 2 .and. lay%pages(2)%hidden .and. any(lay%items(:lay%n_items)%page == 2), &
+            "a hidden slide laid out for the editor")
+        show = layout_builds(lay)
+        call check(size(show%pages) == 1 .and. all(show%items(:show%n_items)%color /= int(z'0000FF')), &
+            "a hidden slide left out of the slide show")
+        call export_pdf(d, lay, dir // "/hidden.pdf", st)
+        call read_file(dir // "/hidden.pdf", bytes, st)
+        pdf = transfer(bytes, repeat(" ", size(bytes)))
+        call check(index(pdf, "/Count 1 ") > 0, "a hidden slide left out of the PDF")
+    end subroutine check_hidden_slide
 
     integer function count_on(b, page, text) result(n)
         !! The text items on a page of layout b that read `text`.

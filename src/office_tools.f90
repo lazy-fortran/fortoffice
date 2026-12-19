@@ -1541,45 +1541,43 @@ contains
             end do
             ! text beyond its shape: the laid-out runs of each shape's
             ! paragraphs against its frame
-            page = count(.not. p%slides(:s)%hidden)
-            if (.not. p%slides(s)%hidden) then
-                allocate (owner(p%n_paras))
-                owner = 0
-                do i = 1, size(p%slides(s)%shapes)
-                    a = p%slides(s)%shapes(i)
-                    if (.not. allocated(p%shapes(a)%blocks)) cycle
-                    do blk = 1, size(p%shapes(a)%blocks)
-                        q = p%blocks(p%shapes(a)%blocks(blk))%index
-                        if (q >= 1 .and. q <= p%n_paras) owner(q) = a
-                    end do
+            page = s
+            allocate (owner(p%n_paras))
+            owner = 0
+            do i = 1, size(p%slides(s)%shapes)
+                a = p%slides(s)%shapes(i)
+                if (.not. allocated(p%shapes(a)%blocks)) cycle
+                do blk = 1, size(p%shapes(a)%blocks)
+                    q = p%blocks(p%shapes(a)%blocks(blk))%index
+                    if (q >= 1 .and. q <= p%n_paras) owner(q) = a
                 end do
-                do i = 1, size(p%slides(s)%shapes)
-                    a = p%slides(s)%shapes(i)
-                    f = frame(a)
-                    top = huge(1.0)
-                    bottom = -huge(1.0)
-                    left = huge(1.0)
-                    right = -huge(1.0)
-                    do k = 1, d%lay%n_items
-                        associate (it => d%lay%items(k))
-                            if (it%kind /= ITEM_TEXT .or. it%page /= page) cycle
-                            if (it%para < 1 .or. it%para > p%n_paras) cycle
-                            if (owner(it%para) /= a .or. len_trim(it%text) == 0) cycle
-                            top = min(top, it%y - 0.8 * it%size)
-                            bottom = max(bottom, it%y + 0.2 * it%size)
-                            left = min(left, it%x)
-                            right = max(right, it%x + it%w)
-                        end associate
-                    end do
-                    if (top > bottom) cycle
-                    if (smallest(a) < 11.5) found = found // "  the text of shape " // itoa(p%shapes(a)%id) // ' "' // &
-                        trim(p%shapes(a)%name) // '" is ' // itoa(nint(smallest(a))) // &
-                        " pt; text on slides reads well from 12 pt" // NL
-                    if (top < f(2) - 1.0 .or. bottom > f(4) + 1.0 .or. left < f(1) - 1.0 .or. right > f(3) + 1.0) &
-                        found = found // "  the text of shape " // itoa(p%shapes(a)%id) // ' "' // &
-                        trim(p%shapes(a)%name) // '" runs out of it; make it larger or the text smaller' // NL
+            end do
+            do i = 1, size(p%slides(s)%shapes)
+                a = p%slides(s)%shapes(i)
+                f = frame(a)
+                top = huge(1.0)
+                bottom = -huge(1.0)
+                left = huge(1.0)
+                right = -huge(1.0)
+                do k = 1, d%lay%n_items
+                    associate (it => d%lay%items(k))
+                        if (it%kind /= ITEM_TEXT .or. it%page /= page) cycle
+                        if (it%para < 1 .or. it%para > p%n_paras) cycle
+                        if (owner(it%para) /= a .or. len_trim(it%text) == 0) cycle
+                        top = min(top, it%y - 0.8 * it%size)
+                        bottom = max(bottom, it%y + 0.2 * it%size)
+                        left = min(left, it%x)
+                        right = max(right, it%x + it%w)
+                    end associate
                 end do
-            end if
+                if (top > bottom) cycle
+                if (smallest(a) < 11.5) found = found // "  the text of shape " // itoa(p%shapes(a)%id) // ' "' // &
+                    trim(p%shapes(a)%name) // '" is ' // itoa(nint(smallest(a))) // &
+                    " pt; text on slides reads well from 12 pt" // NL
+                if (top < f(2) - 1.0 .or. bottom > f(4) + 1.0 .or. left < f(1) - 1.0 .or. right > f(3) + 1.0) &
+                    found = found // "  the text of shape " // itoa(p%shapes(a)%id) // ' "' // &
+                    trim(p%shapes(a)%name) // '" runs out of it; make it larger or the text smaller' // NL
+            end do
         end associate
         ! a few shapes huddled in a corner of a large slide
         call spread(s, found)

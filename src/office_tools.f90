@@ -94,7 +94,9 @@ contains
                 "glued connectors, its ids the shapes' names for later edits, colours from Mermaid's style, " // &
                 "classDef, class and :::; `size` the text in points, " // &
                 "default 18, smaller where it must fit): " // &
-                "connectors stay glued and follow their shapes when these move. A shape is named by its id or " // &
+                "connectors stay glued and follow their shapes when these move. After shape edits the answer " // &
+                "lists the slide's problems (shapes off the slide or overlapping, text running out of its " // &
+                "shape) for you to fix. A shape is named by its id or " // &
                 "its `name`, so shapes added with names can be connected in the same call. Sheets are " // &
                 "read-only for now."
         case (4)
@@ -244,6 +246,8 @@ contains
                 call tool_edits(d%doc, args, author, out, is_error, edited)
             end if
             if (edited) call docx_kind_commit(d, old)
+            ! what the edits left wrong on the slides they drew on
+            if (edited .and. d%slides .and. index(args, '"slide"') > 0) out = out // slide_checks(d, args)
         case ("office_render")
             out = render(d, args, is_error)
         case ("office_export")
@@ -417,6 +421,7 @@ contains
                     do j = 1, size(p%slides(s)%shapes)
                         out = out // "  " // shape_summary(p, p%slides(s)%shapes(j)) // NL
                     end do
+                    out = out // problems(d, s)
                 end do
             case ("outline", "text", "changes")
                 do s = 1, size(p%slides)
@@ -1436,6 +1441,132 @@ contains
         read (s, *, iostat=ios) v
         if (ios /= 0) v = default
     end function int_or
+
+    function slide_checks(d, args) result(out)
+        !! The problems on each slide the edits of `args` name.
+        type(docx_kind_t), intent(in) :: d
+        character(*), intent(in) :: args
+        character(len=:), allocatable :: out
+        logical, allocatable :: seen(:)
+        integer :: j, s
+        out = ""
+        allocate (seen(size(d%pptx%slides)))
+        seen = .false.
+        j = 0
+        do while (len(json_value(args, "edits." // itoa(j) // ".op")) > 0)
+            s = int_or(json_value(args, "edits." // itoa(j) // ".slide"), 0)
+            if (s >= 1 .and. s <= size(seen)) seen(s) = .true.
+            j = j + 1
+        end do
+        do s = 1, size(seen)
+            if (seen(s)) out = out // problems(d, s)
+        end do
+    end function slide_checks
+
+    function problems(d, s) result(out)
+        !! A slide's shapes checked as a designer would: off the slide,
+        !! overlapping one another, text running out of its shape; "" when
+        !! all is well.
+        use fortdoc, only: SHAPE_LINE, SHAPE_GROUP
+        use office_layout, only: ITEM_TEXT
+        type(docx_kind_t), intent(in) :: d
+        integer, intent(in) :: s
+        character(len=:), allocatable :: out
+        integer :: i, j, a, b, page, q, k, blk
+        integer, allocatable :: owner(:)
+        real :: f(4), g(4), w, h, top, bottom, right, left
+        character(len=:), allocatable :: found
+        found = ""
+        associate (p => d%pptx)
+            if (s < 1 .or. s > size(p%slides)) then
+                out = ""
+                return
+            end if
+            w = real(p%slide_w) / 12700.0
+            h = real(p%slide_h) / 12700.0
+            do i = 1, size(p%slides(s)%shapes)
+                a = p%slides(s)%shapes(i)
+                if (glued(a)) cycle
+                f = frame(a)
+                if (f(1) < -0.5 .or. f(2) < -0.5 .or. f(3) > w + 0.5 .or. f(4) > h + 0.5) &
+                    found = found // "  shape " // itoa(p%shapes(a)%id) // ' "' // trim(p%shapes(a)%name) // &
+                    '" reaches off the slide' // NL
+                do j = i + 1, size(p%slides(s)%shapes)
+                    b = p%slides(s)%shapes(j)
+                    if (glued(b) .or. p%shapes(a)%kind == SHAPE_GROUP .or. p%shapes(b)%kind == SHAPE_GROUP) cycle
+                    g = frame(b)
+                    if (min(f(3), g(3)) - max(f(1), g(1)) > 1.0 .and. min(f(4), g(4)) - max(f(2), g(2)) > 1.0) then
+                        ! a shape inside another (a label on a box) is meant
+                        if (inside(f, g) .or. inside(g, f)) cycle
+                        found = found // "  shapes " // itoa(p%shapes(a)%id) // ' "' // trim(p%shapes(a)%name) // &
+                            '" and ' // itoa(p%shapes(b)%id) // ' "' // trim(p%shapes(b)%name) // '" overlap' // NL
+                    end if
+                end do
+            end do
+            ! text beyond its shape: the laid-out runs of each shape's
+            ! paragraphs against its frame
+            page = count(.not. p%slides(:s)%hidden)
+            if (.not. p%slides(s)%hidden) then
+                allocate (owner(p%n_paras))
+                owner = 0
+                do i = 1, size(p%slides(s)%shapes)
+                    a = p%slides(s)%shapes(i)
+                    if (.not. allocated(p%shapes(a)%blocks)) cycle
+                    do blk = 1, size(p%shapes(a)%blocks)
+                        q = p%blocks(p%shapes(a)%blocks(blk))%index
+                        if (q >= 1 .and. q <= p%n_paras) owner(q) = a
+                    end do
+                end do
+                do i = 1, size(p%slides(s)%shapes)
+                    a = p%slides(s)%shapes(i)
+                    f = frame(a)
+                    top = huge(1.0)
+                    bottom = -huge(1.0)
+                    left = huge(1.0)
+                    right = -huge(1.0)
+                    do k = 1, d%lay%n_items
+                        associate (it => d%lay%items(k))
+                            if (it%kind /= ITEM_TEXT .or. it%page /= page) cycle
+                            if (it%para < 1 .or. it%para > p%n_paras) cycle
+                            if (owner(it%para) /= a .or. len_trim(it%text) == 0) cycle
+                            top = min(top, it%y - 0.8 * it%size)
+                            bottom = max(bottom, it%y + 0.2 * it%size)
+                            left = min(left, it%x)
+                            right = max(right, it%x + it%w)
+                        end associate
+                    end do
+                    if (top > bottom) cycle
+                    if (top < f(2) - 1.0 .or. bottom > f(4) + 1.0 .or. left < f(1) - 1.0 .or. right > f(3) + 1.0) &
+                        found = found // "  the text of shape " // itoa(p%shapes(a)%id) // ' "' // &
+                        trim(p%shapes(a)%name) // '" runs out of it; make it larger or the text smaller' // NL
+                end do
+            end if
+        end associate
+        out = ""
+        if (len(found) > 0) out = "Problems on slide " // itoa(s) // ":" // NL // found
+    contains
+        logical function glued(k)
+            !! A connector or a line, which may cross shapes' frames.
+            integer, intent(in) :: k
+            glued = d%pptx%shapes(k)%glued_from > 0 .or. d%pptx%shapes(k)%glued_to > 0 .or. &
+                d%pptx%shapes(k)%kind == SHAPE_LINE
+            if (allocated(d%pptx%shapes(k)%paths)) then
+                if (size(d%pptx%shapes(k)%paths) > 0) glued = glued .or. d%pptx%shapes(k)%paths(1)%fill == 0
+            end if
+        end function glued
+
+        function frame(k) result(r)
+            integer, intent(in) :: k
+            real :: r(4)
+            r = [real(d%pptx%shapes(k)%x), real(d%pptx%shapes(k)%y), real(d%pptx%shapes(k)%x + &
+                d%pptx%shapes(k)%cx), real(d%pptx%shapes(k)%y + d%pptx%shapes(k)%cy)] / 12700.0
+        end function frame
+
+        logical function inside(r, t)
+            real, intent(in) :: r(4), t(4)
+            inside = r(1) >= t(1) - 0.5 .and. r(2) >= t(2) - 0.5 .and. r(3) <= t(3) + 0.5 .and. r(4) <= t(4) + 0.5
+        end function inside
+    end function problems
 
     function shape_summary(p, sh) result(s)
         !! A shape as office_read lists it: id, name, kind, frame in points,

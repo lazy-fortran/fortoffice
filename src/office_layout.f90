@@ -6,6 +6,8 @@ module office_layout
     !! serves the desktop (fortfont), a browser host and tests. Every text item
     !! is anchored to its paragraph, run and byte offset, the place an edit
     !! starts from. Units are points, y grows downwards from the page's top.
+    use fortdoc, only: PATH_MOVE, PATH_LINE, PATH_CUBIC, PATH_CLOSE, PATH_FILL_NONE, PATH_FILL_DARKEN, &
+        PATH_FILL_DARKEN_LESS, PATH_FILL_LIGHTEN, PATH_FILL_LIGHTEN_LESS
     use fortdoc, only: shape_t, SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
         HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
@@ -22,7 +24,7 @@ module office_layout
 
     public :: measurer_t
 
-    integer, parameter, public :: ITEM_TEXT = 1, ITEM_RECT = 2, ITEM_IMAGE = 3
+    integer, parameter, public :: ITEM_TEXT = 1, ITEM_RECT = 2, ITEM_IMAGE = 3, ITEM_PATH = 4
 
 
     type, public :: item_t
@@ -46,6 +48,14 @@ module office_layout
         ! on a slide: the click that shows it and the one that removes it
         ! (0: shown from the start, never removed)
         integer :: appear = 0, leave = 0
+        ! a path: its points in points on the page, the first point of each
+        ! of its subpaths and whether that one is closed; filled in `color`
+        ! (-1 none), stroked in `line` (-1 none) `line_w` points wide
+        real, allocatable :: pts(:, :)
+        integer, allocatable :: starts(:)
+        logical, allocatable :: shut(:)
+        integer :: line = -1
+        real :: line_w = 0.0
     end type item_t
 
     type, public :: page_t
@@ -2217,7 +2227,7 @@ contains
         integer, intent(in) :: k
         type(flow_t) :: cf
         type(border_t) :: edge
-        real :: x, y, w, h, top, used, room, dy
+        real :: x, y, w, h, top, used, room, dy, tb(4)
         integer :: first, j, drawn, quarter
         drawn = L%n_items + 1
         call draw()
@@ -2259,12 +2269,17 @@ contains
                 end if
                 return
             end if
-            if (s%fill >= 0) call add_rect(L, f%page, x, y, w, h, s%fill)
+            if (allocated(s%paths)) then
+                ! its own outline
+                call add_geometry(L, f%page, s, x, y, w, h)
+            else if (s%fill >= 0) then
+                call add_rect(L, f%page, x, y, w, h, s%fill)
+            end if
             ! a picture fill over the frame
             if (allocated(s%image)) then
                 if (len(s%image) > 0) call add_image(L, f%page, x, y, w, h, s%image // picture_fx(s, 0), 0, 0)
             end if
-            if (s%line >= 0 .and. s%line_w > 0) then
+            if (s%line >= 0 .and. s%line_w > 0 .and. .not. allocated(s%paths)) then
                 edge = border_t(style=1, size=max(1, nint(8.0 * real(s%line_w) / 12700.0)), color=s%line)
                 if (s%kind == SHAPE_LINE) then
                     if (h < 0.5) then
@@ -2285,10 +2300,13 @@ contains
             if (size(s%blocks) == 0) return
             cf = f
             cf%paging = .false.
-            cf%x0 = x + real(s%insets(1)) / 12700.0
-            cf%width = max(1.0, w - real(s%insets(1) + s%insets(3)) / 12700.0)
+            ! the text in its geometry's text box, less the insets
+            tb = [0.0, 0.0, w, h]
+            if (all(s%text_box >= 0)) tb = real(s%text_box) / 12700.0
+            cf%x0 = x + tb(1) + real(s%insets(1)) / 12700.0
+            cf%width = max(1.0, tb(3) - tb(1) - real(s%insets(1) + s%insets(3)) / 12700.0)
             if (.not. s%wrap) cf%width = 10000.0
-            top = y + real(s%insets(2)) / 12700.0
+            top = y + tb(2) + real(s%insets(2)) / 12700.0
             cf%y = top
             cf%top = top
             cf%at_top = .true.
@@ -2301,7 +2319,7 @@ contains
             first = L%n_items + 1
             call layout_blocks(d, m, L, cf, s%blocks)
             used = cf%y - top
-            room = h - real(s%insets(2) + s%insets(4)) / 12700.0
+            room = tb(4) - tb(2) - real(s%insets(2) + s%insets(4)) / 12700.0
             dy = 0.0
             select case (s%anchor)
             case (ANCHOR_MIDDLE); dy = (room - used) / 2
@@ -4304,6 +4322,10 @@ contains
             L%items(i)%x = L%items(i)%x + dx
             L%items(i)%y = L%items(i)%y + dy
             L%items(i)%page = page
+            if (allocated(L%items(i)%pts)) then
+                L%items(i)%pts(1, :) = L%items(i)%pts(1, :) + dx
+                L%items(i)%pts(2, :) = L%items(i)%pts(2, :) + dy
+            end if
         end do
     end subroutine move_items
 
@@ -4390,6 +4412,122 @@ contains
             if (behind) call to_front_of_page(L, i)
         end if
     end subroutine add_rect
+
+    subroutine add_geometry(L, page, s, x, y, w, h)
+        !! Shape s's outline paths as items, its frame at (x, y), w by h
+        !! points: flipped, turned about the frame's centre, curves as short
+        !! lines; each path filled in the shape's fill, darkened or
+        !! lightened as the path asks, and stroked in its outline.
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page
+        type(shape_t), intent(in) :: s
+        real, intent(in) :: x, y, w, h
+        integer :: j, k, q, i, n, seg
+        real, allocatable :: pts(:, :)
+        integer, allocatable :: starts(:)
+        logical, allocatable :: shut(:)
+        real :: c, sn, p0(2), p1(2), p2(2), p3(2), t, lw
+        integer :: fill, line
+        c = cos(s%rotation * acos(-1.0) / 180.0)
+        sn = sin(s%rotation * acos(-1.0) / 180.0)
+        lw = real(s%line_w) / 12700.0
+        do j = 1, size(s%paths)
+            associate (g => s%paths(j))
+                allocate (pts(2, 0), starts(0), shut(0))
+                q = 0
+                do k = 1, size(g%ops)
+                    select case (g%ops(k))
+                    case (PATH_MOVE)
+                        q = q + 1
+                        starts = [starts, size(pts, 2) + 1]
+                        shut = [shut, .false.]
+                        call put(g%pts(:, q))
+                    case (PATH_LINE)
+                        q = q + 1
+                        if (size(starts) == 0) cycle
+                        call put(g%pts(:, q))
+                    case (PATH_CUBIC)
+                        if (size(starts) == 0 .or. q == 0) then
+                            q = q + 3
+                            cycle
+                        end if
+                        p0 = g%pts(:, q)
+                        p1 = g%pts(:, q + 1)
+                        p2 = g%pts(:, q + 2)
+                        p3 = g%pts(:, q + 3)
+                        q = q + 3
+                        ! about a segment per 2 points of the control polygon
+                        n = max(4, min(64, ceiling((norm2(p1 - p0) + norm2(p2 - p1) + norm2(p3 - p2)) / &
+                            12700.0 / 2.0)))
+                        do seg = 1, n
+                            t = real(seg) / n
+                            call put((1 - t)**3 * p0 + 3 * (1 - t)**2 * t * p1 + 3 * (1 - t) * t**2 * p2 + t**3 * p3)
+                        end do
+                    case (PATH_CLOSE)
+                        if (size(shut) > 0) shut(size(shut)) = .true.
+                    end select
+                end do
+                fill = -1
+                if (s%fill >= 0) fill = shade(s%fill, g%fill)
+                line = -1
+                if (g%stroke .and. s%line >= 0 .and. s%line_w > 0) line = s%line
+                if (size(pts, 2) >= 2 .and. (fill >= 0 .or. line >= 0)) then
+                    i = new_item(L)
+                    L%items(i)%kind = ITEM_PATH
+                    L%items(i)%page = page
+                    L%items(i)%x = minval(pts(1, :))
+                    L%items(i)%y = minval(pts(2, :))
+                    L%items(i)%w = maxval(pts(1, :)) - L%items(i)%x
+                    L%items(i)%h = maxval(pts(2, :)) - L%items(i)%y
+                    L%items(i)%color = fill
+                    L%items(i)%line = line
+                    L%items(i)%line_w = lw
+                    L%items(i)%text = ""
+                    call move_alloc(pts, L%items(i)%pts)
+                    call move_alloc(starts, L%items(i)%starts)
+                    call move_alloc(shut, L%items(i)%shut)
+                end if
+                if (allocated(pts)) deallocate (pts, starts, shut)
+            end associate
+        end do
+    contains
+        subroutine put(e)
+            !! A point of the frame in EMU, placed on the page.
+            real, intent(in) :: e(2)
+            real :: u, v
+            u = e(1) / 12700.0
+            v = e(2) / 12700.0
+            if (s%flip_h) u = w - u
+            if (s%flip_v) v = h - v
+            u = u - w / 2
+            v = v - h / 2
+            pts = reshape([pts, x + w / 2 + c * u - sn * v, y + h / 2 + sn * u + c * v], [2, size(pts, 2) + 1])
+        end subroutine put
+    end subroutine add_geometry
+
+    integer function shade(rgb, mode) result(out)
+        !! A path's fill from the shape's: DrawingML's darken and lighten
+        !! shades (60 and 80 % of the colour, 40 and 20 % towards white).
+        integer, intent(in) :: rgb, mode
+        integer :: ch(3), k
+        real :: f
+        out = rgb
+        ch = [iand(ishft(rgb, -16), 255), iand(ishft(rgb, -8), 255), iand(rgb, 255)]
+        select case (mode)
+        case (PATH_FILL_NONE)
+            out = -1
+            return
+        case (PATH_FILL_DARKEN, PATH_FILL_DARKEN_LESS)
+            f = merge(0.6, 0.8, mode == PATH_FILL_DARKEN)
+            ch = nint(ch * f)
+        case (PATH_FILL_LIGHTEN, PATH_FILL_LIGHTEN_LESS)
+            f = merge(0.4, 0.2, mode == PATH_FILL_LIGHTEN)
+            ch = [(nint(ch(k) + (255 - ch(k)) * f), k = 1, 3)]
+        case default
+            return
+        end select
+        out = ior(ior(ishft(ch(1), 16), ishft(ch(2), 8)), ch(3))
+    end function shade
 
     subroutine picture_size(L, image, w, h)
         !! The size in points at which image `image` first stands, uncropped.

@@ -19,7 +19,7 @@ module office_docx
     use office_picture, only: picture_decode, picture_part, picture_effects
     use office_layout, only: picture_size
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
-        page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_keys, ui_rgba, ui_clipboard_set, &
+        page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_path, canvas_keys, ui_rgba, ui_clipboard_set, &
         ui_clipboard_text, ui_clipboard_html, ui_time, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
@@ -30,7 +30,7 @@ module office_docx
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
     use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, &
-        ITEM_RECT, ITEM_IMAGE, item_t
+        ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
@@ -284,6 +284,8 @@ contains
             end if
         case (ITEM_RECT)
             call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color))
+        case (ITEM_PATH)
+            call draw_path(it, x0, y0)
         case (ITEM_IMAGE)
             call ensure_picture(self, it%image)
             if (self%pictures(it%image)%ok) then
@@ -298,6 +300,41 @@ contains
             end if
         end select
     end subroutine draw_item
+
+    subroutine draw_path(it, x0, y0)
+        !! A path item: its subpaths filled together (even-odd, each joined
+        !! back to the first point so holes stay holes), then each stroked.
+        type(item_t), intent(in) :: it
+        real, intent(in) :: x0, y0
+        real, allocatable :: ring(:, :)
+        integer :: j, a, b
+        integer(int32), parameter :: NONE = 0
+        if (.not. allocated(it%pts)) return
+        if (it%color >= 0) then
+            allocate (ring(2, 0))
+            do j = 1, size(it%starts)
+                a = it%starts(j)
+                b = size(it%pts, 2)
+                if (j < size(it%starts)) b = it%starts(j + 1) - 1
+                ring = reshape([ring, it%pts(:, a:b), it%pts(:, a)], [2, size(ring, 2) + b - a + 2])
+                if (j > 1) ring = reshape([ring, it%pts(:, 1)], [2, size(ring, 2) + 1])
+            end do
+            ring(1, :) = ring(1, :) + x0
+            ring(2, :) = ring(2, :) + y0
+            call canvas_path(ring, colour(it%color), NONE)
+        end if
+        if (it%line < 0) return
+        do j = 1, size(it%starts)
+            a = it%starts(j)
+            b = size(it%pts, 2)
+            if (j < size(it%starts)) b = it%starts(j + 1) - 1
+            if (b <= a) cycle
+            ring = it%pts(:, a:b)
+            ring(1, :) = ring(1, :) + x0
+            ring(2, :) = ring(2, :) + y0
+            call canvas_path(ring, NONE, colour(it%line), width=max(0.5, it%line_w), closed=it%shut(j))
+        end do
+    end subroutine draw_path
 
     subroutine show_view(self)
         !! The slide show over the whole view, each page on black as large as

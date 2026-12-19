@@ -8,13 +8,14 @@ module office_pdf
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, str_to_bytes
     use fortdoc, only: document_t
+    use fortpdf, only: pdf_move_to, pdf_line_to, pdf_close_path, pdf_fill, pdf_stroke
     use fortpdf, only: pdf_t, pdf_page, pdf_rect, pdf_text, pdf_font_file, pdf_image_rgba, &
         pdf_image_jpeg, pdf_draw_image, pdf_save, pdf_restore, pdf_clip_rect, pdf_write
     use fortimg, only: image_t, image_decode, image_convert
     use office_picture, only: picture_decode, picture_part, picture_effects
     use office_layout, only: picture_size
     use fortui, only: ui_font_file
-    use office_layout, only: layout_t, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE
+    use office_layout, only: layout_t, ITEM_TEXT, ITEM_RECT, ITEM_IMAGE, ITEM_PATH
     implicit none
     private
 
@@ -61,12 +62,49 @@ contains
                     call pdf_rect(pdf, L%items(i)%x, L%items(i)%y, L%items(i)%w, L%items(i)%h, L%items(i)%color)
                 case (ITEM_IMAGE)
                     call image_item(i)
+                case (ITEM_PATH)
+                    call path_item(i)
                 end select
                 i = next(i)
             end do
         end do
         call pdf_write(pdf, path, st)
     contains
+        subroutine path_item(i)
+            !! A path filled (its subpaths together), then stroked.
+            integer, intent(in) :: i
+            associate (it => L%items(i))
+                if (.not. allocated(it%pts)) return
+                if (it%color >= 0) then
+                    call trace(i, .true.)
+                    call pdf_fill(pdf, it%color)
+                end if
+                if (it%line >= 0) then
+                    call trace(i, .false.)
+                    call pdf_stroke(pdf, it%line, max(0.25, it%line_w))
+                end if
+            end associate
+        end subroutine path_item
+
+        subroutine trace(i, filling)
+            !! Item i's subpaths as the PDF's path; filled ones all closed.
+            integer, intent(in) :: i
+            logical, intent(in) :: filling
+            integer :: j, a, b, q
+            associate (it => L%items(i))
+                do j = 1, size(it%starts)
+                    a = it%starts(j)
+                    b = size(it%pts, 2)
+                    if (j < size(it%starts)) b = it%starts(j + 1) - 1
+                    call pdf_move_to(pdf, it%pts(1, a), it%pts(2, a))
+                    do q = a + 1, b
+                        call pdf_line_to(pdf, it%pts(1, q), it%pts(2, q))
+                    end do
+                    if (filling .or. it%shut(j)) call pdf_close_path(pdf)
+                end do
+            end associate
+        end subroutine trace
+
         subroutine text_item(i)
             integer, intent(in) :: i
             integer :: font

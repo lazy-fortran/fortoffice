@@ -113,6 +113,7 @@ program test_office
     call check_window()
     call check_render_dark()
     call check_slide_tools()
+    call check_render_ellipse()
     call check_picture_effects()
     call check_punchy()
     call check_punchy_model()
@@ -2493,6 +2494,59 @@ contains
             "the white box at its place, black beside it")
         call check_show(dir // "/dark.pptx")
     end subroutine check_render_dark
+
+    subroutine check_render_ellipse()
+        !! A red ellipse of 4 by 2 inches at (1, 1) inch, rendered at 72
+        !! dpi: red at its centre and its ends, white in its frame's corners.
+        use office_render, only: render_pages
+        use fortimg, only: png_decode
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(image_t) :: img
+        type(status_t) :: st
+        integer :: n, ios
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree><p:sp>' // &
+            '<p:nvSpPr><p:cNvPr id="2" name="E"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off ' // &
+            'x="914400" y="914400"/><a:ext cx="3657600" cy="1828800"/></a:xfrm><a:prstGeom prst="ellipse">' // &
+            '<a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr></p:sp>' // &
+            '</p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/ellipse.pptx", bytes, st)
+        call execute_command_line("mkdir -p " // dir // "/ellipse", exitstat=ios)
+        call render_pages(dir // "/ellipse.pptx", dir // "/ellipse", 72.0, n, st)
+        call check(st%ok() .and. n == 1, "an ellipse renders")
+        if (.not. st%ok()) return
+        call read_file(dir // "/ellipse/page-1.png", bytes, st)
+        call png_decode(bytes, img, ios)
+        if (ios /= 0 .or. img%width /= 720) return
+        call check(is_red(img, 72 + 144, 72 + 72) .and. is_red(img, 72 + 4, 72 + 72) .and. &
+            is_red(img, 72 + 284, 72 + 72), "red at the ellipse's centre and its ends")
+        call check(.not. is_red(img, 72 + 6, 72 + 6) .and. .not. is_red(img, 72 + 282, 72 + 138), &
+            "white in its frame's corners")
+    end subroutine check_render_ellipse
+
+    logical function is_red(img, x, y)
+        type(image_t), intent(in) :: img
+        integer, intent(in) :: x, y
+        is_red = img%pixels(1, x, y) == -1_int8 .and. img%pixels(2, x, y) == 0_int8 .and. &
+            img%pixels(3, x, y) == 0_int8
+    end function is_red
 
     subroutine check_slide_tools()
         !! A slide's text edited through office_edit: changed in the open

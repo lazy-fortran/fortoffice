@@ -55,6 +55,13 @@ module office_docx
         integer :: para = 0, index = 0
     end type undo_t
 
+    type :: ink_t
+        !! A stroke of the pen drawn on a slide in a show: its slide and its
+        !! points in points on the slide.
+        integer :: slide = 0
+        real, allocatable :: pts(:, :)
+    end type ink_t
+
     type, extends(kind_t), public :: docx_kind_t
         character(len=:), allocatable :: path
         ! a text document, Word or OpenDocument, edited through fortdoc's
@@ -100,6 +107,11 @@ module office_docx
         double precision :: show_began = 0.0d0
         integer :: show_blank = 0
         character(len=8) :: show_typed = ""
+        ! the pointer in a show: an arrow (0), a pen (1) or a laser (2), and
+        ! the pen's strokes (the last one being drawn while `inking`)
+        integer :: show_tool = 0
+        type(ink_t), allocatable :: ink(:)
+        logical :: inking = .false.
         type(picture_t), allocatable :: pictures(:)
         ! The selection from `anchor` to `focus`; a drag that started on a page
         ! moves the focus, a double click selects a word, a third a paragraph.
@@ -619,6 +631,30 @@ contains
         end do
     end function turned_quad
 
+    subroutine add_stroke(ink, slide)
+        !! A new, empty stroke on `slide` after the others.
+        type(ink_t), allocatable, intent(inout) :: ink(:)
+        integer, intent(in) :: slide
+        type(ink_t) :: stroke
+        stroke%slide = slide
+        allocate (stroke%pts(2, 0))
+        call keep(ink, stroke)
+    end subroutine add_stroke
+
+    subroutine keep(ink, stroke)
+        !! stroke after the strokes of ink.
+        type(ink_t), allocatable, intent(inout) :: ink(:)
+        type(ink_t), intent(in) :: stroke
+        type(ink_t), allocatable :: grown(:)
+        integer :: k
+        allocate (grown(size(ink) + 1))
+        do k = 1, size(ink)
+            grown(k) = ink(k)
+        end do
+        grown(size(grown)) = stroke
+        call move_alloc(grown, ink)
+    end subroutine keep
+
     function notes_text(d, k) result(text)
         !! The speaker's notes of slide k of d, a paragraph a line.
         class(document_t), intent(in) :: d
@@ -756,7 +792,18 @@ contains
         ! a morph's shapes paired across its pages
         integer, allocatable :: to_new(:), to_old(:)
         logical, allocatable :: alike(:)
-        if (ui_key_pressed(KEY_ESCAPE)) call self%run("show.end", st)
+        ! Escape puts a pen or laser away first, then ends the show
+        if (ui_key_pressed(KEY_ESCAPE)) then
+            if (self%show_tool /= 0) then
+                self%show_tool = 0
+            else
+                call self%run("show.end", st)
+            end if
+        end if
+        if (ui_shortcut("mod+p")) self%show_tool = merge(0, 1, self%show_tool == 1)
+        if (ui_shortcut("mod+l")) self%show_tool = merge(0, 2, self%show_tool == 2)
+        if (ui_shortcut("mod+a")) self%show_tool = 0
+        if (ui_shortcut("e")) call erase_ink()
         call screens()
         if (ui_key_pressed(KEY_SPACE) .or. ui_key_pressed(KEY_ENTER) .or. ui_key_pressed(KEY_ARROW_RIGHT) .or. &
             ui_key_pressed(KEY_ARROW_DOWN) .or. ui_key_pressed(KEY_PAGE_DOWN) .or. ui_shortcut("n")) &
@@ -786,6 +833,8 @@ contains
                 ev%clicked = .false.
             end if
         end if
+        ! with a pen or laser, a click draws or points instead of going on
+        if (self%show_tool /= 0) ev%clicked = .false.
         if (ev%clicked .or. ev%wheel < 0.0) call self%run("show.next", st)
         if (ev%wheel > 0.0) call self%run("show.previous", st)
         call follow_media()
@@ -811,9 +860,84 @@ contains
                 call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(255, 255, 255))
             else if (self%show_blank == 0) then
                 call draw_transition()
+                if (self%show_from == 0) then
+                    call pen()
+                    call draw_ink()
+                    call pointer()
+                end if
             end if
             call canvas_end(view)
         end subroutine audience
+
+        subroutine pen()
+            !! With the pen, a press starts a stroke on the shown slide and
+            !! a drag draws it through every sample since the last frame.
+            integer :: k, m
+            real :: p(2)
+            if (self%show_tool /= 1) then
+                self%inking = .false.
+                return
+            end if
+            if (.not. allocated(self%ink)) allocate (self%ink(0))
+            if (ev%pressed) then
+                call add_stroke(self%ink, self%show%pages(self%show_page)%slide)
+                self%inking = .true.
+            end if
+            if (.not. self%inking) return
+            m = size(self%ink)
+            if (allocated(ev%samples)) then
+                do k = 1, size(ev%samples, 2)
+                    p = [(ev%samples(1, k) - view%pan_x) / view%zoom, (ev%samples(2, k) - view%pan_y) / view%zoom]
+                    self%ink(m)%pts = reshape([self%ink(m)%pts, p], [2, size(self%ink(m)%pts, 2) + 1])
+                end do
+            end if
+            if (ev%dragging .or. ev%pressed) then
+                self%ink(m)%pts = reshape([self%ink(m)%pts, ev%x, ev%y], [2, size(self%ink(m)%pts, 2) + 1])
+                call ui_request_frame()
+            end if
+            if (ev%released .or. ev%drag_ended) self%inking = .false.
+        end subroutine pen
+
+        subroutine draw_ink()
+            !! The pen's strokes on the shown slide, red as PowerPoint's.
+            integer :: k
+            if (.not. allocated(self%ink)) return
+            do k = 1, size(self%ink)
+                if (self%ink(k)%slide /= self%show%pages(self%show_page)%slide) cycle
+                if (size(self%ink(k)%pts, 2) < 2) cycle
+                call canvas_path(self%ink(k)%pts, 0_int32, ui_rgba(230, 0, 0), width=0.004 * ph, closed=.false.)
+            end do
+        end subroutine draw_ink
+
+        subroutine pointer()
+            !! The laser pointer: a red dot with a glow where the pointer is,
+            !! with the laser or while Ctrl is held down on the slide.
+            real :: c(2, 24), r
+            integer :: k, ring
+            if (.not. ev%hovered) return
+            if (self%show_tool /= 2 .and. .not. (iand(ev%mods, MOD_CTRL) /= 0 .and. (ev%pressed .or. ev%dragging))) &
+                return
+            do ring = 3, 1, -1
+                r = 0.006 * ph * ring
+                do k = 1, 24
+                    c(:, k) = [ev%x + r * cos(k * acos(-1.0) / 12.0), ev%y + r * sin(k * acos(-1.0) / 12.0)]
+                end do
+                call canvas_path(c, ui_rgba(255, 0, 0, merge(255, 70, ring == 1)), 0_int32)
+            end do
+            call ui_request_frame()
+        end subroutine pointer
+
+        subroutine erase_ink()
+            !! E: the pen's strokes on the shown slide wiped out.
+            type(ink_t), allocatable :: kept(:)
+            integer :: k
+            if (.not. allocated(self%ink) .or. self%show_page > size(self%show%pages)) return
+            allocate (kept(0))
+            do k = 1, size(self%ink)
+                if (self%ink(k)%slide /= self%show%pages(self%show_page)%slide) call keep(kept, self%ink(k))
+            end do
+            call move_alloc(kept, self%ink)
+        end subroutine erase_ink
 
         subroutine presenter()
             !! The presenter's view: the slide number and the time above,
@@ -1769,6 +1893,9 @@ contains
             ! builds a page; the presenter's view from the slide in view
             self%presenting = id == "view.presenter"
             self%show_blank = 0
+            self%show_tool = 0
+            if (allocated(self%ink)) deallocate (self%ink)
+            allocate (self%ink(0))
             self%show_typed = ""
             self%show_began = ui_time()
             self%show = layout_builds(self%lay, leaving=.true.)

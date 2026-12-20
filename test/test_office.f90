@@ -3158,6 +3158,7 @@ contains
         !! to the third; a click beside it goes to the next.
         use fortui, only: ui_init, ui_shutdown
         use fortui_gui, only: gui_backend_t
+        use fortui_testing, only: ui_inject_pointer
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
             'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -3212,8 +3213,32 @@ contains
         call show_frame(k, pix, ox, oy, zoom)
         call click_show_at(k, pix, ox, oy, zoom, ox + 600.0 * zoom, oy + 400.0 * zoom)
         call check(k%showing .and. k%show_page == 2, "a click beside it goes to the next slide")
+        ! with the pen a drag draws a red stroke and the show stays
+        k%show_tool = 1
+        call ui_inject_pointer(ox + 100.0 * zoom, oy + 300.0 * zoom, .true.)
+        call show_frame(k, pix, ox, oy, zoom)
+        call ui_inject_pointer(ox + 500.0 * zoom, oy + 300.0 * zoom, .true.)
+        call show_frame(k, pix, ox, oy, zoom)
+        call ui_inject_pointer(ox + 500.0 * zoom, oy + 300.0 * zoom, .false.)
+        call show_frame(k, pix, ox, oy, zoom)
+        call check(k%show_page == 2 .and. red_at_y(pix, ox, oy, zoom, 300.0, 300.0), &
+            "the pen draws on the slide without going on")
         call ui_shutdown()
     end subroutine check_show_clicks
+
+    logical function red_at_y(pix, ox, oy, zoom, x, y)
+        !! Whether the slide drawn at (ox, oy), zoom pixels a point, is
+        !! red near (x, y) points.
+        integer(int8), intent(in) :: pix(:, :, :)
+        real, intent(in) :: ox, oy, zoom, x, y
+        integer :: px, py, d
+        red_at_y = .false.
+        do d = -2, 2
+            px = nint(ox + x * zoom) + 1
+            py = nint(oy + y * zoom) + 1 + d
+            if (iand(int(pix(1, px, py)), 255) > 200 .and. iand(int(pix(2, px, py)), 255) < 60) red_at_y = .true.
+        end do
+    end function red_at_y
 
     subroutine click_show_at(k, pix, ox, oy, zoom, x, y)
         !! A click at (x, y) on k's show: pressed in one frame, let go in the next.

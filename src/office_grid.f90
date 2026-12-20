@@ -7,7 +7,7 @@ module office_grid
     use iso_fortran_env, only: int32
     use fortdoc, only: document_t, sheet_t, sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, &
         HALIGN_GENERAL, HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, UNSET
-    use fortui, only: canvas_begin, canvas_end, canvas_rect, canvas_run, canvas_keys, canvas_clip, &
+    use fortui, only: ui_focus, ui_backend_caps_t, ui_backend_capabilities, ui_cell_metrics, canvas_cells, canvas_begin, canvas_end, canvas_rect, canvas_run, canvas_keys, canvas_clip, &
         canvas_unclip, canvas_view_t, canvas_events_t, key_press_t, ui_rgba, ui_text_advance, &
         KEY_ENTER, KEY_TAB, KEY_ESCAPE, KEY_DELETE, KEY_BACKSPACE, KEY_ARROW_LEFT, &
         KEY_ARROW_RIGHT, KEY_ARROW_UP, KEY_ARROW_DOWN, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, &
@@ -26,11 +26,17 @@ module office_grid
     ! the filter list's first entry, which shows every row
     character(*), parameter :: SHOW_ALL = "(Show all)"
     ! a filter button's side, and the height of a filter list's entry, in points
-    real, parameter :: BUTTON = 11.0, ENTRY = 15.0
+    real, save :: BUTTON = 11.0, ENTRY = 15.0
 
-    ! the headers' size and the zoom of 100 % (a point as 96/72 pixels), in
-    ! points
-    real, parameter :: HEAD_H = 15.0, HEAD_W = 34.0, ZOOM = 96.0 / 72.0
+    ! the headers' size, in points, and logical pixels a point across and
+    ! down (100 %: 96/72). On a terminal the grid counts in character cells
+    ! instead: a column as wide as its width in characters, a row a line.
+    real, save :: HEAD_H = 15.0, HEAD_W = 34.0, SX = 96.0 / 72.0, SY = 96.0 / 72.0
+    logical, save :: cells = .false.
+    ! the cells' picture drawn in this frame, for the terminal's retained grid:
+    ! its size, code points, colours and attributes, row by row
+    integer, save :: generation = 0, nc = 0, nr = 0
+    integer, allocatable, save :: cp(:), fg(:), bg(:), at(:)
 
     type :: grid_t
         integer :: sheet = 1
@@ -46,6 +52,8 @@ module office_grid
         ! the cell an edit was committed into (the active cell may have moved on)
         integer :: edit_row = 0, edit_col = 0
         logical :: selecting = .false.
+        ! whether the grid has taken the keyboard once, when it first shows
+        logical :: focused = .false.
         ! rows and columns that fit, from the last frame
         integer :: rows_shown = 20, cols_shown = 8
         type(canvas_view_t) :: view
@@ -72,17 +80,43 @@ contains
         !! the grid's height in logical pixels (default: what is left)
         real, intent(in), optional :: height
         type(canvas_events_t) :: ev
+        type(ui_backend_caps_t) :: caps
         real :: w, h
         action = GRID_NONE
         text = ""
         if (.not. allocated(d%sheets)) return
         if (g%sheet < 1 .or. g%sheet > size(d%sheets)) g%sheet = 1
         if (.not. allocated(g%edit)) g%edit = ""
-        g%view%zoom = ZOOM
+        caps = ui_backend_capabilities()
+        cells = .not. caps%graphical
+        if (cells) then
+            call ui_cell_metrics(10.0, SX, SY)
+            SX = max(SX, 1.0e-3)
+            SY = max(SY, 1.0e-3)
+            HEAD_H = 1.0
+            HEAD_W = 5.0
+            BUTTON = 1.0
+            ENTRY = 1.0
+            g%view%zoom = 1.0
+        else
+            SX = 96.0 / 72.0
+            SY = SX
+            HEAD_H = 15.0
+            HEAD_W = 34.0
+            BUTTON = 11.0
+            ENTRY = 15.0
+            g%view%zoom = SX
+        end if
+        ! the keys go to the grid from the start (a terminal has no click to
+        ! give it the focus first)
+        if (.not. g%focused) then
+            call ui_focus(id)
+            g%focused = .true.
+        end if
         call canvas_begin(id, g%view, ev, height=height, fill=ui_rgba(255, 255, 255, 255), keyboard=.true., &
             shortcuts=.true.)
-        w = ev%width / ZOOM
-        h = ev%height / ZOOM
+        w = ev%width / SX
+        h = ev%height / SY
         associate (s => d%sheets(g%sheet))
             g%freeze_rows = s%freeze_rows
             g%freeze_cols = s%freeze_cols
@@ -108,11 +142,11 @@ contains
             ! an open filter list takes the press: an entry filters, elsewhere closes it
             ! (a quick second press comes as a double click)
             if (g%drop_col > 0 .and. (ev%pressed .or. ev%double_clicked)) then
-                call drop_press(ev%local_x / ZOOM, ev%local_y / ZOOM)
+                call drop_press(ev%local_x / SX, ev%local_y / SY)
                 return
             end if
-            call cell_at(s, ev%local_x / ZOOM, ev%local_y / ZOOM, r, c)
-            if ((ev%pressed .or. ev%double_clicked) .and. on_button(s, r, c, ev%local_x / ZOOM)) then
+            call cell_at(s, ev%local_x / SX, ev%local_y / SY, r, c)
+            if ((ev%pressed .or. ev%double_clicked) .and. on_button(s, r, c, ev%local_x / SX)) then
                 call open_drop(s, c)
                 return
             end if
@@ -326,6 +360,10 @@ contains
             type(sheet_t), intent(in) :: s
             real :: fx, fy
             integer :: k
+            if (cells) then
+                call draw_cells(s)
+                return
+            end if
             g%top = max(g%top, g%freeze_rows + 1)
             g%left = max(g%left, g%freeze_cols + 1)
             ! the frozen rows' and columns' extent
@@ -551,7 +589,7 @@ contains
             g%drop_col = c
             g%drop_x = cell_left(s, c)
             g%drop_y = cell_top(s, f(1)) + row_h(s, f(1))
-            g%drop_w = max(col_w(s, c), 90.0)
+            g%drop_w = max(col_w(s, c), merge(16.0, 90.0, cells))
         end subroutine open_drop
 
         subroutine drop_press(x, y)
@@ -581,6 +619,161 @@ contains
                     rgba=ui_rgba(0, 0, 0, 255))
             end do
         end subroutine draw_drop
+
+        subroutine draw_cells(s)
+            !! The grid as character cells: letters and numbers in grey bars,
+            !! each column as wide as its width in characters, the range
+            !! shaded and the active cell reversed.
+            type(sheet_t), intent(in) :: s
+            integer, allocatable :: xs(:), ws(:), cs(:), ys(:), rs(:), rows_of(:)
+            integer :: k, j, x, y, r, c, f(4), width, n
+            integer :: grey, ink, white, band, mark
+            character(len=:), allocatable :: t
+            nc = max(1, int(w))
+            nr = max(1, int(h))
+            if (allocated(cp)) deallocate (cp, fg, bg, at)
+            allocate (cp(nc * nr), fg(nc * nr), bg(nc * nr), at(nc * nr))
+            grey = ui_rgba(224, 224, 224, 255)
+            ink = ui_rgba(0, 0, 0, 255)
+            white = ui_rgba(255, 255, 255, 255)
+            band = ui_rgba(204, 225, 245, 255)
+            mark = ui_rgba(16, 124, 65, 255)
+            cp = 32
+            fg = ink
+            bg = white
+            at = 0
+            ! the columns and rows that show: the frozen ones, then from the
+            ! first scrolled one on
+            call shown(s, .true., nc, nr, xs, ws, cs)
+            call shown(s, .false., nc, nr, ys, rows_of, rs)
+            do k = 1, nc
+                call put(k - 1, 0, " ", ink, grey, 0)
+            end do
+            do j = 1, size(ys)
+                do k = 0, int(HEAD_W) - 1
+                    call put(k, ys(j), " ", ink, grey, 0)
+                end do
+                t = itoa(rs(j))
+                call put(int(HEAD_W) - 1 - len(t), ys(j), t, ink, grey, 0)
+            end do
+            do k = 1, size(xs)
+                t = column_name(cs(k))
+                call put(xs(k) + max(0, (ws(k) - len(t)) / 2), 0, t, ink, grey, 0)
+            end do
+            f = filter_range(s)
+            do j = 1, size(ys)
+                r = rs(j)
+                y = ys(j)
+                do k = 1, size(xs)
+                    c = cs(k)
+                    x = xs(k)
+                    width = ws(k)
+                    call fill(x, y, width, cell_bg(s, r, c))
+                    t = shown_text(s, r, c)
+                    if (r == g%row .and. c == g%col .and. g%editing) t = g%edit // "_"
+                    n = len_chars(t)
+                    if (n > width - 1) t = first_chars(t, max(0, width - 1))
+                    if (right_aligned(s, r, c) .and. .not. (r == g%row .and. c == g%col .and. g%editing)) then
+                        call put(x + max(0, width - 1 - len_chars(t)), y, t, ink, -1, 0)
+                    else
+                        call put(x, y, t, ink, -1, 0)
+                    end if
+                    if (r == g%row .and. c == g%col) call style(x, y, width, white, mark)
+                    if (f(1) > 0 .and. r == f(1) .and. c >= f(2) .and. c <= f(4)) &
+                        call put(x + width - 1, y, achar(226) // achar(150) // achar(190), ink, grey, 0)
+                end do
+            end do
+            if (g%drop_col > 0) then
+                do k = 1, size(g%drop_items)
+                    call fill(int(g%drop_x), int(g%drop_y) + k - 1, int(g%drop_w), white)
+                    call put(int(g%drop_x), int(g%drop_y) + k - 1, trim(g%drop_items(k)), ink, white, 0)
+                    call style(int(g%drop_x), int(g%drop_y) + k - 1, int(g%drop_w), ink, ui_rgba(240, 240, 240, 255))
+                end do
+            end if
+            generation = generation + 1
+            call canvas_cells("grid-cells", generation, nc, nr, cp, fg, bg, at, 0.0, 0.0, ev%width, ev%height, 10.0)
+            call count_shown(s, HEAD_W + span_w(s, 1, g%freeze_cols), HEAD_H + span_h(s, 1, g%freeze_rows))
+        end subroutine draw_cells
+
+        subroutine shown(s, across, ncols, nrows, pos, size_of, index_of)
+            !! The columns (across) or rows that show: the frozen ones, then
+            !! from the first scrolled one on, with their place and extent.
+            type(sheet_t), intent(in) :: s
+            logical, intent(in) :: across
+            integer, intent(in) :: ncols, nrows
+            integer, allocatable, intent(out) :: pos(:), size_of(:), index_of(:)
+            integer :: p, i, frozen, first, limit, extent
+            allocate (pos(0), size_of(0), index_of(0))
+            if (across) then
+                p = int(HEAD_W)
+                frozen = g%freeze_cols
+                first = g%left
+                limit = ncols
+            else
+                p = int(HEAD_H)
+                frozen = g%freeze_rows
+                first = g%top
+                limit = nrows
+            end if
+            i = 1
+            do while (p < limit .and. i <= 1048576)
+                if (i > frozen .and. i < first) i = first
+                if (across) then
+                    extent = nint(col_w(s, i))
+                else
+                    extent = nint(row_h(s, i))
+                end if
+                if (extent > 0) then
+                    pos = [pos, p]
+                    size_of = [size_of, extent]
+                    index_of = [index_of, i]
+                end if
+                p = p + extent
+                i = i + 1
+            end do
+        end subroutine shown
+
+        integer function cell_bg(s, r, c) result(back)
+            !! A cell's background: the range's shade, else its fill.
+            type(sheet_t), intent(in) :: s
+            integer, intent(in) :: r, c
+            integer :: j
+            back = ui_rgba(255, 255, 255, 255)
+            if (chosen(r, c)) then
+                back = ui_rgba(204, 225, 245, 255)
+                return
+            end if
+            j = find_cell(s, r, c)
+            if (j == 0 .or. .not. allocated(d%cell_styles)) return
+            if (s%cells(j)%style < 1 .or. s%cells(j)%style > size(d%cell_styles)) return
+            if (d%cell_styles(s%cells(j)%style)%fill >= 0) back = rgb(d%cell_styles(s%cells(j)%style)%fill)
+        end function cell_bg
+
+        function shown_text(s, r, c) result(t)
+            type(sheet_t), intent(in) :: s
+            integer, intent(in) :: r, c
+            character(len=:), allocatable :: t
+            integer :: j
+            t = ""
+            j = find_cell(s, r, c)
+            if (j == 0) return
+            if (allocated(s%cells(j)%text)) t = s%cells(j)%text
+        end function shown_text
+
+        logical function right_aligned(s, r, c)
+            type(sheet_t), intent(in) :: s
+            integer, intent(in) :: r, c
+            integer :: j, align
+            right_aligned = .false.
+            j = find_cell(s, r, c)
+            if (j == 0) return
+            align = HALIGN_GENERAL
+            if (allocated(d%cell_styles)) then
+                if (s%cells(j)%style >= 1 .and. s%cells(j)%style <= size(d%cell_styles)) &
+                    align = d%cell_styles(s%cells(j)%style)%h_align
+            end if
+            right_aligned = align == HALIGN_RIGHT .or. (align == HALIGN_GENERAL .and. s%cells(j)%kind == CELL_NUMBER)
+        end function right_aligned
 
         subroutine headers(s, fx, fy)
             !! Column letters and row numbers, the active ones shaded.
@@ -750,8 +943,109 @@ contains
         c2 = max(g%col, g%col0)
     end subroutine grid_range
 
+    subroutine put(x0, y0, text, colour, back, attr)
+        !! UTF-8 `text` from cell (x0, y0) on, within the grid; a
+        !! negative `back` keeps the background there.
+        integer, intent(in) :: x0, y0, colour, back, attr
+        character(*), intent(in) :: text
+        integer :: i, k2, code, nb
+        if (y0 < 0 .or. y0 >= nr) return
+        i = 1
+        k2 = x0
+        do while (i <= len(text) .and. k2 < nc)
+            call decode(text, i, code, nb)
+            if (k2 >= 0) then
+                cp(y0 * nc + k2 + 1) = code
+                fg(y0 * nc + k2 + 1) = colour
+                if (back >= 0 .or. back < -1) bg(y0 * nc + k2 + 1) = back
+                at(y0 * nc + k2 + 1) = attr
+            end if
+            i = i + nb
+            k2 = k2 + 1
+        end do
+    end subroutine put
+
+    subroutine fill(x0, y0, n0, back)
+        integer, intent(in) :: x0, y0, n0, back
+        integer :: i
+        if (y0 < 0 .or. y0 >= nr) return
+        do i = max(0, x0), min(nc - 1, x0 + n0 - 1)
+            bg(y0 * nc + i + 1) = back
+        end do
+    end subroutine fill
+
+    subroutine style(x0, y0, n0, colour, back)
+        integer, intent(in) :: x0, y0, n0, colour, back
+        integer :: i
+        if (y0 < 0 .or. y0 >= nr) return
+        do i = max(0, x0), min(nc - 1, x0 + n0 - 1)
+            fg(y0 * nc + i + 1) = colour
+            bg(y0 * nc + i + 1) = back
+        end do
+    end subroutine style
+
+    integer function find_cell(s, r, c) result(j)
+        !! The index of cell (r, c) of s, 0 for none.
+        type(sheet_t), intent(in) :: s
+        integer, intent(in) :: r, c
+        do j = 1, s%n_cells
+            if (s%cells(j)%row == r .and. s%cells(j)%col == c) return
+        end do
+        j = 0
+    end function find_cell
+
+    subroutine decode(t, i, code, n)
+        !! The code point of the UTF-8 character at byte i of t, n its bytes.
+        character(*), intent(in) :: t
+        integer, intent(in) :: i
+        integer, intent(out) :: code, n
+        integer :: b
+        b = iachar(t(i:i))
+        n = 1
+        code = b
+        if (b >= 240 .and. i + 3 <= len(t)) then
+            n = 4
+            code = iand(b, 7) * 262144 + iand(iachar(t(i + 1:i + 1)), 63) * 4096 + &
+                iand(iachar(t(i + 2:i + 2)), 63) * 64 + iand(iachar(t(i + 3:i + 3)), 63)
+        else if (b >= 224 .and. i + 2 <= len(t)) then
+            n = 3
+            code = iand(b, 15) * 4096 + iand(iachar(t(i + 1:i + 1)), 63) * 64 + iand(iachar(t(i + 2:i + 2)), 63)
+        else if (b >= 192 .and. i + 1 <= len(t)) then
+            n = 2
+            code = iand(b, 31) * 64 + iand(iachar(t(i + 1:i + 1)), 63)
+        end if
+    end subroutine decode
+
+    integer function len_chars(t) result(n)
+        !! The characters of UTF-8 text t.
+        character(*), intent(in) :: t
+        integer :: i
+        n = 0
+        do i = 1, len(t)
+            if (iand(iachar(t(i:i)), 192) /= 128) n = n + 1
+        end do
+    end function len_chars
+
+    function first_chars(t, n) result(u)
+        !! The first n characters of UTF-8 text t.
+        character(*), intent(in) :: t
+        integer, intent(in) :: n
+        character(len=:), allocatable :: u
+        integer :: i, k
+        k = 0
+        u = ""
+        do i = 1, len(t)
+            if (iand(iachar(t(i:i)), 192) /= 128) then
+                k = k + 1
+                if (k > n) return
+            end if
+            u = u // t(i:i)
+        end do
+    end function first_chars
+
     real function col_w(s, c) result(w)
-        !! Column c's width in points (0 hidden).
+        !! Column c's width in points, or in characters on a terminal (0
+        !! hidden).
         type(sheet_t), intent(in) :: s
         integer, intent(in) :: c
         w = s%default_width
@@ -760,6 +1054,8 @@ contains
                 if (s%col_width(c) > 0.0) w = s%col_width(c)
             end if
         end if
+        ! Excel's character is 7 pixels wide, 5.25 pt
+        if (cells) w = real(max(1, nint(w / 5.25)))
         if (allocated(s%col_hidden)) then
             if (c <= size(s%col_hidden)) then
                 if (s%col_hidden(c)) w = 0.0
@@ -768,7 +1064,7 @@ contains
     end function col_w
 
     real function row_h(s, r) result(h)
-        !! Row r's height in points (0 hidden).
+        !! Row r's height in points, or one line on a terminal (0 hidden).
         type(sheet_t), intent(in) :: s
         integer, intent(in) :: r
         h = s%default_height
@@ -777,6 +1073,7 @@ contains
                 if (s%row_height(r) > 0.0) h = s%row_height(r)
             end if
         end if
+        if (cells) h = 1.0
         if (allocated(s%row_hidden)) then
             if (r <= size(s%row_hidden)) then
                 if (s%row_hidden(r)) h = 0.0

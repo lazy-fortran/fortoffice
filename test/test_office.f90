@@ -127,6 +127,7 @@ program test_office
     call check_render_dark()
     call check_show_effects()
     call check_show_morph()
+    call check_slide_ops()
     call check_show_clicks()
     call check_anim_formulas()
     call check_slide_tools()
@@ -3376,6 +3377,30 @@ contains
         call ui_inject_pointer(x, y, .false.)
         call show_frame(k, pix, ox, oy, zoom)
     end subroutine click_show_at
+
+    subroutine check_slide_ops()
+        !! The two-slide deck of check_show_morph: a slide duplicated, a new
+        !! one added, one moved and one deleted through office_edit, and the
+        !! window's New slide undone.
+        use office_tools, only: tool_run
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        character(len=:), allocatable :: out
+        logical :: is_error, edited
+        call k%open(dir // "/morph.pptx", st)
+        call check(st%ok() .and. size(k%pptx%slides) == 2, "a deck of two slides")
+        if (.not. st%ok()) return
+        call tool_run(k, "office_edit", '{"edits":[{"op":"duplicate_slide","slide":"1"},' // &
+            '{"op":"add_slide","slide":"3"},{"op":"move_slide","slide":"4","to":"1"},' // &
+            '{"op":"delete_slide","slide":"2"}]}', "", out, is_error, edited)
+        call check(.not. is_error .and. size(k%pptx%slides) == 3 .and. size(k%lay%pages) == 3, &
+            "copied, added, moved and deleted: " // out)
+        k%pv%page = 1
+        call k%run("insert.new_slide", st)
+        call check(size(k%pptx%slides) == 4, "New slide in the window")
+        call k%run("edit.undo", st)
+        call check(size(k%pptx%slides) == 3, "and undone")
+    end subroutine check_slide_ops
 
     subroutine check_show_effects()
         !! A red box wiped in from the left on the first click in one

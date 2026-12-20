@@ -18,7 +18,8 @@ module office_tools
     use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell, sheet_insert, &
         sheet_sort, sheet_filter, sheet_freeze
     use forty_brain, only: json_value, brain_images
-    use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET
+    use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET, pptx_slide_new, pptx_slide_duplicate, pptx_slide_delete, &
+        pptx_slide_move
     use office_graph, only: graph_t, graph_parse, graph_layout
     use office_layout, only: layout_builds, layout_t
     use office_pdf, only: export_pdf
@@ -89,7 +90,9 @@ contains
                 "accent1..accent6, tx1, bg1 or none, else the theme's; `line_width` in points; `dash` (dash, dot, " // &
                 "sysDash, ...); `text` and its " // &
                 "`size` in points; `name`), " // &
-                "set_shape (`slide`, `shape` and what changes), delete_shape (`slide`, `shape`), connect " // &
+                "set_shape (`slide`, `shape` and what changes), delete_shape (`slide`, `shape`), " // &
+                "add_slide (after `slide`, 0 first, the last by default; on that slide's layout), " // &
+                "duplicate_slide and delete_slide (`slide`), move_slide (`slide` to place `to`), connect " // &
                 "(`slide`, `from` and `to` shapes, `route` straight|elbow|curved, `arrow` end|start|both|none, " // &
                 "optionally `from_side` and `to_side` top|bottom|left|right, else the sides that give the " // &
                 "shortest way without crossings), add_diagram (`slide`, `mermaid` a flowchart such as " // &
@@ -145,7 +148,8 @@ contains
         case (3)
             props = props // '"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{' // &
                 '"op":{"type":"string","enum":["set_text","insert","replace","delete","add_paragraph",' // &
-                '"format","paragraph","review","add_shape","set_shape","delete_shape","connect","add_diagram"]},' // &
+                '"format","paragraph","review","add_shape","set_shape","delete_shape","connect","add_diagram",' // &
+                '"add_slide","duplicate_slide","delete_slide","move_slide"]},' // &
                 '"mermaid":{"type":"string","description":"add_diagram: a Mermaid flowchart"},' // &
                 '"look":{"type":"string","enum":["clean","soft","bold","theme"]},' // &
                 '"slide":{"type":"integer"},"shape":{"type":["integer","string"]},"geometry":{"type":"string"},' // &
@@ -821,6 +825,8 @@ contains
             select case (op)
             case ("add_shape", "set_shape", "delete_shape", "connect")
                 call shape_edit(e, args, pre, op, said, is_error)
+            case ("add_slide", "duplicate_slide", "delete_slide", "move_slide")
+                call slide_edit(e, args, pre, op, said, is_error)
             case ("add_diagram")
                 call diagram_edit(e, args, pre, said, is_error)
             case default
@@ -840,6 +846,43 @@ contains
             end do
         end if
     end subroutine tool_edits
+
+    subroutine slide_edit(e, args, pre, op, said, failed)
+        !! A slide op on a deck: add_slide (after `slide`, 0 first),
+        !! duplicate_slide, delete_slide (`slide`), move_slide (`slide`
+        !! to place `to`).
+        class(editable_t), intent(inout) :: e
+        character(*), intent(in) :: args, pre, op
+        character(len=:), allocatable, intent(out) :: said
+        logical, intent(out) :: failed
+        type(status_t) :: st
+        integer :: slide, to
+        failed = .true.
+        select type (e)
+        type is (pptx_t)
+            slide = int_or(json_value(args, pre // "slide"), -1)
+            to = int_or(json_value(args, pre // "to"), 0)
+            select case (op)
+            case ("add_slide")
+                if (slide < 0) slide = size(e%slides)
+                call pptx_slide_new(e, slide, st)
+                said = "a new slide after slide " // itoa(slide)
+            case ("duplicate_slide")
+                call pptx_slide_duplicate(e, slide, st)
+                said = "slide " // itoa(slide) // " copied after it"
+            case ("delete_slide")
+                call pptx_slide_delete(e, slide, st)
+                said = "slide " // itoa(slide) // " deleted"
+            case default
+                call pptx_slide_move(e, slide, to, st)
+                said = "slide " // itoa(slide) // " moved to place " // itoa(to)
+            end select
+            failed = .not. st%ok()
+            if (failed) said = st%message
+        class default
+            said = "slides are added, copied, deleted and moved in PowerPoint decks"
+        end select
+    end subroutine slide_edit
 
     subroutine shape_edit(e, args, pre, op, said, failed)
         !! A shape op on a deck's slide: what it made or changed, or why not.

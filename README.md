@@ -19,7 +19,8 @@ LaTeX, Typst and Markdown, as in [LyX](https://www.lyx.org/) and
 
 - **Documents** (`.docx`, `.odt`): read, edit with spell checking, and save
   in either format.
-- **Presentations** (`.pptx`, `.odp`): view, edit text and shapes, and
+- **Presentations** (`.pptx`, `.odp`): view, edit text and shapes, add, copy,
+  move and delete slides (`.pptx`), and
   present them with their animations, transitions, timings, videos and
   sounds, full screen or in a presenter view with the next slide, the notes
   and the time ([keys](doc/USAGE.md#slide-shows)).

@@ -3400,7 +3400,28 @@ contains
         call check(size(k%pptx%slides) == 4, "New slide in the window")
         call k%run("edit.undo", st)
         call check(size(k%pptx%slides) == 3, "and undone")
+        ! two boxes aligned at their left edges, then sent behind the first
+        call tool_run(k, "office_edit", '{"edits":[{"op":"add_shape","slide":"1","name":"P","x":"100",' // &
+            '"y":"300","width":"50","height":"50"},{"op":"add_shape","slide":"1","name":"Q","x":"300","y":"400",' // &
+            '"width":"80","height":"50"},{"op":"align","slide":"1","shapes":["P","Q"],"edge":"left"},' // &
+            '{"op":"order","slide":"1","shape":"Q","to":"back"}]}', "", out, is_error, edited)
+        call check(.not. is_error .and. abs(x_of(k, "P") - x_of(k, "Q")) < 1 .and. &
+            abs(x_of(k, "P") - 100 * 12700) < 13000, &
+            "aligned at the left edge: " // out)
+        call check(trim(k%pptx%shapes(k%pptx%slides(1)%shapes(1))%name) == "Q", "Q sent to the back")
     end subroutine check_slide_ops
+
+    integer(8) function x_of(k, name)
+        !! The left edge (EMU) of the shape named `name` on k's first slide.
+        type(docx_kind_t), intent(in) :: k
+        character(*), intent(in) :: name
+        integer :: j
+        x_of = -1
+        do j = 1, size(k%pptx%slides(1)%shapes)
+            if (trim(k%pptx%shapes(k%pptx%slides(1)%shapes(j))%name) == name) &
+                x_of = k%pptx%shapes(k%pptx%slides(1)%shapes(j))%x
+        end do
+    end function x_of
 
     subroutine check_show_effects()
         !! A red box wiped in from the left on the first click in one

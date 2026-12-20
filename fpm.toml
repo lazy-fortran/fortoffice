@@ -18,15 +18,15 @@ source-form = "free"
 [dependencies]
 fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "7c156f41b552a2e62b98d9e493f305b0dbb8ceda" }
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "e1d8effa5f4eb5acdd9d69e78cf1f3a03f392548" }
-fortdoc = { git = "https://github.com/lazy-fortran/fortdoc.git", rev = "a3b2982912b304d74cbec11378e0f897f5ebb19c" }
+fortdoc = { git = "https://github.com/lazy-fortran/fortdoc.git", rev = "d00c6c667e7b270fb869c79b7f32e7c6361f7944" }
 fortodf = { git = "https://github.com/lazy-fortran/fortodf.git", rev = "54f500eb488fc975b1a889c3994f607dd69af054" }
-fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "74d3cdcff1cbc2ebe0e3eefe299b5a2923479d7a" }
+fortooxml = { git = "https://github.com/lazy-fortran/fortooxml.git", rev = "751e284d5bc9bfc6dd93e905638a1fd4d8e3493f" }
 forthost = { git = "https://github.com/lazy-fortran/forthost.git", rev = "88154d1e2a4fb3c27eb9102a02784e5710472477" }
 fortui = { git = "https://github.com/lazy-fortran/fortui.git", rev = "e3ea8fcbeae71cb188b32722636ae3b622ce3d84" }
 fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "5369d8c8b735309e257972f49b89c28933d0dda1" }
 forty = { git = "https://github.com/lazy-fortran/forty.git", rev = "ac75512823ab713403c7a04c685ecaa9f4c64eb2" }
 fortimg = { git = "https://github.com/lazy-fortran/fortimg.git", rev = "5b3512dfa4115f01645b93f1ac6f5efea5d1158a" }
-fortfont = { git = "https://github.com/lazy-fortran/fortfont.git", rev = "bc4bd1080ab6e106a47e86f46b5c4e724c2f6296" }
+fortfont = { git = "https://github.com/lazy-fortran/fortfont.git", rev = "87c248a293877ebc2a3de06fb1a23ce6f6afb7f6" }
 fortmath = { git = "https://github.com/lazy-fortran/fortmath.git", rev = "559692bd3734adf708c523d867145f2ef79282e7" }
 fortpdf = { git = "https://github.com/lazy-fortran/fortpdf.git", rev = "b96cf552250beefceccf62b6baabd5826e44745a" }
 fortav = { git = "https://github.com/lazy-fortran/fortav.git", rev = "81e3bca57f3f99d3380dfabcf43f6339ceb23451" }

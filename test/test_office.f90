@@ -3086,7 +3086,8 @@ contains
     subroutine check_anim_formulas()
         !! Formulas of PowerPoint's animations: a fly in from below the
         !! slide, a spiral's trigonometry, an unknown name refused.
-        use office_anim, only: anim_eval
+        use office_anim, only: anim_eval, look_t, recolour
+        type(look_t) :: look
         real :: base(4)
         logical :: ok
         base = [0.5, 0.25, 0.2, 0.1]
@@ -3096,6 +3097,14 @@ contains
         call check(abs(anim_eval("2^3+max(1,3)*.5e1", base, 0.0, ok) - 23.0) < 1e-5 .and. ok, &
             "powers, functions and exponents")
         call check(anim_eval("#ppt_q", base, 0.0, ok) == 0.0 .and. .not. ok, "an unknown name refused")
+        ! colour emphasis: red's fill lightened by a quarter, text turned
+        ! half way to blue, the outline untouched
+        look%hsl(:, 2) = [0.0, 0.0, 0.25]
+        look%colour_to(1) = int(z'0000FF')
+        look%colour_mix(1) = 0.5
+        call check(recolour(int(z'FF0000'), look, 2) == int(z'FF8080') .and. &
+            recolour(int(z'FF0000'), look, 1) == int(z'800080') .and. &
+            recolour(int(z'FF0000'), look, 3) == int(z'FF0000'), "colour emphasis on fill, text and outline")
     end subroutine check_anim_formulas
 
     subroutine check_show_morph()

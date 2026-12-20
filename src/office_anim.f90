@@ -16,9 +16,14 @@ module office_anim
         real :: alpha = 1.0, dx = 0.0, dy = 0.0, sx = 1.0, sy = 1.0, turn = 0.0
         character(len=40) :: filter = ""
         real :: progress = 1.0
+        ! colour changes of its text (1), fill (2) and outline (3): towards
+        ! a colour (-1 none) that far, and by hue (degrees), saturation and
+        ! lightness (shares)
+        integer :: colour_to(3) = -1
+        real :: colour_mix(3) = 0.0, hsl(3, 3) = 0.0
     end type look_t
 
-    public :: effect_look, effect_end, anim_eval, filter_rects
+    public :: effect_look, effect_end, anim_eval, filter_rects, recolour
 
 contains
 
@@ -94,6 +99,8 @@ contains
                     look%turn = look%turn + m%turn_by * p
                 case ("motion")
                     if (allocated(m%path)) call moved(m%path, p)
+                case ("colour")
+                    call coloured(m, p)
                 end select
             end associate
         end do
@@ -110,6 +117,29 @@ contains
                 look%progress = max(0.0, min(1.0, q))
             end if
         end subroutine reveal
+
+        subroutine coloured(m, p)
+            !! A colour change of the text, fill or outline, p of the way.
+            type(motion_t), intent(in) :: m
+            real, intent(in) :: p
+            integer :: k
+            select case (trim(m%attr))
+            case ("style.color")
+                k = 1
+            case ("fillcolor", "fill.color")
+                k = 2
+            case ("stroke.color")
+                k = 3
+            case default
+                return
+            end select
+            if (m%colour_to >= 0) then
+                look%colour_to(k) = m%colour_to
+                look%colour_mix(k) = p
+            else
+                look%hsl(:, k) = look%hsl(:, k) + m%hsl_by * p
+            end if
+        end subroutine coloured
 
         subroutine scaled(m, p)
             type(motion_t), intent(in) :: m
@@ -568,4 +598,63 @@ contains
             end if
         end select
     end subroutine filter_rects
+    integer function recolour(rgb, look, k) result(c)
+        !! Colour rgb (0xRRGGBB) of target k (text 1, fill 2, outline 3) as
+        !! look's colour changes have it.
+        integer, intent(in) :: rgb, k
+        type(look_t), intent(in) :: look
+        real :: r(3), h, sat, l
+        c = rgb
+        if (rgb < 0) return
+        if (look%colour_to(k) < 0 .and. all(look%hsl(:, k) == 0.0)) return
+        r = real([iand(ishft(rgb, -16), 255), iand(ishft(rgb, -8), 255), iand(rgb, 255)]) / 255.0
+        if (look%colour_to(k) >= 0) r = r + (real([iand(ishft(look%colour_to(k), -16), 255), &
+            iand(ishft(look%colour_to(k), -8), 255), iand(look%colour_to(k), 255)]) / 255.0 - r) * look%colour_mix(k)
+        if (any(look%hsl(:, k) /= 0.0)) then
+            call to_hsl(r, h, sat, l)
+            h = modulo(h + look%hsl(1, k), 360.0)
+            sat = max(0.0, min(1.0, sat + look%hsl(2, k)))
+            l = max(0.0, min(1.0, l + look%hsl(3, k)))
+            r = from_hsl(h, sat, l)
+        end if
+        c = ishft(nint(255 * r(1)), 16) + ishft(nint(255 * r(2)), 8) + nint(255 * r(3))
+    end function recolour
+
+    pure subroutine to_hsl(rgb, h, s, l)
+        real, intent(in) :: rgb(3)
+        real, intent(out) :: h, s, l
+        real :: hi, lo, d
+        hi = maxval(rgb)
+        lo = minval(rgb)
+        l = 0.5 * (hi + lo)
+        d = hi - lo
+        h = 0.0
+        s = 0.0
+        if (d <= 0.0) return
+        s = d / (1.0 - abs(2.0 * l - 1.0))
+        if (hi == rgb(1)) then
+            h = 60.0 * modulo((rgb(2) - rgb(3)) / d, 6.0)
+        else if (hi == rgb(2)) then
+            h = 60.0 * ((rgb(3) - rgb(1)) / d + 2.0)
+        else
+            h = 60.0 * ((rgb(1) - rgb(2)) / d + 4.0)
+        end if
+    end subroutine to_hsl
+
+    pure function from_hsl(h, s, l) result(rgb)
+        real, intent(in) :: h, s, l
+        real :: rgb(3), c, x, m
+        c = (1.0 - abs(2.0 * l - 1.0)) * s
+        x = c * (1.0 - abs(modulo(h / 60.0, 2.0) - 1.0))
+        m = l - 0.5 * c
+        select case (int(h / 60.0))
+        case (0); rgb = [c, x, 0.0]
+        case (1); rgb = [x, c, 0.0]
+        case (2); rgb = [0.0, c, x]
+        case (3); rgb = [0.0, x, c]
+        case (4); rgb = [x, 0.0, c]
+        case default; rgb = [c, 0.0, x]
+        end select
+        rgb = max(0.0, min(1.0, rgb + m))
+    end function from_hsl
 end module office_anim

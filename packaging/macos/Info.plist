@@ -32,18 +32,56 @@
     <array>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>Word Document</string>
+            <string>Document</string>
             <key>CFBundleTypeRole</key>
-            <string>Viewer</string>
+            <string>Editor</string>
             <key>LSHandlerRank</key>
             <string>Alternate</string>
             <key>LSItemContentTypes</key>
             <array>
                 <string>org.openxmlformats.wordprocessingml.document</string>
+                <string>org.oasis-open.opendocument.text</string>
             </array>
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>docx</string>
+                <string>odt</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Presentation</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.openxmlformats.presentationml.presentation</string>
+                <string>org.oasis-open.opendocument.presentation</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>pptx</string>
+                <string>odp</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Spreadsheet</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.openxmlformats.spreadsheetml.sheet</string>
+                <string>org.oasis-open.opendocument.spreadsheet</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>xlsx</string>
+                <string>ods</string>
             </array>
         </dict>
     </array>

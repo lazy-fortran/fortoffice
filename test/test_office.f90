@@ -5178,11 +5178,16 @@ contains
     end subroutine check_c_interface
 
     subroutine check_mcp()
-        use office_mcp, only: office_mcp_action
+        use office_mcp, only: office_mcp_action, window_gone
         use office_tools, only: tools_in_window
         character(len=:), allocatable :: response, bin, requests
         logical :: is_error
         type(status_t) :: st
+        call check(window_gone("cannot connect to 127.0.0.1:34309"), &
+            "a refused connection marks a window gone")
+        call check(.not. window_gone("receiving from 127.0.0.1 failed or timed out"), &
+            "a busy timeout does not forget a live window")
+        call check(.not. window_gone(""), "no error does not mark a window gone")
         call office_mcp_action("office_read", '{"name":"office_read","arguments":{"file":"' // dir // &
             '/sample.docx","what":"outline"}}', response, is_error)
         call check(.not. is_error .and. index(response, "Coil design review") > 0, &

@@ -18,7 +18,7 @@ module office_mcp
         "unsaved changes). Tools on these files act in their windows at once, visible to the user and " // &
         "undoable there; office_present drives a deck's slide show."
 
-    public :: office_mcp_serve, office_mcp_action, office_tool_cli
+    public :: office_mcp_serve, office_mcp_action, office_tool_cli, window_gone
 
 contains
 
@@ -133,15 +133,15 @@ contains
         found = 0
         alive = 0
         do k = 1, size(urls)
-            ! a window that does not answer at once is gone: its file goes
+            ! forget a window only when its port refuses connections, never when it is busy
             if (len_trim(path) > 0) then
                 call http_request("GET", trim(urls(k)) // "/commands?path=" // encode(path), r, &
-                    headers=bearer(keys(k)), timeout_ms=4000)
+                    headers=bearer(keys(k)), timeout_ms=5000)
             else
-                call http_request("GET", trim(urls(k)) // "/commands", r, headers=bearer(keys(k)), timeout_ms=2000)
+                call http_request("GET", trim(urls(k)) // "/commands", r, headers=bearer(keys(k)), timeout_ms=3000)
             end if
             if (len(r%error) > 0 .or. r%code /= 200) then
-                if (len(r%error) > 0) call api_forget(trim(files(k)))
+                if (window_gone(r%error)) call api_forget(trim(files(k)))
                 cycle
             end if
             alive = alive + 1
@@ -187,8 +187,8 @@ contains
         call api_windows(urls, keys, files)
         do k = 1, size(urls)
             call http_request("GET", trim(urls(k)) // "/documents", r, headers="Authorization: Bearer " // &
-                trim(keys(k)) // achar(13) // achar(10), timeout_ms=3000)
-            if (len(r%error) > 0) call api_forget(trim(files(k)))
+                trim(keys(k)) // achar(13) // achar(10), timeout_ms=5000)
+            if (window_gone(r%error)) call api_forget(trim(files(k)))
             if (len(r%error) > 0 .or. r%code /= 200) cycle
             list = r%body
             a = 1
@@ -205,6 +205,13 @@ contains
         end do
         if (len(out) == 0) out = "No document is open in a fortoffice window."
     end function open_documents
+
+    logical function window_gone(err) result(gone)
+        !! True only when the window's port refuses connections; a timeout means
+        !! the window is busy loading or rendering and must not be forgotten.
+        character(*), intent(in) :: err
+        gone = index(err, "cannot connect") > 0
+    end function window_gone
 
     function encode(t) result(e)
         !! t percent-encoded for a URL's query.

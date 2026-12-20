@@ -50,37 +50,37 @@ contains
     end function place_before
 
     type(place_t) function hit_place(L, m, page, x, y) result(at)
-        !! The place nearest to (x, y) on `page`: on the line whose band holds y,
-        !! else the nearest line, and on it the nearest item and character.
+        !! The place nearest to (x, y) on `page`: of the lines whose band holds
+        !! y (else the nearest lines), the nearest item across, and on it the
+        !! nearest character.
         type(layout_t), intent(in) :: L
         class(measurer_t), intent(inout) :: m
         integer, intent(in) :: page
         real, intent(in) :: x, y
         integer :: i, best
-        real :: d, best_d, base, dx, best_dx
+        real :: d, best_d, dx, best_dx
         best = 0
         best_d = huge(1.0)
         do i = 1, L%n_items
             if (.not. holds_caret(L, i)) cycle
             if (L%items(i)%page /= page) cycle
-            d = band_distance(L, i, y)
-            if (d < best_d - 0.01) then
-                best_d = d
-                best = i
-            end if
+            best_d = min(best_d, band_distance(L, i, y))
         end do
-        if (best == 0) return
-        base = L%items(best)%y
+        ! of the items whose lines are that near, the nearest across: lines
+        ! side by side (table cells, text boxes) need not share a baseline
         best_dx = huge(1.0)
         do i = 1, L%n_items
             if (.not. holds_caret(L, i)) cycle
-            if (L%items(i)%page /= page .or. abs(L%items(i)%y - base) > 0.5) cycle
+            if (L%items(i)%page /= page) cycle
+            d = band_distance(L, i, y)
+            if (d > best_d + 0.01) cycle
             dx = max(0.0, L%items(i)%x - x, x - (L%items(i)%x + L%items(i)%w))
             if (dx < best_dx - 0.01) then
                 best_dx = dx
                 best = i
             end if
         end do
+        if (best == 0) return
         at%item = best
         at%byte = byte_at(L, m, best, x - L%items(best)%x)
     end function hit_place

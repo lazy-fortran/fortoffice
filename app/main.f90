@@ -10,7 +10,8 @@ program fortoffice
     !! fortoffice --install                        list fortoffice under Open With
     use fortstd, only: status_t
     use office_app, only: office_run
-    use office_cli, only: docx_command
+    use office_cli, only: docx_command, json_string
+    use office_tools, only: tool_run_file
     use office_measure, only: ui_measurer_t
     use office_hyphen_data, only: embedded_notices
     use office_mcp, only: office_mcp_serve, office_tool_cli
@@ -20,7 +21,7 @@ program fortoffice
     character(len=:), allocatable :: args(:), out, verb, path, extra
     type(ui_measurer_t) :: m
     type(status_t) :: st
-    logical :: json
+    logical :: json, failed
     integer :: n, k, stat, used
 
     n = command_argument_count()
@@ -63,11 +64,16 @@ program fortoffice
             write (*, '(a)') out
             stop
         case ("--install")
-            if (ui_install_desktop_entry("fortoffice", "fortoffice", "Word documents", &
+            if (ui_install_desktop_entry("fortoffice", "fortoffice", "Documents, presentations and workbooks", &
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document;" // &
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.template", &
-                "docx;dotx", "Office;WordProcessor")) then
-                print '(a)', "fortoffice is listed under Open With for Word documents"
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.template;" // &
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation;" // &
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;" // &
+                "application/vnd.oasis.opendocument.text;" // &
+                "application/vnd.oasis.opendocument.presentation;" // &
+                "application/vnd.oasis.opendocument.spreadsheet", &
+                "docx;dotx;pptx;xlsx;odt;odp;ods", "Office;WordProcessor;Presentation;Spreadsheet")) then
+                print '(a)', "fortoffice is listed under Open With for documents, presentations and workbooks"
                 stop
             end if
             error stop "fortoffice: could not list itself under Open With"
@@ -79,6 +85,23 @@ program fortoffice
             if (used >= 4) extra = trim(args(4))
             if (verb == "render") call render(path, extra, used)
             if (verb == "pdf") call pdf(path, used)
+            ! presentations, workbooks and OpenDocument read and searched as
+            ! the tools read and search them
+            if ((verb == "read" .or. verb == "find") .and. .not. (ends_with(path, ".docx") .or. &
+                ends_with(path, ".dotx"))) then
+                if (verb == "read") then
+                    call tool_run_file("office_read", '{"file":' // json_string(path) // '}', out, failed)
+                else
+                    call tool_run_file("office_find", '{"file":' // json_string(path) // ',"query":' // &
+                        json_string(extra) // '}', out, failed)
+                end if
+                if (failed) then
+                    write (0, '(a)') "fortoffice: " // out
+                    error stop 1
+                end if
+                write (*, '(a)') out
+                stop
+            end if
             call docx_command(verb, path, extra, json, m, out, st)
             if (.not. st%ok()) then
                 write (0, '(a)') "fortoffice: " // st%message
@@ -94,6 +117,12 @@ program fortoffice
     if (stat /= 0) error stop "fortoffice could not start its window"
 
 contains
+
+    logical function ends_with(s, tail)
+        character(*), intent(in) :: s, tail
+        ends_with = .false.
+        if (len(s) >= len(tail)) ends_with = s(len(s) - len(tail) + 1:) == tail
+    end function ends_with
 
     subroutine render(path, dir, used)
         character(*), intent(in) :: path, dir

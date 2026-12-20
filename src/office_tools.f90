@@ -11,7 +11,7 @@ module office_tools
     !! paragraphs it changed as they read afterwards.
     use iso_fortran_env, only: int64
     use fortstd, only: status_t, read_file, base64_encode
-    use fortdoc, only: document_t, editable_t, edit_place_t, doc_para_text, doc_place_at, PROP_BOLD, &
+    use fortdoc, only: document_t, editable_t, BLOCK_PARA, BLOCK_TABLE, edit_place_t, doc_para_text, doc_place_at, PROP_BOLD, &
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
         CHANGE_INSERT, CHANGE_DELETE
@@ -530,6 +530,11 @@ contains
                         out = out // NL
                         do b = 1, size(p%shapes(sh)%blocks)
                             q = p%blocks(p%shapes(sh)%blocks(b))%index
+                            ! a table's paragraphs cell by cell
+                            if (p%blocks(p%shapes(sh)%blocks(b))%kind == BLOCK_TABLE) then
+                                out = out // table_cells_text(p, q)
+                                cycle
+                            end if
                             if (len(doc_para_text(p, q)) == 0) cycle
                             out = out // "    p" // itoa(q) // describe(p, q, detailed) // ": " // &
                                 doc_para_text(p, q) // NL
@@ -549,6 +554,30 @@ contains
                 end do
             end select
     end function slides_read
+
+    function table_cells_text(p, t) result(out)
+        !! The paragraphs of table t with text, each with its row and column.
+        class(document_t), intent(in) :: p
+        integer, intent(in) :: t
+        character(len=:), allocatable :: out
+        integer :: r, c, k, q
+        out = ""
+        if (t < 1 .or. t > size(p%tables)) return
+        do r = 1, size(p%tables(t)%rows)
+            do c = 1, size(p%tables(t)%rows(r)%cells)
+                associate (cell => p%tables(t)%rows(r)%cells(c))
+                    if (.not. allocated(cell%blocks)) cycle
+                    do k = 1, size(cell%blocks)
+                        if (p%blocks(cell%blocks(k))%kind /= BLOCK_PARA) cycle
+                        q = p%blocks(cell%blocks(k))%index
+                        if (len(doc_para_text(p, q)) == 0) cycle
+                        out = out // "    p" // itoa(q) // " [row " // itoa(r) // ", cell " // itoa(c) // "]: " // &
+                            doc_para_text(p, q) // NL
+                    end do
+                end associate
+            end do
+        end do
+    end function table_cells_text
 
     function find_in(d, args) result(out)
         type(docx_kind_t), intent(in) :: d

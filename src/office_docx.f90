@@ -130,6 +130,9 @@ module office_docx
         ! Edits to undo and undone ones to redo, the newest last.
         type(undo_t), allocatable :: undo(:), redo(:)
         integer :: n_undo = 0, n_redo = 0
+        ! where the last typed character left the caret: typing on from there
+        ! joins that undo step, as Word takes back a run of typing at once
+        integer :: typed_para = 0, typed_index = -1, typed_undo = 0
         logical :: modified = .false.
         character(len=:), allocatable :: message
         ! The selection in the document's terms, paragraph and byte index,
@@ -2515,6 +2518,14 @@ contains
         !! The run properties where the selection starts, for pickers.
         type(docx_kind_t), intent(in) :: self
         rp = start_rp(self)
+        ! a slide's text takes its size and font from its placeholder and
+        ! master: as laid out
+        if ((self%slides .or. self%odp) .and. self%focus%item > 0) then
+            associate (it => self%lay%items(self%focus%item))
+                if (rp%size == UNSET .or. rp%size <= 0) rp%size = nint(2.0 * it%size)
+                if (len_trim(rp%font) == 0) rp%font = trim(it%family)
+            end associate
+        end if
     end function docx_kind_rp
 
     subroutine relayout(self)
@@ -2948,6 +2959,7 @@ contains
         type(status_t) :: st
         integer :: para, index, part, para_b, index_b
         character(len=:), allocatable :: before
+        logical :: joins
         call sync(self)
         if (self%focus_para == 0) return
         if (.not. allocated(self%author)) self%author = author_name()
@@ -3004,6 +3016,11 @@ contains
             end if
             a = doc_place_at(self%doc, para, index)
         end if
+        ! a character typed where the last one left the caret, with no
+        ! selection replaced and nothing undone since, joins its undo step
+        joins = what == "type" .and. same_place(self, a, b) .and. len(text) > 0 .and. len(text) <= 4 .and. &
+            para == self%typed_para .and. index == self%typed_index .and. self%n_undo == self%typed_undo .and. &
+            self%n_redo == 0
         select case (what)
         case ("type")
             if (len(text) > 0) then
@@ -3027,12 +3044,19 @@ contains
             self%message = st%message
             return
         end if
-        call push_undo(self%undo, self%n_undo, part_name(self, part), before, &
+        if (.not. joins) call push_undo(self%undo, self%n_undo, part_name(self, part), before, &
             self%anchor_para, self%anchor_index)
         self%n_redo = 0
         self%modified = .true.
         call relayout(self)
         call set_caret(self, para, index)
+        self%typed_para = 0
+        self%typed_index = -1
+        if (what == "type" .and. text /= " " .and. len(text) <= 4) then
+            self%typed_para = para
+            self%typed_index = index
+            self%typed_undo = self%n_undo
+        end if
     end subroutine edit
 
     subroutine undo_step(self, from, n_from, to, n_to)

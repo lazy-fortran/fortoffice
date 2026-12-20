@@ -1318,8 +1318,13 @@ contains
         type(status_t) :: st
         select type (d => w%doc)
         type is (docx_kind_t)
-            write (line, '(a, i0, a, i0, a, i0, a, i0, a)') "Page ", d%pv%page, " of ", d%pv%count, "    ", &
-                d%words, " words    ", nint(100.0 * d%pv%zoom * 72.0 / 96.0), " %"
+            if (d%slides .or. d%odp) then
+                write (line, '(a, i0, a, i0, a, i0, a)') "Slide ", d%pv%page, " of ", d%pv%count, "    ", &
+                    nint(100.0 * d%pv%zoom * 72.0 / 96.0), " %"
+            else
+                write (line, '(a, i0, a, i0, a, i0, a, i0, a)') "Page ", d%pv%page, " of ", d%pv%count, "    ", &
+                    d%words, " words    ", nint(100.0 * d%pv%zoom * 72.0 / 96.0), " %"
+            end if
             if (d%tracking) line = trim(line) // "    Track changes"
             if (d%modified) line = trim(line) // "    Not saved"
             call row_begin(id="statusbar")

@@ -2986,6 +2986,7 @@ contains
         logical, intent(in), optional :: wrap
         integer :: i, j, first, last
         real :: avail, x, lw, asc, h, lw_tab, text_h, y_line, skip, full, shrink, spaces_w
+        real :: plain_asc, plain_h
         real :: spacing
         real :: sym_asc, sym_desc, sym_h, text_asc, text_desc, text_nat
         logical :: hard_end, break_page, break_column, wrapping, hyphenate
@@ -3088,13 +3089,23 @@ contains
                 i = i + 1
             end do
             if (last < first .and. first <= n) last = first
-            call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h)
+            call line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h, plain_asc, plain_h)
             if (ln%n + 2 > size(ln%first)) call alloc_lines(ln, 2 * size(ln%first))
             ln%n = ln%n + 1
             ln%first(ln%n) = first
             ln%last(ln%n) = last
             ln%x(ln%n) = x
             ln%h(ln%n) = line_height(d%paras(k)%pp, h, text_h, grid_pitch(d, f))
+            ! PowerPoint spaces a line with an equation as its text alone, an
+            ! equation taller than that line keeping its own height, which
+            ! spacing above 100 % leaves alone and spacing below shrinks for
+            ! a display equation only
+            if (m%powerpoint .and. any(pieces(first:last)%kind == RUN_MATH) .and. &
+                d%paras(k)%pp%line_rule == LINE_AUTO) then
+                if (any(pieces(first:last)%kind == RUN_MATH .and. pieces(first:last)%display)) &
+                    h = min(h, line_height(d%paras(k)%pp, h, h, grid_pitch(d, f)))
+                ln%h(ln%n) = max(h, line_height(d%paras(k)%pp, plain_h, plain_h, grid_pitch(d, f)))
+            end if
             ln%fit(ln%n) = ln%h(ln%n)
             if (d%paras(k)%pp%line_rule == LINE_AUTO .and. grid_pitch(d, f) <= 0.0) &
                 ln%fit(ln%n) = min(ln%h(ln%n), h)
@@ -3109,7 +3120,12 @@ contains
             if (m%powerpoint .and. d%paras(k)%pp%line_rule == LINE_AUTO) then
                 spacing = 1.0
                 if (d%paras(k)%pp%line /= UNSET) spacing = d%paras(k)%pp%line / 240.0
-                asc = max(0.75 * spacing * h, asc - (1.0 - min(spacing, 1.0)) * h)
+                if (any(pieces(first:last)%kind == RUN_MATH)) then
+                    asc = max(0.75 * spacing * plain_h, plain_asc - (1.0 - min(spacing, 1.0)) * plain_h) + &
+                        max(0.0, asc - plain_asc)
+                else
+                    asc = max(0.75 * spacing * h, asc - (1.0 - min(spacing, 1.0)) * h)
+                end if
             end if
             ln%asc(ln%n) = asc
             ln%hard(ln%n) = hard_end
@@ -3408,18 +3424,21 @@ contains
         end do
     end function lower_ascii
 
-    subroutine line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h)
+    subroutine line_metrics(pieces, first, last, mark_asc, mark_h, asc, h, text_h, plain_asc, plain_h)
         !! A line's ascent and height, and the height of its text alone (the
-        !! paragraph mark's for a line of pictures), which line spacing scales.
+        !! paragraph mark's for a line of pictures), which line spacing scales;
+        !! plain_asc and plain_h leave equations out as well.
         type(piece_t), intent(in) :: pieces(:)
         integer, intent(in) :: first, last
         real, intent(in) :: mark_asc, mark_h
-        real, intent(out) :: asc, h, text_h
+        real, intent(out) :: asc, h, text_h, plain_asc, plain_h
         integer :: i
         logical :: blank, pictures
         asc = 0.0
         h = 0.0
         text_h = 0.0
+        plain_asc = 0.0
+        plain_h = 0.0
         ! a line of nothing but spaces or a page break is as high as the
         ! paragraph mark
         blank = .true.
@@ -3436,6 +3455,10 @@ contains
             asc = max(asc, pieces(i)%ascent)
             h = max(h, pieces(i)%height)
             if (pieces(i)%kind /= RUN_IMAGE) text_h = max(text_h, pieces(i)%height)
+            if (pieces(i)%kind /= RUN_IMAGE .and. pieces(i)%kind /= RUN_MATH) then
+                plain_asc = max(plain_asc, pieces(i)%ascent)
+                plain_h = max(plain_h, pieces(i)%height)
+            end if
         end do
         ! a line of pictures alone ends at their bottom, without the text's
         ! descent below it
@@ -3455,6 +3478,10 @@ contains
             h = mark_h
         end if
         if (text_h <= 0.0) text_h = mark_h
+        if (plain_h <= 0.0) then
+            plain_asc = mark_asc
+            plain_h = mark_h
+        end if
     end subroutine line_metrics
 
     real function line_height(pp, natural, text_h, pitch) result(h)

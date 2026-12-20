@@ -100,6 +100,7 @@ program test_office
     call check_underlined_spaces()
     call check_slide_gradients()
     call check_slide_table_rows()
+    call check_slide_equation_lines()
     call check_media_player()
     call check_slide_justify()
     call check_turned_shapes()
@@ -1508,6 +1509,82 @@ contains
         end do
         call check(abs(third - 144.0) < 0.01, "a slide table's rows at their heights, the lines between taking no room")
     end subroutine check_slide_table_rows
+
+    subroutine check_slide_equation_lines()
+        !! A fraction over a line of 20 pt exactly: PowerPoint 2024 keeps an
+        !! equation line's height at 120 % spacing, shrinks a display
+        !! equation's at 90 % and keeps an inline one's, so the text below
+        !! stands where it does at 100 % but for the shrunk display line.
+        real :: base, wide, narrow, inline, inline_narrow
+        base = text_below_equation(100000, .true.)
+        wide = text_below_equation(120000, .true.)
+        narrow = text_below_equation(90000, .true.)
+        inline = text_below_equation(100000, .false.)
+        inline_narrow = text_below_equation(90000, .false.)
+        call check(base > 0.0, "text below a slide equation")
+        call check(abs(wide - base) < 1.0e-3, "120 % leaves a slide equation's line as high as it is")
+        call check(narrow < base - 1.0, "90 % shrinks a display equation's line")
+        call check(abs(inline_narrow - inline) < 1.0e-3, "90 % leaves an inline equation's line as high as it is")
+    end subroutine check_slide_equation_lines
+
+    real function text_below_equation(spacing, display) result(y)
+        !! The baseline of a 20 pt exact line after a paragraph of `spacing`
+        !! (thousandths of a percent) holding a display or inline fraction.
+        use fortooxml, only: pptx_t, pptx_open
+        integer, intent(in) :: spacing
+        logical, intent(in) :: display
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' // &
+            'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" ' // &
+            'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: FRAC = '<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r>' // &
+            '<m:t>b</m:t></m:r></m:den></m:f></m:oMath>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        character(len=:), allocatable :: eq
+        character(len=12) :: pct
+        integer :: i
+        write (pct, '(i0)') spacing
+        if (display) then
+            eq = '<a14:m><m:oMathPara>' // FRAC // '</m:oMathPara></a14:m>'
+        else
+            eq = '<a:r><a:rPr sz="1000"/><a:t>x</a:t></a:r><a14:m>' // FRAC // '</a14:m>'
+        end if
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>' // &
+            '<a:xfrm><a:off x="0" y="0"/><a:ext cx="5486400" cy="2743200"/></a:xfrm><a:prstGeom prst="rect">' // &
+            '<a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>' // &
+            '<a:p><a:pPr><a:lnSpc><a:spcPct val="' // trim(pct) // '"/></a:lnSpc></a:pPr>' // eq // &
+            '<a:endParaRPr sz="1000"/></a:p><a:p><a:pPr><a:lnSpc><a:spcPts val="2000"/></a:lnSpc></a:pPr>' // &
+            '<a:r><a:rPr sz="1000"/><a:t>after</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>' // &
+            '</p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        y = -1.0
+        if (.not. st%ok()) return
+        call layout_slides(d, m, lay)
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "after") y = lay%items(i)%y
+        end do
+    end function text_below_equation
 
     subroutine check_shadows()
         !! A white box casting a half-transparent black shadow 4 pt to the

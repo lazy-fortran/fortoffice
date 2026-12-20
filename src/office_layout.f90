@@ -897,12 +897,19 @@ contains
         integer :: j, p, upto
         real :: prev_after
         total = 0.0
-        prev_after = 0.0
+        prev_after = f%last_after
         do j = k, size(blocks)
             if (d%blocks(blocks(j))%kind /= BLOCK_PARA) exit
             p = d%blocks(blocks(j))%index
             call para_lines(d, m, f, p, ln)
-            if (j > k) total = total + max(0.0, space_before(d, d%paras(p)%pp) - prev_after)
+            ! the space above each paragraph as layout_paragraph adds it: the
+            ! space before, which Word adds to the space after the paragraph
+            ! above, or only what exceeds it where the larger one counts
+            if (d%para_space_max) then
+                total = total + max(0.0, space_before(d, d%paras(p)%pp) - prev_after)
+            else
+                total = total + space_before(d, d%paras(p)%pp)
+            end if
             upto = ln%n
             if (j > k .and. d%paras(p)%pp%keep_next /= 1) then
                 upto = 1

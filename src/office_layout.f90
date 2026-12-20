@@ -2282,7 +2282,11 @@ contains
             y = real(s%y) / 12700.0
             w = real(s%cx) / 12700.0
             h = real(s%cy) / 12700.0
-            if (s%shadow%color >= 0) call draw_shadow(s)
+            if (s%glow >= 0 .and. s%glow_radius > 0.0) call draw_halo(s, s%glow, s%glow_alpha, 0.0, 0.0, 1.0, 1.0, &
+                s%glow_radius, s%glow_radius)
+            if (s%shadow%color >= 0) call draw_halo(s, s%shadow%color, s%shadow%alpha, &
+                s%shadow%dist * cos(s%shadow%dir * acos(-1.0) / 180.0), &
+                s%shadow%dist * sin(s%shadow%dir * acos(-1.0) / 180.0), s%shadow%sx, s%shadow%sy, s%shadow%blur, 0.0)
             if (s%kind == SHAPE_PICTURE .or. s%kind == SHAPE_CHART) then
                 ! a quarter turn shows the frame turned about its centre
                 quarter = modulo(nint(s%rotation / 90.0), 4)
@@ -2300,6 +2304,9 @@ contains
                         picture_fx(s, quarter), 0, 0)
                 else if (s%kind == SHAPE_PICTURE) then
                     call add_image(L, f%page, x, y, w, h, s%image // picture_fx(s, quarter), 0, 0)
+                    ! its reflection below it: upside down, fading out
+                    if (s%reflect_end > 0.0 .and. quarter == 0) call add_image(L, f%page, x, &
+                        y + h + s%reflect_dist, w, h, s%image // reflected_fx(s), 0, 0)
                 else
                     call add_image(L, f%page, x, y, w, h, s%image, 0, 0)
                 end if
@@ -2432,52 +2439,66 @@ contains
         end associate
     end subroutine draw
 
-    subroutine draw_shadow(s)
-        !! The shadow s casts: its outline (or frame) in the shadow's colour,
-        !! moved by the shadow's distance in its direction and sized by its
-        !! scale; a blurred one as layers from blur/2 inside to blur/2 outside
-        !! the outline, which together reach the shadow's opacity.
+    subroutine draw_halo(s, colour, alpha, dx, dy, sx, sy, blur, grow)
+        !! A shadow or glow of s: its outline (or frame) in `colour` at
+        !! `alpha` (thousandths of a percent), moved by (dx, dy), sized by
+        !! (sx, sy) and grown by `grow` points all round; a blurred one as
+        !! layers from blur/2 inside to blur/2 outside that outline, which
+        !! together reach the opacity.
         type(shape_t), intent(in) :: s
+        integer, intent(in) :: colour, alpha
+        real, intent(in) :: dx, dy, sx, sy, blur, grow
         type(shape_t) :: ghost
         integer :: n, i, j0, j
-        real :: dx, dy, g, sw, sh, a
+        real :: g, sw, sh, a, x0, y0
         logical :: pictured
         pictured = .false.
         if (allocated(s%image)) pictured = len_trim(s%image) > 0
         if (s%fill < 0 .and. s%line < 0 .and. .not. pictured) return
         if (s%kind == SHAPE_LINE .or. s%kind == SHAPE_TABLE .or. s%kind == SHAPE_GROUP) return
-        dx = s%shadow%dist * cos(s%shadow%dir * acos(-1.0) / 180.0)
-        dy = s%shadow%dist * sin(s%shadow%dir * acos(-1.0) / 180.0)
-        sw = w * s%shadow%sx
-        sh = h * s%shadow%sy
-        n = merge(4, 1, s%shadow%blur > 0.5)
-        a = 1.0 - (1.0 - s%shadow%alpha / 100000.0) ** (1.0 / n)
+        sw = w * sx
+        sh = h * sy
+        n = merge(4, 1, blur > 0.5)
+        a = 1.0 - (1.0 - alpha / 100000.0) ** (1.0 / n)
         ghost = s
         ghost%gradient = gradient_t()
-        ghost%fill = s%shadow%color
+        ghost%fill = colour
         ghost%line = -1
         ! an outline without a fill casts the outline's shadow
         if (s%fill < 0 .and. .not. pictured) then
             ghost%fill = -1
-            ghost%line = s%shadow%color
+            ghost%line = colour
         end if
         do i = 1, n
-            g = 0.0
-            if (n > 1) g = s%shadow%blur * ((i - 0.5) / n - 0.5)
+            g = grow
+            if (n > 1) g = grow + blur * ((i - 0.5) / n - 0.5)
+            x0 = x + dx + (w - sw) / 2 - g
+            y0 = y + dy + (h - sh) / 2 - g
             j0 = L%n_items + 1
             if (allocated(s%paths) .and. s%kind /= SHAPE_PICTURE) then
-                call add_geometry(L, f%page, ghost, x + dx + (w - sw) / 2 - g, y + dy + (h - sh) / 2 - g, &
-                    sw + 2 * g, sh + 2 * g)
+                call add_geometry(L, f%page, ghost, x0, y0, sw + 2 * g, sh + 2 * g)
             else
-                call add_rect(L, f%page, x + dx + (w - sw) / 2 - g, y + dy + (h - sh) / 2 - g, sw + 2 * g, &
-                    sh + 2 * g, s%shadow%color)
+                call add_rect(L, f%page, x0, y0, sw + 2 * g, sh + 2 * g, colour)
             end if
             do j = j0, L%n_items
                 L%items(j)%opacity = a
             end do
         end do
-    end subroutine draw_shadow
+    end subroutine draw_halo
     end subroutine draw_shape
+
+    function reflected_fx(s) result(fx)
+        !! A picture's effects for its reflection: flipped upside down and
+        !! fading from the reflection's opacity at its top to its end one at
+        !! the share it shows, transparent below.
+        type(shape_t), intent(in) :: s
+        character(len=:), allocatable :: fx
+        character(len=96) :: t
+        fx = picture_fx(s, 0)
+        if (len(fx) == 0) fx = "#"
+        write (t, '("v;m=",f0.4,",",f0.4,",",f0.4,";")') s%reflect_start, s%reflect_stop, s%reflect_end
+        fx = fx // trim(t)
+    end function reflected_fx
 
     function picture_fx(s, quarter) result(fx)
         !! What a slide's picture needs done to its pixels, after `#` in its
@@ -2508,6 +2529,10 @@ contains
             fx = fx // trim(t)
         end if
         if (s%gray) fx = fx // "g;"
+        if (s%soft_edge > 0.0 .and. s%cx > 0 .and. s%cy > 0) then
+            write (t, '("e=",f0.4,",",f0.4,";")') s%soft_edge * 12700.0 / real(s%cx), s%soft_edge * 12700.0 / real(s%cy)
+            fx = fx // trim(t)
+        end if
         if (all(s%duotone >= 0)) then
             write (t, '("d=",i0,",",i0,";")') s%duotone
             fx = fx // trim(t)

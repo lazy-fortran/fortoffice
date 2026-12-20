@@ -68,6 +68,7 @@ contains
         integer :: k, e, ios
         real :: crop(4), v(2)
         integer :: turns, amt, pair(2)
+        real :: ramp(3)
         k = index(key, "#")
         if (k == 0) return
         fx = trim(key(k + 1:))
@@ -93,6 +94,12 @@ contains
             case ("d")
                 read (tok(3:), *, iostat=ios) pair
                 if (ios == 0) call duotone(img, pair(1), pair(2))
+            case ("e")
+                read (tok(3:), *, iostat=ios) v
+                if (ios == 0) call soften(img, v(1), v(2))
+            case ("m")
+                read (tok(3:), *, iostat=ios) ramp
+                if (ios == 0) call fade(img, ramp(1), ramp(2), ramp(3))
             case ("a")
                 read (tok(3:), *, iostat=ios) amt
                 if (ios == 0) img%pixels(4, :, :) = int(nint(real(iand(int(img%pixels(4, :, :)), 255)) * &
@@ -107,6 +114,41 @@ contains
             end select
         end do
     contains
+        subroutine soften(im, sx, sy)
+            !! Edges fading to transparent over the shares sx and sy of the
+            !! width and height (a:softEdge).
+            type(image_t), intent(inout) :: im
+            real, intent(in) :: sx, sy
+            integer :: x, y
+            real :: k, u, v
+            do y = 1, im%height
+                v = (min(y - 0.5, im%height - y + 0.5) / im%height) / max(sy, 1.0e-6)
+                do x = 1, im%width
+                    u = (min(x - 0.5, im%width - x + 0.5) / im%width) / max(sx, 1.0e-6)
+                    k = max(0.0, min(1.0, u, v))
+                    if (k >= 1.0) cycle
+                    im%pixels(4, x, y) = int(nint(iand(int(im%pixels(4, x, y)), 255) * k) - &
+                        merge(256, 0, nint(iand(int(im%pixels(4, x, y)), 255) * k) > 127), kind(im%pixels))
+                end do
+            end do
+        end subroutine soften
+        subroutine fade(im, top, bottom, reach)
+            !! Opacity from `top` at the first row to `bottom` at the share
+            !! `reach` of the height, none below (a reflection's).
+            type(image_t), intent(inout) :: im
+            real, intent(in) :: top, bottom, reach
+            integer :: x, y, q
+            real :: t, k
+            do y = 1, im%height
+                t = (y - 0.5) / im%height
+                k = 0.0
+                if (t <= reach .and. reach > 0.0) k = top + (bottom - top) * t / reach
+                do x = 1, im%width
+                    q = nint(iand(int(im%pixels(4, x, y)), 255) * max(0.0, min(1.0, k)))
+                    im%pixels(4, x, y) = int(merge(q - 256, q, q > 127), kind(im%pixels))
+                end do
+            end do
+        end subroutine fade
         subroutine change(im, from, to)
             !! Pixels of colour `from` (within a few levels) turned into `to`,
             !! or made transparent when `to` is -1 (a:clrChange).

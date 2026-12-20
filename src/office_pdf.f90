@@ -187,6 +187,11 @@ contains
                     call pdf_rect(pdf, it%x, it%y, it%w, it%h, int(z'DCDCDC'))
                     return
                 end if
+                ! a turned picture turned about its centre
+                if (it%turn /= 0) then
+                    call pdf_save(pdf)
+                    call pdf_turn(pdf, it%x + 0.5 * it%w, it%y + 0.5 * it%h, real(it%turn))
+                end if
                 if (any(it%crop > 0.0)) then
                     fw = it%w / max(0.01, 1.0 - it%crop(1) - it%crop(3))
                     fh = it%h / max(0.01, 1.0 - it%crop(2) - it%crop(4))
@@ -197,6 +202,7 @@ contains
                 else
                     call pdf_draw_image(pdf, id, it%x, it%y, it%w, it%h)
                 end if
+                if (it%turn /= 0) call pdf_restore(pdf)
             end associate
         end subroutine image_item
 

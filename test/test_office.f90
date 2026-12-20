@@ -98,6 +98,7 @@ program test_office
     call check_slide_gradients()
     call check_slide_table_rows()
     call check_slide_justify()
+    call check_turned_shapes()
     call check_shadows()
     call check_hidden_slide()
     call check_unwrapped()
@@ -1448,6 +1449,41 @@ contains
         if (text > 0) call check(lay%items(text)%turn == 90 .and. lay%items(text)%x > 108.0 .and. &
             lay%items(text)%x <= 144.0 .and. lay%items(text)%y < 90.0, "turned text along the box's right edge, from its top")
     end subroutine check_shadows
+
+    subroutine check_turned_shapes()
+        !! A box turned 30 degrees turns its text with it about its centre,
+        !! and a picture turned 10 degrees is drawn turned as a whole.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, SHAPE_RECT, SHAPE_PICTURE, BLOCK_PARA, doc_add_shape, doc_add_para, &
+            doc_add_run, doc_add_block, pprops_t, rprops_t
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: sh, pic, p, r, i, text, image
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=914400_8, y=914400_8, cx=1828800_8, cy=914400_8, &
+            insets=0_8, rotation=30.0))
+        p = doc_add_para(d, pprops_t(space_before=0, space_after=0), rprops_t(size=20))
+        r = doc_add_run(d, RUN_TEXT, "tilt", rprops_t(size=20))
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        pic = doc_add_shape(d, shape_t(kind=SHAPE_PICTURE, x=0_8, y=0_8, cx=914400_8, cy=914400_8, &
+            image="ppt/media/a.png", rotation=10.0))
+        allocate (d%slides(1), d%sections(0), d%body(0))
+        d%slides(1)%shapes = [sh, pic]
+        call layout_slides(d, m, lay)
+        text = 0
+        image = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "tilt") text = i
+            if (lay%items(i)%kind == ITEM_IMAGE) image = i
+        end do
+        call check(text > 0 .and. image > 0, "a turned box's text and a turned picture laid out")
+        if (text == 0 .or. image == 0) return
+        call check(lay%items(text)%turn == 30 .and. lay%items(text)%x > 72.0, "the text turned with its box")
+        call check(lay%items(image)%turn == 10, "the picture turned by its angle")
+    end subroutine check_turned_shapes
 
     subroutine check_slide_justify()
         !! A justified paragraph 3 pt too wide for its slide box breaks, as in

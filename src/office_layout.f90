@@ -68,6 +68,10 @@ module office_layout
         integer :: steps = 0            ! a slide's clicks of builds
         ! a hidden slide: shown in the editor, left out of slide shows and PDFs
         logical :: hidden = .false.
+        ! how a slide comes on in a show ("" or "cut": at once) and in how
+        ! many milliseconds
+        character(len=16) :: transition = ""
+        integer :: transition_ms = 0
     end type page_t
 
     type, public :: layout_t
@@ -2211,7 +2215,8 @@ contains
         if (allocated(d%slides)) then
             do k = 1, size(d%slides)
                 L%pages = [L%pages, page_t(w=w, h=h, section=1, first=.true., number=size(L%pages) + 1, &
-                    steps=d%slides(k)%steps, hidden=d%slides(k)%hidden)]
+                    steps=d%slides(k)%steps, hidden=d%slides(k)%hidden, transition=d%slides(k)%transition, &
+                    transition_ms=d%slides(k)%transition_ms)]
                 f%page = size(L%pages)
                 f%page_w = w
                 f%page_h = h
@@ -2257,8 +2262,8 @@ contains
         type(flow_t) :: cf
         type(border_t) :: edge
         type(shape_t) :: framed
-        real :: x, y, w, h, top, used, room, dy, tb(4)
-        integer :: first, j, drawn, quarter
+        real :: x, y, w, h, top, used, room, dy, tb(4), cw, gap, shift, deepest
+        integer :: first, j, drawn, quarter, l0, kk, col, i1
         drawn = L%n_items + 1
         call draw()
         ! the shape's items, and its paragraphs', shown and removed by builds
@@ -2368,7 +2373,12 @@ contains
             cf%last_contextual = .false.
             cf%last_bordered = .false.
             cf%ncol = 1
+            ! text columns: each as wide as its share of the box less the gaps
+            gap = real(s%column_gap) / 12700.0
+            if (s%columns > 1) cf%width = max(1.0, (cf%width - gap * (s%columns - 1)) / s%columns)
+            cw = cf%width
             first = L%n_items + 1
+            l0 = L%n_lines + 1
             call layout_blocks(d, m, L, cf, s%blocks)
             ! unwrapped text laid out from the frame's left edge: centred and
             ! right-aligned paragraphs then about the frame's middle or to its
@@ -2388,6 +2398,31 @@ contains
             end if
             used = cf%y - top
             room = tb(4) - tb(2) - real(s%insets(2) + s%insets(4)) / 12700.0
+            if (s%columns > 1 .and. L%n_lines >= l0) then
+                ! lines below the box go on at the top of the next column
+                col = 1
+                shift = 0.0
+                deepest = 0.0
+                do kk = l0, L%n_lines
+                    if (L%line_bottom(kk) - shift > top + room + 0.01 .and. col < s%columns .and. &
+                        L%line_top(kk) - shift > top + 0.01) then
+                        ! the space above the line kept at the column's top, as PowerPoint keeps it
+                        col = col + 1
+                        shift = L%line_top(kk) - top
+                        if (kk > l0) shift = min(shift, L%line_bottom(kk - 1) - top)
+                    end if
+                    i1 = L%n_items
+                    if (kk < L%n_lines) i1 = L%line_first(kk + 1) - 1
+                    if (col > 1 .and. i1 >= L%line_first(kk)) call move_items(L, L%line_first(kk), &
+                        (col - 1) * (cw + gap), -shift, f%page, i1)
+                    if (col > 1) then
+                        L%line_top(kk) = L%line_top(kk) - shift
+                        L%line_bottom(kk) = L%line_bottom(kk) - shift
+                    end if
+                    deepest = max(deepest, L%line_bottom(kk) - top)
+                end do
+                used = deepest
+            end if
             dy = 0.0
             select case (s%anchor)
             case (ANCHOR_MIDDLE); dy = (room - used) / 2
@@ -2446,8 +2481,8 @@ contains
 
     function picture_fx(s, quarter) result(fx)
         !! What a slide's picture needs done to its pixels, after `#` in its
-        !! image key: crop shares, quarter turns, flips, brightness and
-        !! contrast, opacity and grey; "" for nothing.
+        !! image key: crop shares, quarter turns, flips, a colour change,
+        !! brightness and contrast, opacity, grey and duotone; "" for nothing.
         type(shape_t), intent(in) :: s
         integer, intent(in) :: quarter
         character(len=:), allocatable :: fx
@@ -2460,6 +2495,10 @@ contains
         if (quarter /= 0) fx = fx // "r=" // char(48 + quarter) // ";"
         if (s%flip_h) fx = fx // "h;"
         if (s%flip_v) fx = fx // "v;"
+        if (s%recolour(1) >= 0) then
+            write (t, '("k=",i0,",",i0,";")') s%recolour
+            fx = fx // trim(t)
+        end if
         if (s%bright /= 0 .or. s%contrast /= 0) then
             write (t, '("l=",i0,",",i0,";")') s%bright, s%contrast
             fx = fx // trim(t)
@@ -2469,6 +2508,10 @@ contains
             fx = fx // trim(t)
         end if
         if (s%gray) fx = fx // "g;"
+        if (all(s%duotone >= 0)) then
+            write (t, '("d=",i0,",",i0,";")') s%duotone
+            fx = fx // trim(t)
+        end if
         if (len(fx) > 0) fx = "#" // fx
     end function picture_fx
 
@@ -2493,6 +2536,8 @@ contains
             do s = 0, L%pages(p)%steps
                 B%pages = [B%pages, L%pages(p)]
                 B%pages(size(B%pages))%steps = 0
+                ! only the slide comes on with its transition, not its builds
+                if (s > 0) B%pages(size(B%pages))%transition = ""
             end do
         end do
         n = 0

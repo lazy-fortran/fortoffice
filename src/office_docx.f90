@@ -20,7 +20,7 @@ module office_docx
     use office_layout, only: picture_size
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_path, canvas_keys, ui_rgba, ui_clipboard_set, &
-        ui_clipboard_text, ui_clipboard_html, ui_time, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
+        ui_clipboard_text, ui_clipboard_html, ui_time, ui_request_frame, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
         menu_separator, canvas_begin, canvas_end, canvas_view_t, canvas_events_t, ui_key_pressed, KEY_ESCAPE, &
@@ -73,6 +73,9 @@ module office_docx
         logical :: showing = .false.
         type(layout_t) :: show
         integer :: show_page = 1
+        ! a transition under way: the page it leaves and when it began
+        integer :: show_from = 0
+        double precision :: show_since = 0.0d0
         type(picture_t), allocatable :: pictures(:)
         ! The selection from `anchor` to `focus`; a drag that started on a page
         ! moves the focus, a double click selects a word, a third a paragraph.
@@ -387,16 +390,59 @@ contains
             call canvas_run(pw * 0.02, ph * 0.05, "End of slide show, click to exit.", ph * 0.035, "Calibri", &
                 rgba=ui_rgba(255, 255, 255))
         else
-            call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(255, 255, 255))
-            do i = 1, self%show%n_items
-                if (self%show%items(i)%page /= self%show_page) cycle
-                write (key, '(a, i0)') "show", i
-                call draw_item(self, self%show%items(i), 0.0, 0.0, trim(key), .false.)
-            end do
+            call draw_transition()
         end if
         call canvas_end(view)
         if (ev%clicked .or. ev%wheel < 0.0) call self%run("show.next", st)
         if (ev%wheel > 0.0) call self%run("show.previous", st)
+    contains
+        subroutine draw_transition()
+            !! The shown page, coming on by its transition while that runs:
+            !! pushed in from the right for the moving kinds, else through
+            !! black (the old page fading out, then the new one in).
+            real :: t
+            integer :: from
+            character(len=16) :: kind
+            from = self%show_from
+            kind = self%show%pages(self%show_page)%transition
+            t = 1.0
+            if (from >= 1 .and. from <= n .and. kind /= "" .and. kind /= "cut" .and. &
+                self%show%pages(self%show_page)%transition_ms > 0) &
+                t = real((ui_time() - self%show_since) * 1000.0d0 / self%show%pages(self%show_page)%transition_ms)
+            if (t >= 1.0) then
+                self%show_from = 0
+                call draw_page(self%show_page, 0.0)
+                return
+            end if
+            call ui_request_frame()
+            select case (kind)
+            case ("push", "pull", "cover", "wipe", "split", "randomBar", "strips", "comb", "pan", "ferris", &
+                "conveyor", "gallery", "flythrough", "switch", "reveal")
+                call draw_page(from, -t * pw)
+                call draw_page(self%show_page, (1.0 - t) * pw)
+            case default
+                if (t < 0.5) then
+                    call draw_page(from, 0.0)
+                    call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(0, 0, 0, nint(255 * 2 * t)))
+                else
+                    call draw_page(self%show_page, 0.0)
+                    call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(0, 0, 0, nint(255 * 2 * (1.0 - t))))
+                end if
+            end select
+        end subroutine draw_transition
+
+        subroutine draw_page(p, dx)
+            !! Show page p moved right by dx.
+            integer, intent(in) :: p
+            real, intent(in) :: dx
+            integer :: j
+            call canvas_rect(dx, 0.0, pw, ph, ui_rgba(255, 255, 255))
+            do j = 1, self%show%n_items
+                if (self%show%items(j)%page /= p) cycle
+                write (key, '(a, i0)') "show", j
+                call draw_item(self, self%show%items(j), dx, 0.0, trim(key), .false.)
+            end do
+        end subroutine draw_page
     end subroutine show_view
 
     subroutine page_menu(self)
@@ -685,9 +731,12 @@ contains
             self%showing = size(self%show%pages) > 0
         case ("show.next")
             ! past the last page the black end page, then the end
+            self%show_from = self%show_page
+            self%show_since = ui_time()
             self%show_page = self%show_page + 1
             if (self%show_page > size(self%show%pages) + 1) self%showing = .false.
         case ("show.previous")
+            self%show_from = 0
             self%show_page = max(1, min(self%show_page, size(self%show%pages) + 1) - 1)
         case ("show.first")
             self%show_page = 1

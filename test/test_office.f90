@@ -95,6 +95,7 @@ program test_office
     call check_top_figure()
     call check_math_spacing()
     call check_slides()
+    call check_bevel()
     call check_slide_gradients()
     call check_slide_table_rows()
     call check_media_player()
@@ -1219,6 +1220,38 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_bevel()
+        !! A red box with a bevel 6 points wide: its rim lightened on the
+        !! top and left, darkened on the bottom and right.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, SHAPE_RECT, doc_add_shape
+        use office_layout, only: ITEM_PATH
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: sh, i, light, dark
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=914400_8, y=914400_8, cx=1828800_8, cy=914400_8, &
+            fill=int(z'FF0000'), bevel="circle", bevel_w=76200_8))
+        allocate (d%slides(1))
+        d%slides(1)%shapes = [sh]
+        allocate (d%sections(0), d%body(0))
+        call layout_slides(d, m, lay)
+        light = 0
+        dark = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_PATH .or. lay%items(i)%opacity >= 1.0) cycle
+            ! the top band, within 6 points of the box's top edge
+            if (lay%items(i)%color == int(z'FFFFFF') .and. lay%items(i)%y >= 71.5 .and. &
+                lay%items(i)%y + lay%items(i)%h <= 78.5 .and. lay%items(i)%w > 100.0) light = light + 1
+            ! the bottom band, within 6 points of its bottom edge
+            if (lay%items(i)%color == 0 .and. lay%items(i)%y + lay%items(i)%h <= 144.5 .and. &
+                lay%items(i)%y >= 137.5 .and. lay%items(i)%w > 100.0) dark = dark + 1
+        end do
+        call check(light == 3 .and. dark == 3, "a bevel's rim lit above and shaded below, in three steps")
+    end subroutine check_bevel
 
     subroutine check_slides()
         !! A slide of 720 by 540 pt with a red box of 144 by 72 pt at (72, 36)

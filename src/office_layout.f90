@@ -2392,16 +2392,20 @@ contains
                     call vline(L, f%page, x, y, y + h, edge)
                     call vline(L, f%page, x + w, y, y + h, edge)
                 end if
+                if (len_trim(s%bevel) > 0 .and. quarter == 0) call add_bevel(L, f%page, s, x, y, w, h)
                 return
             end if
             if (allocated(s%paths)) then
                 ! its own outline
                 call add_geometry(L, f%page, s, x, y, w, h)
+                if (len_trim(s%bevel) > 0 .and. (s%fill >= 0 .or. graded(s%gradient))) &
+                    call add_bevel(L, f%page, s, x, y, w, h)
             else if (s%fill >= 0 .and. graded(s%gradient)) then
                 call add_gradient(L, f%page, reshape([x, y, x + w, y, x + w, y + h, x, y + h], [2, 4]), &
                     s%gradient, x, y, w, h, 0.0)
             else if (s%fill >= 0) then
                 call add_rect(L, f%page, x, y, w, h, s%fill)
+                if (len_trim(s%bevel) > 0) call add_bevel(L, f%page, s, x, y, w, h)
                 L%items(L%n_items)%opacity = s%fill_alpha / 100000.0
             end if
             ! a picture fill over the frame
@@ -4901,6 +4905,124 @@ contains
             if (present(glyph)) it%glyph = glyph
         end associate
     end subroutine add_text
+
+    subroutine add_bevel(L, page, s, x, y, w, h)
+        !! The rim of s's top bevel over its face, lit from the top left as
+        !! PowerPoint's default light: each edge's band of the bevel's width
+        !! lightened where it faces the light and darkened where it faces
+        !! away, in three steps fading inwards (a rounded bevel's shading).
+        type(layout_t), intent(inout) :: L
+        integer, intent(in) :: page
+        type(shape_t), intent(in) :: s
+        real, intent(in) :: x, y, w, h
+        real, allocatable :: p(:, :), q(:, :, :), nrm(:, :)
+        real :: c(2), bw, e(2), m(2), lit, side, band
+        real, parameter :: LIGHT(2) = [-0.70710678, -0.70710678], STRENGTH(3) = [1.0, 0.6, 0.25]
+        integer :: n, i, j, b, k
+        p = outline_points(s, x, y, w, h)
+        n = size(p, 2)
+        if (n < 3) return
+        bw = min(real(s%bevel_w) / 12700.0, 0.25 * min(w, h))
+        if (bw <= 0.2) return
+        c = [sum(p(1, :)), sum(p(2, :))] / n
+        ! each edge's outward normal
+        allocate (nrm(2, n))
+        do i = 1, n
+            j = modulo(i, n) + 1
+            e = p(:, j) - p(:, i)
+            if (norm2(e) < 1e-6) then
+                nrm(:, i) = 0.0
+                cycle
+            end if
+            nrm(:, i) = [e(2), -e(1)] / norm2(e)
+            if (dot_product(nrm(:, i), 0.5 * (p(:, i) + p(:, j)) - c) < 0.0) nrm(:, i) = -nrm(:, i)
+        end do
+        ! the polygon moved inwards by a third, two thirds and all the width
+        allocate (q(2, n, 0:3))
+        q(:, :, 0) = p
+        do i = 1, n
+            m = nrm(:, i) + nrm(:, modulo(i - 2, n) + 1)
+            if (norm2(m) < 1e-6) m = nrm(:, i)
+            if (norm2(m) < 1e-6) cycle
+            m = m / norm2(m)
+            side = max(0.3, dot_product(m, nrm(:, i)))
+            do b = 1, 3
+                q(:, i, b) = p(:, i) - (bw * b / 3.0) * m / side
+            end do
+        end do
+        do b = 1, 3
+            band = STRENGTH(b)
+            do i = 1, n
+                if (all(nrm(:, i) == 0.0)) cycle
+                j = modulo(i, n) + 1
+                lit = dot_product(nrm(:, i), LIGHT)
+                if (abs(lit) < 0.05) cycle
+                k = new_item(L)
+                L%items(k)%kind = ITEM_PATH
+                L%items(k)%page = page
+                L%items(k)%pts = reshape([q(:, i, b - 1), q(:, j, b - 1), q(:, j, b), q(:, i, b)], [2, 4])
+                L%items(k)%x = minval(L%items(k)%pts(1, :))
+                L%items(k)%y = minval(L%items(k)%pts(2, :))
+                L%items(k)%w = maxval(L%items(k)%pts(1, :)) - L%items(k)%x
+                L%items(k)%h = maxval(L%items(k)%pts(2, :)) - L%items(k)%y
+                L%items(k)%starts = [1]
+                L%items(k)%shut = [.true.]
+                L%items(k)%line = -1
+                L%items(k)%text = ""
+                if (lit > 0.0) then
+                    L%items(k)%color = int(z'FFFFFF')
+                    L%items(k)%opacity = 0.45 * lit * band
+                else
+                    L%items(k)%color = 0
+                    L%items(k)%opacity = 0.35 * (-lit) * band
+                end if
+            end do
+        end do
+    end subroutine add_bevel
+
+    function outline_points(s, x, y, w, h) result(p)
+        !! s's outline as points on the page: its first filled path with
+        !! curves flattened, or its frame.
+        type(shape_t), intent(in) :: s
+        real, intent(in) :: x, y, w, h
+        real, allocatable :: p(:, :)
+        real :: a(2), b(2), c(2), e(2), t, sx, sy
+        integer :: j, k, at, n
+        p = reshape([x, y, x + w, y, x + w, y + h, x, y + h], [2, 4])
+        if (.not. allocated(s%paths) .or. s%cx <= 0 .or. s%cy <= 0) return
+        sx = w / real(s%cx)
+        sy = h / real(s%cy)
+        do j = 1, size(s%paths)
+            if (s%paths(j)%fill == PATH_FILL_NONE .or. .not. allocated(s%paths(j)%ops)) cycle
+            deallocate (p)
+            allocate (p(2, 0))
+            at = 1
+            a = 0.0
+            do k = 1, size(s%paths(j)%ops)
+                select case (s%paths(j)%ops(k))
+                case (PATH_MOVE, PATH_LINE)
+                    a = s%paths(j)%pts(:, at)
+                    p = reshape([p, x + a(1) * sx, y + a(2) * sy], [2, size(p, 2) + 1])
+                    at = at + 1
+                case (PATH_CUBIC)
+                    b = s%paths(j)%pts(:, at)
+                    c = s%paths(j)%pts(:, at + 1)
+                    e = s%paths(j)%pts(:, at + 2)
+                    do n = 1, 8
+                        t = real(n) / 8.0
+                        b = b
+                        p = reshape([p, x + ((1 - t)**3 * a(1) + 3 * (1 - t)**2 * t * b(1) + 3 * (1 - t) * t**2 * c(1) + &
+                            t**3 * e(1)) * sx, y + ((1 - t)**3 * a(2) + 3 * (1 - t)**2 * t * b(2) + &
+                            3 * (1 - t) * t**2 * c(2) + t**3 * e(2)) * sy], [2, size(p, 2) + 1])
+                    end do
+                    a = e
+                    at = at + 3
+                end select
+            end do
+            exit
+        end do
+        if (size(p, 2) < 3) p = reshape([x, y, x + w, y, x + w, y + h, x, y + h], [2, 4])
+    end function outline_points
 
     subroutine add_rect(L, page, x, y, w, h, color, behind)
         !! A filled rectangle; `behind` puts it before the items already on the

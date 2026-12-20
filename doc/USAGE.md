@@ -49,6 +49,7 @@ first by default):
 | `set_cell` | `cell`, `text` | sets a number, a text or `=formula` |
 | `insert_rows`, `delete_rows` | `row` or `cell`, `count` | inserts rows before it, or deletes them from it |
 | `insert_columns`, `delete_columns` | `column` (letters) or `cell`, `count` | the same for columns |
+| `sort` | `range` (such as `A2:C10`), `by` (a column's letters), `descending` | sorts the range's rows by that column |
 
 Formulas follow inserted and deleted cells and are calculated again.
 

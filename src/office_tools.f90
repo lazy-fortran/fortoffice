@@ -15,7 +15,8 @@ module office_tools
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
         CHANGE_INSERT, CHANGE_DELETE
-    use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell, sheet_insert
+    use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell, sheet_insert, &
+        sheet_sort
     use forty_brain, only: json_value, brain_images
     use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET
     use office_graph, only: graph_t, graph_parse, graph_layout
@@ -607,7 +608,7 @@ contains
         logical, intent(out) :: is_error, edited
         character(len=:), allocatable :: pre, ref, sheet, op, word
         type(status_t) :: st
-        integer :: j, n, row, col, sh, k, count, at
+        integer :: j, n, row, col, sh, k, count, at, key
         out = ""
         is_error = .false.
         edited = .false.
@@ -625,10 +626,10 @@ contains
             pre = "edits." // itoa(j) // "."
             op = json_value(args, pre // "op")
             select case (op)
-            case ("set_cell", "insert_rows", "delete_rows", "insert_columns", "delete_columns")
+            case ("set_cell", "insert_rows", "delete_rows", "insert_columns", "delete_columns", "sort")
             case default
                 out = out // itoa(j + 1) // ". " // op // ": a workbook takes set_cell, insert_rows, " // &
-                    "delete_rows, insert_columns and delete_columns" // NL
+                    "delete_rows, insert_columns, delete_columns and sort" // NL
                 is_error = .true.
                 exit
             end select
@@ -648,6 +649,34 @@ contains
                         end do
                     end associate
                 end if
+            end if
+            if (op == "sort") then
+                ! a range's rows by one of its columns
+                word = json_value(args, pre // "range")
+                k = index(word, ":")
+                if (k == 0 .or. sh == 0) then
+                    out = out // itoa(j + 1) // ". sort: give a range such as A2:C10 and a column to sort by" // NL
+                    is_error = .true.
+                    exit
+                end if
+                call parse_ref(word(:k - 1), row, col)
+                call parse_ref(word(k + 1:), at, count)
+                call parse_ref(json_value(args, pre // "by") // "1", k, key)
+                if (row == 0 .or. at == 0 .or. key == 0) then
+                    out = out // itoa(j + 1) // ". sort: no range " // word // " or column " // &
+                        json_value(args, pre // "by") // NL
+                    is_error = .true.
+                    exit
+                end if
+                call sheet_sort(d, sh, row, col, at, count, key, json_value(args, pre // "descending") == "true", st)
+                if (.not. st%ok()) then
+                    out = out // itoa(j + 1) // ". sort: " // st%message // NL
+                    is_error = .true.
+                    exit
+                end if
+                edited = .true.
+                out = out // itoa(j + 1) // ". sort: " // word // " by " // json_value(args, pre // "by") // NL
+                cycle
             end if
             if (op /= "set_cell") then
                 ! rows and columns: where (a cell, or row / column) and how many

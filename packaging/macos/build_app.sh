@@ -38,6 +38,26 @@ done
 echo "==> Fetching hyphenation patterns"
 "$ROOT/packaging/fetch_hyphen.sh" "$ROOT/build/hyphen"
 
+# fpm keeps a fetched dependency at its old revision when a manifest other
+# than ours moves its pin, so after a pull the build mixes old and new
+# libraries; fetch them all again when one is not at any pinned revision
+stale=""
+for dir in "$ROOT"/build/dependencies/*/; do
+    [[ -d "$dir/.git" ]] || continue
+    name="$(basename "$dir")"
+    head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+    pins="$(cat "$ROOT/fpm.toml" "$ROOT"/build/dependencies/*/fpm.toml 2>/dev/null |
+        sed -n "s/^$name *= *{.*rev *= *\"\([0-9a-f]*\)\".*/\1/p")"
+    [[ -z "$pins" ]] && continue
+    if ! grep -qx "$head" <<< "$pins"; then
+        stale="$stale $name"
+    fi
+done
+if [[ -n "$stale" ]]; then
+    echo "==> Fetching dependencies again (behind their pins:$stale)"
+    rm -rf "$ROOT/build/dependencies" "$ROOT/build/cache.toml"
+fi
+
 echo "==> Building fortoffice (-O3 -fopenmp)"
 (cd "$ROOT" && fpm build --flag "-O3 -fopenmp -DFORTOFFICE_HYPHEN -Ibuild/hyphen" --link-flag "-fopenmp")
 BIN="$(ls -t "$ROOT"/build/*/app/fortoffice | head -1)"

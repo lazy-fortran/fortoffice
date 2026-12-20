@@ -60,14 +60,14 @@ contains
 
     subroutine picture_effects(img, key)
         !! The effects an image key lists after `#` done to img, in
-        !! PowerPoint's order: crop, brightness and contrast, grey, opacity,
-        !! flips, quarter turns. img becomes RGBA.
+        !! PowerPoint's order: crop, colour change, brightness and contrast,
+        !! grey, opacity, duotone, flips, quarter turns. img becomes RGBA.
         type(image_t), intent(inout) :: img
         character(*), intent(in) :: key
         character(len=:), allocatable :: fx, tok
         integer :: k, e, ios
         real :: crop(4), v(2)
-        integer :: turns, amt
+        integer :: turns, amt, pair(2)
         k = index(key, "#")
         if (k == 0) return
         fx = trim(key(k + 1:))
@@ -87,6 +87,12 @@ contains
                 if (ios == 0) call lum(img, v(1) / 100000.0, v(2) / 100000.0)
             case ("g")
                 call gray(img)
+            case ("k")
+                read (tok(3:), *, iostat=ios) pair
+                if (ios == 0) call change(img, pair(1), pair(2))
+            case ("d")
+                read (tok(3:), *, iostat=ios) pair
+                if (ios == 0) call duotone(img, pair(1), pair(2))
             case ("a")
                 read (tok(3:), *, iostat=ios) amt
                 if (ios == 0) img%pixels(4, :, :) = int(nint(real(iand(int(img%pixels(4, :, :)), 255)) * &
@@ -101,6 +107,50 @@ contains
             end select
         end do
     contains
+        subroutine change(im, from, to)
+            !! Pixels of colour `from` (within a few levels) turned into `to`,
+            !! or made transparent when `to` is -1 (a:clrChange).
+            type(image_t), intent(inout) :: im
+            integer, intent(in) :: from, to
+            integer :: x, y, ch, f(3), t(3), p(3)
+            do ch = 1, 3
+                f(ch) = iand(ishft(from, -8 * (3 - ch)), 255)
+                t(ch) = iand(ishft(max(to, 0), -8 * (3 - ch)), 255)
+            end do
+            do y = 1, im%height
+                do x = 1, im%width
+                    p = iand(int(im%pixels(1:3, x, y)), 255)
+                    if (any(abs(p - f) > 8)) cycle
+                    if (to < 0) then
+                        im%pixels(4, x, y) = 0
+                    else
+                        im%pixels(1:3, x, y) = int(merge(t - 256, t, t > 127), kind(im%pixels))
+                    end if
+                end do
+            end do
+        end subroutine change
+        subroutine duotone(im, dark, light)
+            !! Each pixel's luminance as the blend from `dark` at black to
+            !! `light` at white (a:duotone).
+            type(image_t), intent(inout) :: im
+            integer, intent(in) :: dark, light
+            integer :: x, y, ch, a(3), b(3), q
+            real :: v
+            do ch = 1, 3
+                a(ch) = iand(ishft(dark, -8 * (3 - ch)), 255)
+                b(ch) = iand(ishft(light, -8 * (3 - ch)), 255)
+            end do
+            do y = 1, im%height
+                do x = 1, im%width
+                    v = (0.299 * iand(int(im%pixels(1, x, y)), 255) + 0.587 * iand(int(im%pixels(2, x, y)), 255) + &
+                        0.114 * iand(int(im%pixels(3, x, y)), 255)) / 255.0
+                    do ch = 1, 3
+                        q = nint(a(ch) + (b(ch) - a(ch)) * v)
+                        im%pixels(ch, x, y) = int(merge(q - 256, q, q > 127), kind(im%pixels))
+                    end do
+                end do
+            end do
+        end subroutine duotone
         subroutine crop_image(im, c)
             !! The share c of each edge (left, top, right, bottom) cut off; a
             !! negative share pads that edge with transparent pixels, as

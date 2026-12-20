@@ -58,7 +58,8 @@ contains
         case (1)
             s = "Read a Word, OpenDocument, PowerPoint or Excel document. what=info gives its kind, pages, " // &
                 "slides and paragraphs; what=outline its headings or slide titles; what=text its paragraphs, " // &
-                "each with its address (p12) that office_edit takes, slides under their slide and shape; " // &
+                "each with its address (p12) that office_edit takes, slides under their slide and shape " // &
+                "with their speaker notes last; " // &
                 "what=shapes a deck's shapes by slide with their ids, frames, colours and text (the ids office_edit's " // &
                 "shape ops take); what=changes its tracked changes. Read text in pages with offset and limit (paragraphs); " // &
                 "detailed=true adds styles, formatting and the click a slide paragraph appears on."
@@ -465,6 +466,15 @@ contains
                                 doc_para_text(p, q) // NL
                         end do
                     end do
+                    ! the speaker's notes
+                    if (allocated(p%slides(s)%notes)) then
+                        if (size(p%slides(s)%notes) > 0) out = out // "  Notes" // NL
+                        do b = 1, size(p%slides(s)%notes)
+                            q = p%blocks(p%slides(s)%notes(b))%index
+                            if (len(doc_para_text(p, q)) == 0) cycle
+                            out = out // "    p" // itoa(q) // ": " // doc_para_text(p, q) // NL
+                        end do
+                    end if
                 end do
             end select
         end associate

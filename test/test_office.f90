@@ -2732,6 +2732,19 @@ contains
         call picture_effects(img, "ppt/media/a.png#c=-0.5,0,0,0;")
         call check(img%width == 3 .and. img%pixels(4, 1, 1) == 0_int8 .and. img%pixels(4, 2, 1) == -1_int8, &
             "a negative crop pads the picture with transparent pixels")
+        ! a white pixel cut out by a colour change, a black one in a navy to yellow duotone
+        img%width = 2
+        img%height = 1
+        img%channels = 3
+        deallocate (img%pixels)
+        allocate (img%pixels(3, 2, 1))
+        img%pixels(:, 1, 1) = -1_int8
+        img%pixels(:, 2, 1) = 0_int8
+        call picture_effects(img, "ppt/media/a.png#k=16777215,-1;d=128,16776960;")
+        call check(img%pixels(4, 1, 1) == 0_int8 .and. img%pixels(4, 2, 1) == -1_int8, &
+            "a colour changed to transparent cut out, the others kept")
+        call check(iand(int(img%pixels(3, 2, 1)), 255) == 128 .and. img%pixels(1, 2, 1) == 0_int8, &
+            "black takes a duotone's dark colour")
     end subroutine check_picture_effects
 
     subroutine check_show(path)
@@ -2751,6 +2764,8 @@ contains
         if (.not. st%ok()) return
         call k%run("view.slideshow", st)
         call check(k%showing .and. size(k%show%pages) == 2 .and. k%show_page == 1, "the show starts on the first slide")
+        call check(k%show%pages(2)%transition == "push" .and. k%show%pages(2)%transition_ms == 500, &
+            "the second slide pushed in within half a second")
         call k%run("show.next", st)
         call k%run("show.previous", st)
         call k%run("show.next", st)
@@ -2822,7 +2837,7 @@ contains
             '<p:cNvPr id="2" name="Up"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId1"/>' // &
             '<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="-1828800"/>' // &
             '<a:ext cx="9144000" cy="2743200"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic></p:spTree>' // &
-            '</p:cSld></p:sld>'))
+            '</p:cSld><p:transition spd="fast"><p:push/></p:transition></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
             'Type="' // RELS // 'image" Target="../media/white.png"/></Relationships>'))
         img%width = 4
@@ -3037,6 +3052,12 @@ contains
             '<a:off x="914400" y="457200"/><a:ext cx="4572000" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
             '</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="2400"/><a:t>Hello</a:t>' // &
             '</a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/notesSlides/notesSlide1.xml", str_to_bytes('<p:notes ' // NSP // '><p:cSld>' // &
+            '<p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" ' // &
+            'idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>Say hi</a:t></a:r>' // &
+            '</a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>'))
         call zip_finish(z, bytes)
         call write_file(dir // "/text.pptx", bytes, st)
         call k%open(dir // "/text.pptx", st)
@@ -3049,6 +3070,8 @@ contains
         call k%run("edit.undo", st)
         call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(index(out, "Hello") > 0 .and. index(out, "Hi there") == 0, "the edit undone in one step")
+        call check(index(out, "Notes") > 0 .and. index(out, "Say hi") > index(out, "Hello"), &
+            "the speaker notes read after the slide's text")
         call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx",' // SET(2:), out, is_error)
         call check(.not. is_error, "a deck edited by file: " // out)
         call back%open(dir // "/text.pptx", st)

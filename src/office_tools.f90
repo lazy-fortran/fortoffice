@@ -11,7 +11,7 @@ module office_tools
     !! paragraphs it changed as they read afterwards.
     use iso_fortran_env, only: int64
     use fortstd, only: status_t, read_file, base64_encode
-    use fortdoc, only: document_t, editable_t, BLOCK_PARA, BLOCK_TABLE, edit_place_t, doc_para_text, doc_place_at, PROP_BOLD, &
+    use fortdoc, only: document_t, editable_t, BLOCK_PARA, BLOCK_TABLE, edit_place_t, RUN_TEXT, doc_para_text, doc_place_at, PROP_BOLD, &
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
         CHANGE_INSERT, CHANGE_DELETE
@@ -1643,20 +1643,37 @@ contains
         integer, intent(in) :: k, i0, i1
         character(*), intent(in) :: text, who
         type(status_t), intent(out) :: st
+        type(edit_place_t) :: at
         st = status_t()
-        if (i1 > i0) then
+        ! the new text first, in the formatting of the first character it
+        ! replaces (its colour, bold, size ...), then the old text after it:
+        ! deleted first, an emptied paragraph would give it its mark's
+        if (len(text) > 0) then
+            at = doc_place_at(e, k, i0)
+            if (i1 > i0) then
+                at = doc_place_at(e, k, i0 + 1)
+                if (at%run > 0) then
+                    if (e%runs(at%run)%kind == RUN_TEXT .and. at%offset >= 1) then
+                        at%offset = at%offset - 1
+                    else
+                        at = doc_place_at(e, k, i0)
+                    end if
+                end if
+            end if
             if (len(who) > 0) then
-                call e%delete(doc_place_at(e, k, i0), doc_place_at(e, k, i1), st, author=who)
+                call e%insert(at, text, st, author=who)
             else
-                call e%delete(doc_place_at(e, k, i0), doc_place_at(e, k, i1), st)
+                call e%insert(at, text, st)
             end if
             if (.not. st%ok()) return
         end if
-        if (len(text) == 0) return
-        if (len(who) > 0) then
-            call e%insert(doc_place_at(e, k, i0), text, st, author=who)
-        else
-            call e%insert(doc_place_at(e, k, i0), text, st)
+        if (i1 > i0) then
+            if (len(who) > 0) then
+                call e%delete(doc_place_at(e, k, i0 + len(text)), doc_place_at(e, k, i1 + len(text)), st, &
+                    author=who)
+            else
+                call e%delete(doc_place_at(e, k, i0 + len(text)), doc_place_at(e, k, i1 + len(text)), st)
+            end if
         end if
     end subroutine replace_span
 

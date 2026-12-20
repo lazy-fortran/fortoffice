@@ -2496,7 +2496,9 @@ contains
                     end select
                 end do
             end if
-            used = cf%y - top
+            ! the last paragraph's space after counts for no anchoring
+            ! (PowerPoint without spcFirstLastPara, measured)
+            used = cf%y - top - cf%last_after
             room = tb(4) - tb(2) - real(s%insets(2) + s%insets(4)) / 12700.0
             if (s%columns > 1 .and. L%n_lines >= l0) then
                 ! lines below the box go on at the top of the next column

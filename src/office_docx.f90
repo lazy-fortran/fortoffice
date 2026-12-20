@@ -38,7 +38,7 @@ module office_docx
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
     use office_calc, only: calculate_xlsx, calculate_ods
-    use fortdoc, only: BLOCK_PARA, BLOCK_TABLE, sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, offset_formula
+    use fortdoc, only: BLOCK_PARA, BLOCK_TABLE, sheet_t, CELL_EMPTY, sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, offset_formula
     use fortsheet, only: value_t, empty_value, number_value, bool_value, text_value, criterion_meets
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
     use office_spell, only: spell_ok, spell_suggest
@@ -202,11 +202,17 @@ contains
             self%odf = .true.
             call odt_open_file(path, self%odt, st)
             if (.not. st%ok()) return
+            ! formulas saved without their results (by a program that does not
+            ! calculate) calculated, as Excel and Calc do on opening
+            if (uncalculated(self%odt%sheets)) call calculate_ods(self%odt, st)
+            if (.not. st%ok()) return
             call layout_sheets(self%odt, m, self%lay)
             self%words = 0
         else if (self%book) then
             call locale_separators()
             call xlsx_open_file(path, self%xlsx, st)
+            if (.not. st%ok()) return
+            if (uncalculated(self%xlsx%sheets)) call calculate_xlsx(self%xlsx, st)
             if (.not. st%ok()) return
             call layout_sheets(self%xlsx, m, self%lay)
             self%words = 0
@@ -4592,5 +4598,26 @@ contains
                 ui_rgba(255, 255, 255, 255))
         end do
     end subroutine draw_shape_frame
+
+    logical function uncalculated(sheets) result(yes)
+        !! Whether a formula cell of the sheets has no result.
+        type(sheet_t), intent(in), allocatable :: sheets(:)
+        integer :: k, j
+        yes = .false.
+        if (.not. allocated(sheets)) return
+        do k = 1, size(sheets)
+            if (.not. allocated(sheets(k)%cells)) cycle
+            do j = 1, sheets(k)%n_cells
+                associate (c => sheets(k)%cells(j))
+                    if (.not. allocated(c%formula)) cycle
+                    if (len(c%formula) == 0) cycle
+                    ! no result, or the formula shown as its own text (fortooxml)
+                    yes = c%kind == CELL_EMPTY
+                    if (.not. yes .and. allocated(c%text)) yes = c%text == "=" // c%formula
+                    if (yes) return
+                end associate
+            end do
+        end do
+    end function uncalculated
 
 end module office_docx

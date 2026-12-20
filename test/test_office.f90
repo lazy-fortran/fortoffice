@@ -160,6 +160,7 @@ program test_office
     call check_anim_formulas()
     call check_slide_tools()
     call check_sheet_tools()
+    call check_book_calc_on_open()
     call check_impress()
     call check_graph()
     call check_render_ellipse()
@@ -2267,6 +2268,46 @@ contains
         call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(st%ok() .and. index(out, "Plan") > 0 .and. index(out, "Agenda") == 0, "read back as edited")
     end subroutine check_impress
+
+    subroutine check_book_calc_on_open()
+        !! A workbook whose formula was saved without its result (as by a
+        !! program that does not calculate) shows the result once opened.
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: NSS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        integer :: j
+        character(len=:), allocatable :: shown
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<Relationships xmlns="http://schemas.openxmlformats.org/' // &
+            'package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // 'officeDocument" ' // &
+            'Target="xl/workbook.xml"/></Relationships>'))
+        call zip_add(z, "xl/_rels/workbook.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
+            'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // &
+            'worksheet" Target="worksheets/sheet1.xml"/></Relationships>'))
+        call zip_add(z, "xl/workbook.xml", str_to_bytes('<workbook ' // NSS // '><sheets><sheet name="Data" ' // &
+            'sheetId="1" r:id="rId1"/></sheets></workbook>'))
+        call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><sheetData><row r="1">' // &
+            '<c r="B1"><v>2</v></c><c r="C1"><f>B1*3</f><v></v></c></row></sheetData></worksheet>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/uncalculated.xlsx", bytes, st)
+        call k%open(dir // "/uncalculated.xlsx", st)
+        call check(st%ok(), "a workbook with an uncalculated formula opens")
+        if (.not. st%ok()) return
+        shown = ""
+        do j = 1, k%xlsx%sheets(1)%n_cells
+            if (k%xlsx%sheets(1)%cells(j)%row == 1 .and. k%xlsx%sheets(1)%cells(j)%col == 3) &
+                shown = k%xlsx%sheets(1)%cells(j)%text
+        end do
+        call check(shown == "6", "its formula calculated on opening: " // shown)
+        call check(.not. k%modified, "without the workbook counting as changed")
+    end subroutine check_book_calc_on_open
 
     subroutine check_sheet_tools()
         !! A workbook edited through office_edit: a number and a formula set,

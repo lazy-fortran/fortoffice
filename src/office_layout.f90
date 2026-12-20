@@ -3717,6 +3717,15 @@ contains
                             end if
                         end associate
                     end if
+                    ! the spaces between underlined words underlined too
+                    if (p%spaces > 0 .and. i < last .and. p%run > 0) then
+                        if (d%runs(p%run)%rp%underline == 1 .and. pieces(i + 1)%kind == RUN_TEXT .and. &
+                            pieces(i + 1)%run > 0) then
+                            if (d%runs(pieces(i + 1)%run)%rp%underline == 1) call add_rect(L, f%page, x + p%w, &
+                                base + 0.12 * p%size, p%space + merge(extra, 0.0, p%spaces > 0), &
+                                max(0.4, p%size / 16.0), max(0, d%runs(p%run)%rp%color))
+                        end if
+                    end if
                     x = x + p%w + p%space
                     if (p%spaces > 0 .and. i < last) x = x + extra
                 case (RUN_MATH)

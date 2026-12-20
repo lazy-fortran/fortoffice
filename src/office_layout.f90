@@ -18,6 +18,7 @@ module office_layout
         EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, EDGE_RIGHT, BORDER_NONE, BORDER_DOUBLE, BORDER_DOTTED, &
         BORDER_DASHED, CELL_TOP, CELL_CENTER, CELL_BOTTOM, border_weight, docx_font, docx_font_ea, docx_font_ea_default, docx_font_cs
     use office_measurer, only: measurer_t
+    use fortfont_find, only: font_substitutes
     use office_bidi, only: is_rtl_char, is_strong_ltr, rtl_visual
     use office_math, only: mbox_t, math_equation, math_family, MOP_TEXT, MOP_RULE
     implicit none
@@ -962,9 +963,11 @@ contains
         family = docx_font(d, rp)
         if (len(family) == 0) family = "Calibri"
         if (m%has_family(family)) return
-        ! a theme's font that is missing: Word's own theme font
+        ! a theme's font that is missing: a substitute of its kind where
+        ! there is one (a narrow sans for a condensed face), else Word's
+        ! own theme font
         if (family == trim(d%minor_font) .or. family == trim(d%major_font)) then
-            family = "Calibri"
+            if (size(font_substitutes(family)) == 0) family = "Calibri"
             return
         end if
         alt = docx_font_alternative(d, family)

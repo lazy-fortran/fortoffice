@@ -16,9 +16,10 @@ corner, helps you along. Its window is drawn with
 
 - **Documents** (`.docx`, `.odt`): read, edit with spell checking, and save
   in either format.
-- **Presentations** (`.pptx`): view, present with their builds, and edit
-  slide text.
-- **Spreadsheets** (`.xlsx`, `.ods`): view and print.
+- **Presentations** (`.pptx`, `.odp`): view, edit text and shapes, and
+  present them with their builds, transitions, videos and sounds.
+- **Spreadsheets** (`.xlsx`, `.ods`): view, edit cells (text, numbers and
+  formulas), and print.
 - **Every format**: print and export to PDF.
 - **Looks**: a classic and a modern theme.
 - **Forty**: ask in plain words, and Forty finds, edits and checks for you.
@@ -35,6 +36,12 @@ fortoffice report.docx
 ```
 
 On macOS, `packaging/macos/build_app.sh --install` builds an app bundle.
+
+Videos and sounds play through the [FFmpeg](https://ffmpeg.org/) programs
+`ffmpeg` and `ffplay` where they are installed; without them a video shows its
+poster picture. The codecs most presentations use (H.264, AAC) are covered by
+patent pools, so fortoffice decodes them only through these programs, which
+carry their own licences, via [fortav](https://github.com/lazy-fortran/fortav).
 
 ## Command line and AI agents
 
@@ -63,9 +70,10 @@ to that service under its terms.
 
 fortoffice is young and under active development. It reads only part of each
 file format, so pages can differ from the original program's, and some
-features (for example shadows, SmartArt, speaker notes and embedded video) are
-not shown yet. Saving writes only what fortoffice understands, so content it
-does not read can be changed or lost. Work on copies and keep backups.
+features (for example 3D bevels) are not shown yet. Spreadsheet formulas are
+stored as typed and calculated by Excel or LibreOffice when the file is opened
+there. Saving writes only what fortoffice understands, so content it does not
+read can be changed or lost. Work on copies and keep backups.
 
 fortoffice ships no fonts. It uses the fonts installed on your system and
 similar ones where a document's font is missing, so text can run differently.

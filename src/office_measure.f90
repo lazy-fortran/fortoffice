@@ -16,6 +16,7 @@ module office_measure
         procedure :: has_family => ui_has_family
         procedure :: installed => ui_installed
         procedure :: covers => ui_covers
+        procedure :: stretch => ui_stretch
     end type ui_measurer_t
 
     ! the fonts asked whether they have a character
@@ -32,6 +33,16 @@ module office_measure
     logical, save :: present_(256)
     integer, save :: n_known = 0
 
+    ! families drawn by a stand-in and the factor that gives it their width
+    character(len=64), save :: stretched(128)
+    logical, save :: stretched_bold(128)
+    real, save :: stretch_of(128)
+    integer, save :: n_stretched = 0
+
+    ! the text whose width in ems WINDOWS_WIDTHS gives
+    character(*), parameter :: SAMPLE = "The quick brown fox jumps over the lazy dog. " // &
+        "PACK MY BOX WITH FIVE DOZEN LIQUOR JUGS 0123456789"
+
     ! families and their typographic descent in ems, for PowerPoint's lines
     character(len=64), save :: descended(64)
     real, save :: descent_em(64)
@@ -45,8 +56,102 @@ contains
         logical, intent(in) :: bold, italic
         real, intent(in) :: size
         logical, intent(in), optional :: kern
-        w = ui_text_advance(family, bold, italic, size, text, kern)
+        w = ui_text_advance(family, bold, italic, size, text, kern) * self%stretch(family, bold)
     end function ui_advance
+
+    real function ui_stretch(self, family, bold) result(s)
+        !! For a Windows family drawn by a stand-in, the factor that makes the
+        !! stand-in as wide as the family, so lines break where they do in
+        !! Office (Carlito for Calibri Light: 0.989); 1 otherwise.
+        class(ui_measurer_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        logical, intent(in) :: bold
+        real :: own, its
+        integer :: k
+        do k = 1, n_stretched
+            if (stretched(k) == family .and. (stretched_bold(k) .eqv. bold)) then
+                s = stretch_of(k)
+                return
+            end if
+        end do
+        s = 1.0
+        own = windows_width(family, bold)
+        if (own > 0.0) then
+            if (.not. self%installed(family)) then
+                its = ui_text_advance(family, bold, .false., 1.0, SAMPLE)
+                if (its > 0.0) s = max(0.7, min(1.3, own / its))
+            end if
+        end if
+        if (n_stretched < size(stretched)) then
+            n_stretched = n_stretched + 1
+            stretched(n_stretched) = family
+            stretched_bold(n_stretched) = bold
+            stretch_of(n_stretched) = s
+        end if
+    end function ui_stretch
+
+    real function windows_width(family, bold) result(width)
+        !! The width in ems of SAMPLE in Windows 11's own cut of `family`
+        !! (its bold where Windows has one), from WPF's advance widths; 0
+        !! for a family Windows does not bring.
+        character(*), intent(in) :: family
+        logical, intent(in) :: bold
+        real :: w(2)
+        w = 0.0
+        select case (family)
+        case ("Aptos"); w = [45.169, 47.011]
+        case ("Aptos Display"); w = [43.033, 44.920]
+        case ("Aptos Light"); w = [44.245, 0.000]
+        case ("Aptos Narrow"); w = [41.561, 42.533]
+        case ("Aptos SemiBold"); w = [46.088, 0.000]
+        case ("Arial"); w = [49.241, 51.121]
+        case ("Arial Narrow"); w = [40.382, 0.000]
+        case ("Bahnschrift"); w = [46.694, 0.000]
+        case ("Book Antiqua"); w = [49.145, 50.777]
+        case ("Bookman Old Style"); w = [53.518, 56.300]
+        case ("Calibri"); w = [42.838, 43.704]
+        case ("Calibri Light"); w = [42.369, 0.000]
+        case ("Cambria"); w = [45.625, 48.394]
+        case ("Candara"); w = [44.515, 44.817]
+        case ("Century"); w = [51.730, 0.000]
+        case ("Century Gothic"); w = [49.920, 49.997]
+        case ("Consolas"); w = [52.231, 52.231]
+        case ("Constantia"); w = [47.553, 50.088]
+        case ("Corbel"); w = [44.266, 46.159]
+        case ("Dubai"); w = [44.780, 46.190]
+        case ("Ebrima"); w = [47.054, 50.251]
+        case ("Franklin Gothic Medium"); w = [45.417, 0.000]
+        case ("Gadugi"); w = [47.054, 50.251]
+        case ("Garamond"); w = [45.666, 48.085]
+        case ("Georgia"); w = [48.985, 55.758]
+        case ("Impact"); w = [40.481, 0.000]
+        case ("Ink Free"); w = [47.898, 0.000]
+        case ("Javanese Text"); w = [48.903, 0.000]
+        case ("Leelawadee UI"); w = [47.054, 50.218]
+        case ("Lucida Sans Unicode"); w = [51.512, 0.000]
+        case ("MS PGothic"); w = [45.656, 0.000]
+        case ("MS Reference Sans Serif"); w = [54.256, 0.000]
+        case ("Malgun Gothic"); w = [49.265, 51.782]
+        case ("Microsoft JhengHei"); w = [49.816, 51.239]
+        case ("Microsoft Sans Serif"); w = [49.051, 0.000]
+        case ("Microsoft YaHei UI"); w = [51.209, 53.885]
+        case ("Myanmar Text"); w = [47.054, 50.251]
+        case ("Nirmala UI"); w = [47.054, 0.000]
+        case ("Palatino Linotype"); w = [49.145, 50.738]
+        case ("Segoe Print"); w = [56.611, 56.453]
+        case ("Segoe Script"); w = [59.234, 59.234]
+        case ("Segoe UI"); w = [47.054, 50.251]
+        case ("Segoe UI Light"); w = [44.950, 0.000]
+        case ("Segoe UI Semilight"); w = [45.923, 0.000]
+        case ("Tahoma"); w = [47.704, 53.741]
+        case ("Times New Roman"); w = [46.551, 48.892]
+        case ("Trebuchet MS"); w = [46.858, 49.407]
+        case ("Verdana"); w = [54.256, 60.011]
+        case ("Yu Gothic"); w = [49.691, 52.012]
+        end select
+        width = w(1)
+        if (bold .and. w(2) > 0.0) width = w(2)
+    end function windows_width
 
     subroutine ui_metrics(self, family, bold, italic, size, ascent, descent, height)
         class(ui_measurer_t), intent(inout) :: self

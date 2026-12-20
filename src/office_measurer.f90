@@ -15,6 +15,7 @@ module office_measurer
         procedure :: has_family => any_family
         procedure :: installed => any_family
         procedure :: covers => any_char
+        procedure :: stretch => no_stretch
     end type measurer_t
 
     abstract interface
@@ -57,5 +58,15 @@ contains
         any_char = .true.
         if (len(family) < 0 .or. codepoint < 0) any_char = .false.
     end function any_char
+
+    real function no_stretch(self, family, bold) result(s)
+        !! The width a family's stand-in is scaled to, as a factor: 1 for
+        !! measurers that draw every family in its own font.
+        class(measurer_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        logical, intent(in) :: bold
+        s = 1.0
+        if (len(family) < 0 .or. bold) s = 1.0
+    end function no_stretch
 
 end module office_measurer

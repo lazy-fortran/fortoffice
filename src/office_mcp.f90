@@ -13,6 +13,11 @@ module office_mcp
     implicit none
     private
 
+    character(*), parameter :: OPEN_DESCRIPTION = "The documents open in fortoffice windows now: each " // &
+        "file with its kind (document, presentation, workbook) and state (the slide show's slide and click, " // &
+        "unsaved changes). Tools on these files act in their windows at once, visible to the user and " // &
+        "undoable there; office_present drives a deck's slide show."
+
     public :: office_mcp_serve, office_mcp_action, office_tool_cli
 
 contains
@@ -26,10 +31,7 @@ contains
             call mcp_server_add_tool(s, tool_name(k), tool_description(k), tool_schema(k, .true.), &
                 tool_annotations(k))
         end do
-        call mcp_server_add_tool(s, "office_open", "The documents open in fortoffice windows now: each " // &
-            "file with its kind (document, presentation, workbook) and state (the slide show's slide and click, " // &
-            "unsaved changes). Tools on these files act in their windows at once, visible to the user and " // &
-            "undoable there; office_present drives a deck's slide show.", &
+        call mcp_server_add_tool(s, "office_open", OPEN_DESCRIPTION, &
             '{"type":"object","properties":{},"additionalProperties":false}', &
             '{"readOnlyHint":true,"openWorldHint":false}')
         call mcp_server_run(s, office_mcp_action)
@@ -83,7 +85,15 @@ contains
                     '","description":"' // json_escape_string(tool_description(k)) // '","inputSchema":' // &
                     tool_schema(k, .true.) // ',"annotations":' // tool_annotations(k) // '}'
             end do
+            ! the documents open in windows, a tool without a file
+            response = response // ',{"verb":"open","name":"office_open","description":"' // &
+                json_escape_string(OPEN_DESCRIPTION) // '","inputSchema":{"type":"object","properties":{},' // &
+                '"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}'
             write (*, '(a)') response // ']}'
+            return
+        end if
+        if (name == "office_open") then
+            write (*, '(a)') '{"result":"' // json_escape_string(open_documents()) // '","error":false}'
             return
         end if
         call read_file(args_file, bytes, st)

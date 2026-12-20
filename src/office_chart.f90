@@ -44,6 +44,9 @@ module office_chart
         logical :: have_min = .false., have_max = .false.
         real :: vmin = 0.0, vmax = 0.0
         integer :: gap = 150
+        ! the plot area placed by hand: left, top, width, height in shares
+        ! of the chart (-1 automatic)
+        real :: plot(4) = -1.0
     end type chart_t
 
 
@@ -104,6 +107,7 @@ contains
         c%stacked = m%grouping /= GROUP_CLUSTERED
         c%percent = m%grouping == GROUP_PERCENT
         c%gap = m%gap
+        c%plot = m%plot
         c%title = ""
         if (allocated(m%title)) c%title = m%title
         c%val_title = ""
@@ -239,12 +243,15 @@ contains
                         lw = max(lw, advance(c%ser(s)%name, TEXT_PT, .false.))
                     end do
                 end if
-                lw = lw + 28.0
-                right = right - lw - 6.0
-                call legend_right(c, e, right + 6.0, top, bottom)
+                ! a long name wraps: the legend takes at most a quarter
+                ! of the chart's width (Excel's automatic layout)
+                lw = min(lw, max(40.0, 0.25 * w - 28.0))
+                right = right - lw - 28.0 - 6.0
+                call legend_right(c, e, right + 6.0, top, bottom, lw)
             end if
         end if
         if (c%kind == "pie") then
+            call placed(left, top, right, bottom)
             call draw_pie(c, e, left, top, right, bottom)
             return
         end if
@@ -281,6 +288,7 @@ contains
         end if
         bottom = bottom - cat_h
         top = top + TEXT_PT * 0.6
+        call placed(left, top, right, bottom)
         ! room for the half of the last value label past the axis's end
         if (c%horizontal .and. .not. c%val_deleted) right = right - 0.5 * label_w
         ! coarser steps where the labels would crowd the axis
@@ -396,6 +404,16 @@ contains
                 end do
             end do
         end select
+    contains
+        subroutine placed(l, t, r, b)
+            !! The plot area where the chart places it by hand.
+            real, intent(inout) :: l, t, r, b
+            if (any(c%plot < 0.0)) return
+            l = c%plot(1) * w
+            t = c%plot(2) * h
+            r = (c%plot(1) + c%plot(3)) * w
+            b = (c%plot(2) + c%plot(4)) * h
+        end subroutine placed
     end subroutine draw
 
     real function stacked_value(c, s, i) result(y)
@@ -481,21 +499,66 @@ contains
         end do
     end subroutine value_range
 
-    subroutine legend_right(c, e, x, top, bottom)
+    subroutine legend_right(c, e, x, top, bottom, width)
+        !! The legend's entries one under another at x, centred between top
+        !! and bottom, each name wrapped to `width`.
         type(chart_t), intent(in) :: c
         type(emf_t), intent(inout) :: e
-        real, intent(in) :: x, top, bottom
-        real :: y, lh
-        integer :: s, n
+        real, intent(in) :: x, top, bottom, width
+        real :: y, lh, total
+        integer :: s, n, j
+        character(len=:), allocatable :: name
+        character(len=256), allocatable :: lines(:)
         lh = TEXT_PT * 1.4
         n = merge(c%n_cat, c%n_ser, c%kind == "pie")
-        y = 0.5 * (top + bottom) - 0.5 * lh * n
+        total = 0.0
         do s = 1, n
+            lines = wrapped(legend_name(c, s), width)
+            total = total + lh * size(lines) + 0.3 * lh
+        end do
+        y = 0.5 * (top + bottom) - 0.5 * total
+        do s = 1, n
+            name = legend_name(c, s)
+            lines = wrapped(name, width)
             call key(c, e, s, x, y + 0.5 * lh)
-            call text(e, legend_name(c, s), x + 24.0, y + 0.5 * lh, TEXT_PT, .false., 0, 0, 1)
-            y = y + lh
+            do j = 1, size(lines)
+                call text(e, trim(lines(j)), x + 24.0, y + 0.5 * lh, TEXT_PT, .false., 0, 0, 1)
+                y = y + TEXT_PT * 1.15
+            end do
+            y = y + lh - TEXT_PT * 1.15 + 0.3 * lh
         end do
     end subroutine legend_right
+
+    function wrapped(text, width) result(lines)
+        !! text broken at spaces into lines no wider than `width`.
+        character(*), intent(in) :: text
+        real, intent(in) :: width
+        character(len=256), allocatable :: lines(:)
+        character(len=:), allocatable :: line, word, rest
+        integer :: k
+        allocate (lines(0))
+        line = ""
+        rest = trim(text)
+        do while (len(rest) > 0)
+            k = index(rest, " ")
+            if (k == 0) then
+                word = rest
+                rest = ""
+            else
+                word = rest(:k - 1)
+                rest = rest(k + 1:)
+            end if
+            if (len(line) > 0 .and. advance(line // " " // word, TEXT_PT, .false.) > width) then
+                lines = [lines, line]
+                line = word
+            else if (len(line) > 0) then
+                line = line // " " // word
+            else
+                line = word
+            end if
+        end do
+        lines = [lines, line]
+    end function wrapped
 
     subroutine legend_bottom(c, e, w, y)
         type(chart_t), intent(in) :: c
@@ -567,10 +630,11 @@ contains
         if (c%n_ser == 0) return
         cx = 0.5 * (left + right)
         cy = 0.5 * (top + bottom)
-        r = 0.45 * min(right - left, bottom - top)
-        ! pulled-out slices take room from the radius
+        ! the pie fills its plot area; a pulled-out slice takes room from it
+        r = 0.5 * min(right - left, bottom - top)
         if (allocated(c%ser(1)%explode)) then
-            if (size(c%ser(1)%explode) > 0) r = r / (1.0 + max(0.0, maxval(c%ser(1)%explode)))
+            if (size(c%ser(1)%explode) > 0) r = min(right - left, bottom - top) / &
+                (2.0 + max(0.0, maxval(c%ser(1)%explode)))
         end if
         total = sum(abs(c%ser(1)%v), mask=c%ser(1)%have)
         if (total <= 0.0) return

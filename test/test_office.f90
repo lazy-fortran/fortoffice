@@ -161,6 +161,7 @@ program test_office
     call check_slide_tools()
     call check_sheet_tools()
     call check_book_calc_on_open()
+    call check_sheet_grid()
     call check_impress()
     call check_graph()
     call check_render_ellipse()
@@ -2308,6 +2309,68 @@ contains
         call check(shown == "6", "its formula calculated on opening: " // shown)
         call check(.not. k%modified, "without the workbook counting as changed")
     end subroutine check_book_calc_on_open
+
+    subroutine check_sheet_grid()
+        !! A workbook in the window's grid: a click into B2, 42 typed and
+        !! Enter write the cell and move down; Delete clears it again, and
+        !! undo brings it back.
+        use fortui, only: ui_init, ui_shutdown, KEY_ENTER, KEY_DELETE, KEY_ARROW_UP
+        use fortui_backend_headless, only: headless_backend_t
+        use fortui_testing, only: ui_inject_pointer, ui_inject_key, ui_inject_text, ui_node_rect
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: NSS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        integer :: stat
+        real :: cx, cy, cw, ch, zoom
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<Relationships xmlns="http://schemas.openxmlformats.org/' // &
+            'package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // 'officeDocument" ' // &
+            'Target="xl/workbook.xml"/></Relationships>'))
+        call zip_add(z, "xl/_rels/workbook.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
+            'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // &
+            'worksheet" Target="worksheets/sheet1.xml"/></Relationships>'))
+        call zip_add(z, "xl/workbook.xml", str_to_bytes('<workbook ' // NSS // '><sheets><sheet name="Data" ' // &
+            'sheetId="1" r:id="rId1"/></sheets></workbook>'))
+        call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><sheetData><row r="1">' // &
+            '<c r="A1"><v>1</v></c></row></sheetData></worksheet>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/grid.xlsx", bytes, st)
+        call ui_init(headless_backend_t(), 800, 600, "grid", stat=stat)
+        call k%open(dir // "/grid.xlsx", st)
+        call check(st%ok(), "a workbook opens in the grid")
+        if (.not. st%ok()) return
+        call view_frames(k)
+        call check(ui_node_rect("pages", cx, cy, cw, ch), "the grid's canvas")
+        ! B2's middle: right of the row numbers (34 pt) and column A (48 pt),
+        ! below the letters (15 pt) and row 1 (15 pt), at 96/72 pixels a point
+        zoom = 96.0 / 72.0
+        call ui_inject_pointer(cx + (34.0 + 48.0 + 20.0) * zoom, cy + (15.0 + 15.0 + 7.0) * zoom, .true.)
+        call view_frames(k)
+        call ui_inject_pointer(cx + (34.0 + 48.0 + 20.0) * zoom, cy + (15.0 + 15.0 + 7.0) * zoom, .false.)
+        call view_frames(k)
+        call check(k%grid%row == 2 .and. k%grid%col == 2, "a click chooses B2")
+        call ui_inject_text("42")
+        call view_frames(k)
+        call ui_inject_key(KEY_ENTER)
+        call view_frames(k)
+        call check(cell_shown(k, 2, 2) == "42", "42 typed into B2: " // cell_shown(k, 2, 2))
+        call check(k%grid%row == 3, "and Enter moves down")
+        call ui_inject_key(KEY_ARROW_UP)
+        call view_frames(k)
+        call ui_inject_key(KEY_DELETE)
+        call view_frames(k)
+        call check(cell_shown(k, 2, 2) == "", "Delete clears it")
+        call k%run("edit.undo", st)
+        call check(cell_shown(k, 2, 2) == "42", "and undo brings it back")
+        call ui_shutdown()
+    end subroutine check_sheet_grid
 
     subroutine check_sheet_tools()
         !! A workbook edited through office_edit: a number and a formula set,

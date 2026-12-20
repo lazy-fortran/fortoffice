@@ -12,7 +12,7 @@ module office_app
 #endif
     use fortui_files, only: file_name, file_parent
     use fortui_layout, only: layout_available
-    use office_docx, only: make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions, &
+    use office_docx, only: docx_kind_sheet_status, make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions, &
         docx_kind_headings, docx_kind_go_para, docx_kind_edit, docx_kind_selection, docx_kind_undo_group, &
         docx_kind_caret
     use fortooxml, only: rprops_t, docx_font, docx_t
@@ -1318,7 +1318,9 @@ contains
         type(status_t) :: st
         select type (d => w%doc)
         type is (docx_kind_t)
-            if (d%slides .or. d%odp) then
+            if (d%book .and. .not. d%pages) then
+                line = docx_kind_sheet_status(d)
+            else if (d%slides .or. d%odp) then
                 write (line, '(a, i0, a, i0, a, i0, a)') "Slide ", d%pv%page, " of ", d%pv%count, "    ", &
                     nint(100.0 * d%pv%zoom * 72.0 / 96.0), " %"
             else

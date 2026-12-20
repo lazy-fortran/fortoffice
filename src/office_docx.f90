@@ -19,7 +19,7 @@ module office_docx
     use office_metatext, only: metatext_install
     use office_picture, only: picture_decode, picture_part, picture_effects
     use office_layout, only: picture_size
-    use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
+    use fortui, only: button, UI_EMPHASIS_PRIMARY, UI_EMPHASIS_QUIET, page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_clip, canvas_unclip, canvas_image, canvas_texture, canvas_sprites, canvas_path, canvas_keys, ui_rgba, ui_clipboard_set, &
         ui_clipboard_text, ui_clipboard_html, ui_time, ui_request_frame, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
@@ -31,6 +31,7 @@ module office_docx
     use fortui_layout, only: layout_available
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
+    use office_grid, only: grid_t, grid_view, grid_cell_text, grid_range, GRID_COMMIT, GRID_CLEAR
     use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, ITEM_CELL, &
         ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
     use office_anim, only: look_t, effect_look, effect_end, filter_rects, recolour
@@ -122,6 +123,9 @@ module office_docx
         ! moves the focus, a double click selects a word, a third a paragraph.
         type(place_t) :: anchor, focus
         logical :: dragging = .false.
+        ! a workbook shown as a grid of cells (else as its printed pages)
+        type(grid_t) :: grid
+        logical :: pages = .false.
         ! a shape chosen on a slide (its index, 0 none) and its slide; the
         ! grip held (-1 none, 0 the shape to move, 1 to 8 a handle from the
         ! top left clockwise), where it was taken, and the frame (x, y, w, h
@@ -171,7 +175,7 @@ module office_docx
         procedure :: save => docx_kind_save
     end type docx_kind_t
 
-    public :: sheet_set_cell, sheet_insert, sheet_sort, sheet_filter, sheet_freeze, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
+    public :: docx_kind_sheet_status, sheet_set_cell, sheet_insert, sheet_sort, sheet_filter, sheet_freeze, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
         docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
         docx_kind_selection, docx_kind_undo_group, docx_kind_begin, docx_kind_commit
 
@@ -305,6 +309,11 @@ contains
             return
         end if
         if (self%book) call cell_bar(self)
+        if (self%book .and. .not. self%pages) then
+            call sheet_grid(self, id)
+            call page_menu(self)
+            return
+        end if
         if (self%view_height > 0.0) then
             call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, &
                 height=self%view_height, keyboard=.true.)
@@ -739,6 +748,20 @@ contains
         self%modified = .true.
         call book_laid_out(self)
     end subroutine sheet_insert
+
+    integer function book_steps(self, back) result(n)
+        !! How many workbook edits can be undone (back) or redone.
+        class(docx_kind_t), intent(in) :: self
+        logical, intent(in) :: back
+        n = 0
+        if (self%odf) then
+            if (back .and. allocated(self%sheet_undo)) n = size(self%sheet_undo)
+            if (.not. back .and. allocated(self%sheet_redo)) n = size(self%sheet_redo)
+        else
+            if (back .and. allocated(self%book_undo)) n = size(self%book_undo)
+            if (.not. back .and. allocated(self%book_redo)) n = size(self%book_redo)
+        end if
+    end function book_steps
 
     subroutine book_undo_step(self, back)
         !! The workbook as before its last edit (back) or after its last undo.
@@ -2107,8 +2130,11 @@ contains
         cmds(9)%checked = self%markup
         cmds(10) = command_t(id="edit.undo", label="Undo", icon="edit-undo", shortcut="mod+z")
         cmds(10)%enabled = self%n_undo > 0
+        ! a workbook keeps whole books to go back to
+        if (self%book) cmds(10)%enabled = book_steps(self, .true.) > 0
         cmds(11) = command_t(id="edit.redo", label="Redo", icon="edit-redo", shortcut="mod+shift+z")
         cmds(11)%enabled = self%n_redo > 0
+        if (self%book) cmds(11)%enabled = book_steps(self, .false.) > 0
         cmds(12) = command_t(id="file.save", label="Save", icon="document-save", shortcut="mod+s")
         cmds(12)%enabled = self%modified
         cmds(13) = command_t(id="edit.paste", label="Paste", icon="edit-paste", shortcut="mod+v")
@@ -4619,5 +4645,147 @@ contains
             end do
         end do
     end function uncalculated
+
+    subroutine sheet_grid(self, id)
+        !! A workbook's sheet as a grid of cells with the sheets' tabs below;
+        !! the grid's edits written into the cells, each one undo step.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: id
+        integer :: action, r1, c1, r2, c2, r, c, k, before(3)
+        character(len=:), allocatable :: text
+        type(status_t) :: st
+        real :: h
+        before = self%cell
+        ! room below for the sheets' tabs (and above for the cell bar)
+        h = -1.0
+        if (self%view_height > 0.0) h = max(60.0, self%view_height - 64.0)
+        if (self%odf) then
+            if (h > 0.0) then
+                call grid_view(self%grid, self%odt, id, action, text, height=h)
+            else
+                call grid_view(self%grid, self%odt, id, action, text)
+            end if
+        else
+            if (h > 0.0) then
+                call grid_view(self%grid, self%xlsx, id, action, text, height=h)
+            else
+                call grid_view(self%grid, self%xlsx, id, action, text)
+            end if
+        end if
+        select case (action)
+        case (GRID_COMMIT)
+            call sheet_set_cell(self, self%grid%sheet, self%grid%edit_row, self%grid%edit_col, text, st)
+            if (.not. st%ok()) self%message = st%message
+        case (GRID_CLEAR)
+            call grid_range(self%grid, r1, c1, r2, c2)
+            do r = r1, r2
+                do c = c1, c2
+                    if (len(grid_text_at(self, r, c)) == 0) cycle
+                    call sheet_set_cell(self, self%grid%sheet, r, c, "", st)
+                    if (.not. st%ok()) self%message = st%message
+                end do
+            end do
+        end select
+        self%cell = [self%grid%sheet, self%grid%row, self%grid%col]
+        if (any(self%cell /= before)) self%cell_text = cell_content(self)
+        ! the sheets' tabs
+        call row_begin(4.0, id="sheet-tabs")
+        do k = 1, n_sheets(self)
+            if (button("sheet-" // itoa(k), sheet_label(self, k), &
+                emphasis=merge(UI_EMPHASIS_PRIMARY, UI_EMPHASIS_QUIET, k == self%grid%sheet))) then
+                self%grid%sheet = k
+                self%grid%row = 1
+                self%grid%col = 1
+                self%grid%row0 = 1
+                self%grid%col0 = 1
+                self%grid%top = 1
+                self%grid%left = 1
+            end if
+        end do
+        call row_end()
+    end subroutine sheet_grid
+
+    function docx_kind_sheet_status(self) result(line)
+        !! The sheet's name, and for a range of several cells the count, sum
+        !! and average of its numbers, as a spreadsheet's status bar shows.
+        type(docx_kind_t), intent(in) :: self
+        character(len=:), allocatable :: line
+        integer :: r1, c1, r2, c2, n
+        real(8) :: total
+        character(len=32) :: b
+        line = sheet_label(self, self%grid%sheet)
+        call grid_range(self%grid, r1, c1, r2, c2)
+        if (r1 == r2 .and. c1 == c2) return
+        if (self%odf) then
+            call add(self%odt%sheets(self%grid%sheet))
+        else
+            call add(self%xlsx%sheets(self%grid%sheet))
+        end if
+        if (n == 0) return
+        write (b, '(g0.12)') total
+        line = line // "    Count " // itoa(n) // "    Sum " // trim(adjustl(clean(b)))
+        write (b, '(g0.12)') total / n
+        line = line // "    Average " // trim(adjustl(clean(b)))
+    contains
+        subroutine add(sh)
+            type(sheet_t), intent(in) :: sh
+            integer :: j
+            n = 0
+            total = 0
+            do j = 1, sh%n_cells
+                associate (c => sh%cells(j))
+                    if (c%row < r1 .or. c%row > r2 .or. c%col < c1 .or. c%col > c2) cycle
+                    if (c%kind /= CELL_NUMBER) cycle
+                    n = n + 1
+                    total = total + c%value
+                end associate
+            end do
+        end subroutine add
+        function clean(t) result(u)
+            !! A number without trailing zeros of its fraction.
+            character(*), intent(in) :: t
+            character(len=:), allocatable :: u
+            u = trim(adjustl(t))
+            if (index(u, ".") > 0 .and. index(u, "E") == 0) then
+                do while (u(len(u):len(u)) == "0")
+                    u = u(1:len(u) - 1)
+                end do
+                if (u(len(u):len(u)) == ".") u = u(1:len(u) - 1)
+            end if
+        end function clean
+    end function docx_kind_sheet_status
+
+    integer function n_sheets(self) result(n)
+        class(docx_kind_t), intent(in) :: self
+        n = 0
+        if (self%odf) then
+            if (allocated(self%odt%sheets)) n = size(self%odt%sheets)
+        else
+            if (allocated(self%xlsx%sheets)) n = size(self%xlsx%sheets)
+        end if
+    end function n_sheets
+
+    function sheet_label(self, k) result(name)
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: k
+        character(len=:), allocatable :: name
+        name = "Sheet " // itoa(k)
+        if (self%odf) then
+            if (allocated(self%odt%sheets(k)%name)) name = self%odt%sheets(k)%name
+        else
+            if (allocated(self%xlsx%sheets(k)%name)) name = self%xlsx%sheets(k)%name
+        end if
+    end function sheet_label
+
+    function grid_text_at(self, r, c) result(t)
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: r, c
+        character(len=:), allocatable :: t
+        if (self%odf) then
+            t = grid_cell_text(self%odt%sheets(self%grid%sheet), r, c)
+        else
+            t = grid_cell_text(self%xlsx%sheets(self%grid%sheet), r, c)
+        end if
+    end function grid_text_at
 
 end module office_docx

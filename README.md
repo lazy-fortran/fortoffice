@@ -50,6 +50,14 @@ brew install gcc fpm
 packaging/macos/build_app.sh --install
 ```
 
+For 64-bit Windows, this cross-compiles one static `fortoffice.exe` on Linux
+with MinGW-w64 (Arch: `mingw-w64-gcc`). It opens its own window and uses the
+fonts installed in Windows:
+
+```sh
+packaging/windows/build_exe.sh
+```
+
 Documents in Calibri or Cambria need those fonts, which come with Microsoft
 Office, or the free fonts of the same widths:
 

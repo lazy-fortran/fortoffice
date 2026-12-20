@@ -33,6 +33,7 @@ module office_docx
         ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
+    use office_media, only: player_t, media_start, media_tick, media_stop
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
     use office_spell, only: spell_ok, spell_suggest
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
@@ -73,6 +74,9 @@ module office_docx
         logical :: showing = .false.
         type(layout_t) :: show
         integer :: show_page = 1
+        ! the video or sound playing, and the show page it belongs to
+        type(player_t) :: player
+        integer :: player_page = 0
         ! a transition under way: the page it leaves and when it began
         integer :: show_from = 0
         double precision :: show_since = 0.0d0
@@ -413,9 +417,66 @@ contains
             call draw_transition()
         end if
         call canvas_end(view)
+        ! a click on a video or sound plays it; any other click goes on
+        if (ev%clicked .and. self%show_page <= n) then
+            if (media_hit(ev%x, ev%y) > 0) then
+                call play(media_hit(ev%x, ev%y))
+                ev%clicked = .false.
+            end if
+        end if
         if (ev%clicked .or. ev%wheel < 0.0) call self%run("show.next", st)
         if (ev%wheel > 0.0) call self%run("show.previous", st)
+        call follow_media()
     contains
+        integer function media_hit(x, y) result(j)
+            !! The media item on the shown page under (x, y), 0 for none.
+            real, intent(in) :: x, y
+            integer :: k
+            j = 0
+            do k = 1, self%show%n_items
+                associate (it => self%show%items(k))
+                    if (it%page /= self%show_page .or. .not. allocated(it%media)) cycle
+                    if (x >= it%x .and. x <= it%x + it%w .and. y >= it%y .and. y <= it%y + it%h) j = k
+                end associate
+            end do
+        end function media_hit
+
+        subroutine play(k)
+            !! Item k's video or sound from its start.
+            integer, intent(in) :: k
+            character(len=:), allocatable :: data
+            type(status_t) :: rst
+            call self%pptx%image(self%show%items(k)%media, data, rst)
+            if (.not. rst%ok()) return
+            call media_start(self%player, k, self%show%items(k)%media, data, self%show%items(k)%video, &
+                nint(self%show%items(k)%w * view%zoom), nint(self%show%items(k)%h * view%zoom), ui_time())
+            self%player_page = self%show_page
+        end subroutine play
+
+        subroutine follow_media()
+            !! A new page stops what played and starts what plays by itself;
+            !! what plays moves on, asking for frames while it does.
+            logical :: changed
+            integer :: k
+            if (.not. self%showing .or. self%show_page /= self%player_page) then
+                if (self%player%on) call media_stop(self%player)
+                self%player_page = 0
+            end if
+            if (self%showing .and. self%player_page == 0 .and. self%show_page <= n) then
+                self%player_page = self%show_page
+                do k = 1, self%show%n_items
+                    if (self%show%items(k)%page /= self%show_page) cycle
+                    if (.not. allocated(self%show%items(k)%media)) cycle
+                    if (self%show%items(k)%autoplay) then
+                        call play(k)
+                        exit
+                    end if
+                end do
+            end if
+            call media_tick(self%player, ui_time(), changed)
+            if (self%player%on) call ui_request_frame()
+        end subroutine follow_media
+
         subroutine draw_transition()
             !! The shown page, coming on by its transition while that runs:
             !! pushed in from the right for the moving kinds, else through
@@ -460,6 +521,15 @@ contains
             do j = 1, self%show%n_items
                 if (self%show%items(j)%page /= p) cycle
                 write (key, '(a, i0)') "show", j
+                ! a playing video's current picture over its poster
+                if (self%player%on .and. self%player%video .and. self%player%item == j .and. &
+                    self%player%frame > 0) then
+                    associate (it => self%show%items(j))
+                        call canvas_image("show-video", nint(self%player%shown_at * 1000.0) + self%player%frame, &
+                            self%player%shown(:, :, self%player%frame), dx + it%x, it%y, it%w, it%h)
+                    end associate
+                    cycle
+                end if
                 call draw_item(self, self%show%items(j), dx, 0.0, trim(key), .false.)
             end do
         end subroutine draw_page

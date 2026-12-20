@@ -97,6 +97,7 @@ program test_office
     call check_slides()
     call check_slide_gradients()
     call check_slide_table_rows()
+    call check_media_player()
     call check_slide_justify()
     call check_turned_shapes()
     call check_shadows()
@@ -1517,6 +1518,42 @@ contains
         end do
         call check(broken, "a slide's justified line keeps its spaces and breaks")
     end subroutine check_slide_justify
+
+    subroutine check_media_player()
+        !! A video of 1 s made by FFmpeg, where it is installed, played by the
+        !! slide show's player: within a few seconds it shows a picture of
+        !! its item's size, and it stops after its end.
+        use office_media, only: player_t, media_start, media_tick, media_stop, media_available
+        use fortui, only: ui_time
+        type(player_t) :: p
+        character(len=:), allocatable :: data
+        integer(int8), allocatable :: bytes(:)
+        type(status_t) :: st
+        integer :: ios, k
+        logical :: changed, shown
+        double precision :: t0
+        if (.not. media_available()) return
+        call execute_command_line("ffmpeg -v error -y -f lavfi -i testsrc=size=64x48:rate=10:duration=1 " // &
+            "-c:v libx264 -pix_fmt yuv420p " // dir // "/clip.mp4", exitstat=ios)
+        if (ios /= 0) return
+        call read_file(dir // "/clip.mp4", bytes, st)
+        if (.not. st%ok()) return
+        data = transfer(bytes, repeat(" ", size(bytes)))
+        t0 = ui_time()
+        call media_start(p, 1, "ppt/media/clip.mp4", data, .true., 32, 24, t0)
+        call check(p%on, "a video starts")
+        shown = .false.
+        do k = 1, 400
+            call media_tick(p, ui_time(), changed)
+            if (p%frame > 0) shown = .true.
+            if (shown) exit
+            call execute_command_line("sleep 0.01")
+        end do
+        call check(shown .and. all(shape(p%shown(:, :, 1)) == [32, 24]), "its first picture at its item's size")
+        call media_tick(p, t0 + 3.0d0, changed)
+        call check(.not. p%on, "it stops after its end")
+        call media_stop(p)
+    end subroutine check_media_player
 
     subroutine check_slide_gradients()
         !! A 720 by 540 pt slide whose background runs from red at the top to

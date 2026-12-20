@@ -61,6 +61,10 @@ module office_layout
         ! turned clockwise by this many degrees: text about its start, a
         ! picture about its centre
         integer :: turn = 0
+        ! a picture that plays a video or sound in slide shows: its part,
+        ! whether it is a video and whether it starts by itself
+        character(len=:), allocatable :: media
+        logical :: video = .false., autoplay = .false.
     end type item_t
 
     type, public :: page_t
@@ -2309,6 +2313,11 @@ contains
                     call add_image(L, f%page, x, y, w, h, s%image // picture_fx(s, quarter), 0, 0)
                     ! a picture turned by other than quarters turns as a whole
                     if (quarter == 0) L%items(L%n_items)%turn = nint(s%rotation)
+                    if (allocated(s%media)) then
+                        L%items(L%n_items)%media = s%media
+                        L%items(L%n_items)%video = s%video
+                        L%items(L%n_items)%autoplay = s%autoplay
+                    end if
                     ! its reflection below it: upside down, fading out
                     if (s%reflect_end > 0.0 .and. quarter == 0) call add_image(L, f%page, x, &
                         y + h + s%reflect_dist, w, h, s%image // reflected_fx(s), 0, 0)

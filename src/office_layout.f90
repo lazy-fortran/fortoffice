@@ -58,6 +58,9 @@ module office_layout
         real :: line_w = 0.0
         ! the fill's opacity (rectangles and paths; 1 opaque)
         real :: opacity = 1.0
+        ! text turned a quarter clockwise (90) or counterclockwise (270)
+        ! about its start
+        integer :: turn = 0
     end type item_t
 
     type, public :: page_t
@@ -2262,7 +2265,7 @@ contains
         type(flow_t) :: cf
         type(border_t) :: edge
         type(shape_t) :: framed
-        real :: x, y, w, h, top, used, room, dy, tb(4), cw, gap, shift, deepest
+        real :: x, y, w, h, top, used, room, dy, tb(4), cw, gap, shift, deepest, fx0, fy0, fw, fh, u, v
         integer :: first, j, drawn, quarter, l0, kk, col, i1
         drawn = L%n_items + 1
         call draw()
@@ -2365,8 +2368,20 @@ contains
             cf = f
             cf%paging = .false.
             ! the text in its geometry's text box, less the insets
+            ! turned text: laid out unturned in the frame turned at the origin,
+            ! then turned into place
+            fx0 = x
+            fy0 = y
+            fw = w
+            fh = h
+            if (s%text_turn == 90 .or. s%text_turn == 270) then
+                x = 0.0
+                y = 0.0
+                w = fh
+                h = fw
+            end if
             tb = [0.0, 0.0, w, h]
-            if (all(s%text_box >= 0)) tb = real(s%text_box) / 12700.0
+            if (all(s%text_box >= 0) .and. s%text_turn == 0) tb = real(s%text_box) / 12700.0
             cf%x0 = x + tb(1) + real(s%insets(1)) / 12700.0
             cf%width = max(1.0, tb(3) - tb(1) - real(s%insets(1) + s%insets(3)) / 12700.0)
             if (.not. s%wrap) cf%width = 10000.0
@@ -2436,6 +2451,35 @@ contains
             case (ANCHOR_BOTTOM); dy = room - used
             end select
             if (dy /= 0.0 .and. L%n_items >= first) call move_items(L, first, 0.0, dy, f%page)
+            if (s%text_turn == 90 .or. s%text_turn == 270) then
+                do j = first, L%n_items
+                    associate (it => L%items(j))
+                        u = it%x
+                        v = it%y
+                        if (s%text_turn == 90) then
+                            it%x = fx0 + fw - v
+                            it%y = fy0 + u
+                        else
+                            it%x = fx0 + v
+                            it%y = fy0 + fh - u
+                        end if
+                        if (it%kind == ITEM_TEXT) then
+                            it%turn = s%text_turn
+                        else
+                            ! a box (a highlight, a rule) turned with its corner
+                            u = it%w
+                            it%w = it%h
+                            it%h = u
+                            if (s%text_turn == 90) it%x = it%x - it%w
+                            if (s%text_turn == 270) it%y = it%y - it%h
+                        end if
+                    end associate
+                end do
+                x = fx0
+                y = fy0
+                w = fw
+                h = fh
+            end if
         end associate
     end subroutine draw
 

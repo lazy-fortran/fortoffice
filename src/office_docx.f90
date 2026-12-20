@@ -280,11 +280,11 @@ contains
             if (editing) then
                 call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color, it%opacity), &
                     bold=it%bold, italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, &
-                    scale=it%scale, anchor=int(it%para, int64) * 1048576_int64 + it%run, glyph=it%glyph)
+                    scale=it%scale, anchor=int(it%para, int64) * 1048576_int64 + it%run, glyph=it%glyph, turn=it%turn)
             else
                 call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color, it%opacity), &
                     bold=it%bold, italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, &
-                    scale=it%scale, glyph=it%glyph)
+                    scale=it%scale, glyph=it%glyph, turn=it%turn)
             end if
         case (ITEM_RECT)
             call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color, it%opacity))

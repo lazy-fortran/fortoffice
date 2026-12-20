@@ -153,7 +153,7 @@ module office_docx
         integer :: cm_top = 0, cm_left = 0
         type(canvas_view_t) :: cm_view
         type(place_t) :: cm_seen = place_t(-1, -1)
-        logical :: cm_focused = .false.
+        logical :: keys_taken = .false.
         logical :: markup = .false.     ! tracked changes and comments shown
         ! Items in page order: order(start(p):start(p + 1) - 1) are on page p.
         integer, allocatable :: order(:), start(:)
@@ -344,9 +344,9 @@ contains
             return
         end if
         ! the keys go to the pages from the start, typing at the text's start
-        if (.not. self%cm_focused) then
+        if (.not. self%keys_taken) then
             call ui_focus(id)
-            self%cm_focused = .true.
+            self%keys_taken = .true.
             if (self%focus%item == 0 .and. .not. (self%slides .or. self%odp .or. self%book)) &
                 call doc_end(self, -1, .false.)
         end if
@@ -402,9 +402,9 @@ contains
             in_cells = .true.
             call relayout(self)
         end if
-        if (.not. self%cm_focused) then
+        if (.not. self%keys_taken) then
             call ui_focus(id)
-            self%cm_focused = .true.
+            self%keys_taken = .true.
         end if
         call ui_cell_metrics(10.0, sx, sy)
         sx = max(sx, 1.0e-3)
@@ -3939,6 +3939,8 @@ contains
         real, intent(in) :: x0, y0
         real :: cx
         if (self%focus%item == 0) return
+        ! the caret shows where the keys go: not in pages without the focus
+        if (.not. self%pv%events%focused) return
         if (self%focus%item /= self%anchor%item .or. self%focus%byte /= self%anchor%byte) return
         if (self%focus_para /= self%anchor_para .or. self%focus_index /= self%anchor_index) return
         associate (it => self%lay%items(self%focus%item))

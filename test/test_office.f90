@@ -156,6 +156,7 @@ program test_office
     call check_pages_against_libreoffice()
     call check_window()
     call check_render_dark()
+    call check_render_blank()
     call check_show_effects()
     call check_show_morph()
     call check_slide_ops()
@@ -4430,6 +4431,26 @@ contains
             "the part of the picture on its slide")
         call check_show(dir // "/dark.pptx")
     end subroutine check_render_dark
+
+    subroutine check_render_blank()
+        !! A document of one empty paragraph rendered to PNG: a white page,
+        !! with no caret drawn at the text's start.
+        use office_render, only: render_pages
+        use fortimg, only: png_decode
+        type(image_t) :: img
+        type(status_t) :: st
+        integer(int8), allocatable :: bytes(:)
+        integer :: n, ios
+        call write_file(dir // "/blank_page.docx", docx(para(""), "Mono"), st)
+        call execute_command_line("mkdir -p " // dir // "/blank_page", exitstat=ios)
+        call render_pages(dir // "/blank_page.docx", dir // "/blank_page", 72.0, n, st)
+        call check(st%ok() .and. n == 1, "an empty document renders: " // st%message)
+        if (.not. st%ok()) return
+        call read_file(dir // "/blank_page/page-1.png", bytes, st)
+        call png_decode(bytes, img, ios)
+        if (ios /= 0) return
+        call check(all(img%pixels(1:3, :, :) == -1_int8), "an empty page renders white, without a caret")
+    end subroutine check_render_blank
 
     subroutine check_render_ellipse()
         !! A red ellipse of 4 by 2 inches at (1, 1) inch, rendered at 72

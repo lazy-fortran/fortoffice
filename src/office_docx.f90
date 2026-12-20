@@ -31,7 +31,7 @@ module office_docx
     use fortui_layout, only: layout_available
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
-    use office_grid, only: grid_t, grid_view, grid_cell_text, grid_range, GRID_COMMIT, GRID_CLEAR
+    use office_grid, only: grid_t, grid_view, grid_cell_text, grid_range, GRID_COMMIT, GRID_CLEAR, GRID_FILTER
     use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, ITEM_CELL, &
         ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
     use office_anim, only: look_t, effect_look, effect_end, filter_rects, recolour
@@ -2113,7 +2113,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(66))
+        allocate (cmds(69))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -2215,6 +2215,14 @@ contains
         cmds(64) = command_t(id="edit.delete_slide", label="Delete slide")
         cmds(65) = command_t(id="edit.slide_up", label="Move slide up")
         cmds(66) = command_t(id="edit.slide_down", label="Move slide down")
+        ! a workbook's grid: panes frozen at the active cell, filter buttons on
+        ! the data around it, and the printed pages instead of the grid
+        cmds(67) = command_t(id="view.freeze_panes", label="Freeze panes")
+        cmds(67)%enabled = self%book .and. .not. self%odf .and. .not. self%pages
+        cmds(68) = command_t(id="edit.filter", label="Filter")
+        cmds(68)%enabled = self%book .and. .not. self%odf .and. .not. self%pages
+        cmds(69) = command_t(id="view.page_layout", label="Page layout")
+        cmds(69)%enabled = self%book
         cmds(62:66)%enabled = self%slides .and. .not. self%showing
         cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0 .or. self%slides
@@ -2314,6 +2322,13 @@ contains
             self%show_from = 0
             self%show_page = size(self%show%pages)
             self%show_start = -1.0d0
+        case ("view.freeze_panes")
+            ! again where the panes are frozen: unfrozen
+            call book_freeze(self)
+        case ("edit.filter")
+            call book_filter(self)
+        case ("view.page_layout")
+            self%pages = .not. self%pages
         case ("show.end")
             self%showing = .false.
             ! the editor at the slide the show ended on, as PowerPoint
@@ -4651,7 +4666,7 @@ contains
         !! the grid's edits written into the cells, each one undo step.
         class(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: id
-        integer :: action, r1, c1, r2, c2, r, c, k, before(3)
+        integer :: action, r1, c1, r2, c2, r, c, k, before(3), f(4)
         character(len=:), allocatable :: text
         type(status_t) :: st
         real :: h
@@ -4676,6 +4691,19 @@ contains
         case (GRID_COMMIT)
             call sheet_set_cell(self, self%grid%sheet, self%grid%edit_row, self%grid%edit_col, text, st)
             if (.not. st%ok()) self%message = st%message
+        case (GRID_FILTER)
+            ! the filter range: the sheet's, else the one switched on
+            if (self%odf) then
+                f = self%odt%sheets(self%grid%sheet)%filter
+            else
+                f = self%xlsx%sheets(self%grid%sheet)%filter
+            end if
+            if (f(1) == 0) f = self%grid%filter
+            ! the buttons stay while the filter is on, also when it hides nothing
+            self%grid%filter = f
+            call sheet_filter(self, self%grid%sheet, f(1), f(2), f(3), f(4), self%grid%drop_col, text, st)
+            if (.not. st%ok()) self%message = st%message
+            self%grid%drop_col = 0
         case (GRID_CLEAR)
             call grid_range(self%grid, r1, c1, r2, c2)
             do r = r1, r2
@@ -4754,6 +4782,92 @@ contains
             end if
         end function clean
     end function docx_kind_sheet_status
+
+    subroutine book_freeze(self)
+        !! The rows above and the columns left of the active cell frozen, or
+        !! the panes unfrozen when they are frozen already.
+        class(docx_kind_t), intent(inout) :: self
+        type(status_t) :: st
+        integer :: row, col
+        row = self%grid%row
+        col = self%grid%col
+        associate (sh => self%xlsx%sheets(self%grid%sheet))
+            if (sh%freeze_rows > 0 .or. sh%freeze_cols > 0) then
+                row = 1
+                col = 1
+            end if
+        end associate
+        call sheet_freeze(self, self%grid%sheet, row, col, st)
+        if (.not. st%ok()) self%message = st%message
+    end subroutine book_freeze
+
+    subroutine book_filter(self)
+        !! Filter buttons on the block of data around the active cell, its
+        !! first row as headings, or the filter taken away when there is one.
+        class(docx_kind_t), intent(inout) :: self
+        type(status_t) :: st
+        integer :: f(4), r1, c1, r2, c2
+        f = self%xlsx%sheets(self%grid%sheet)%filter
+        if (f(1) > 0 .or. self%grid%filter(1) > 0) then
+            if (f(1) == 0) f = self%grid%filter
+            call sheet_filter(self, self%grid%sheet, f(1), f(2), f(3), f(4), f(2), "", st)
+            self%grid%filter = 0
+            return
+        end if
+        call data_block(self%xlsx%sheets(self%grid%sheet), self%grid%row, self%grid%col, r1, c1, r2, c2)
+        self%grid%filter = [r1, c1, r2, c2]
+    end subroutine book_filter
+
+    subroutine data_block(sh, row, col, r1, c1, r2, c2)
+        !! The block of filled cells around (row, col), grown while a row or
+        !! column next to it (corners included) holds a cell: Excel's
+        !! current region, bounded by empty rows and columns.
+        type(sheet_t), intent(in) :: sh
+        integer, intent(in) :: row, col
+        integer, intent(out) :: r1, c1, r2, c2
+        logical :: grew
+        r1 = row
+        r2 = row
+        c1 = col
+        c2 = col
+        do
+            grew = .false.
+            ! a row or column next to the block, its corners included
+            if (r1 > 1 .and. filled(r1 - 1, r1 - 1, max(1, c1 - 1), c2 + 1)) then
+                r1 = r1 - 1
+                grew = .true.
+            end if
+            if (filled(r2 + 1, r2 + 1, max(1, c1 - 1), c2 + 1)) then
+                r2 = r2 + 1
+                grew = .true.
+            end if
+            if (c1 > 1 .and. filled(max(1, r1 - 1), r2 + 1, c1 - 1, c1 - 1)) then
+                c1 = c1 - 1
+                grew = .true.
+            end if
+            if (filled(max(1, r1 - 1), r2 + 1, c2 + 1, c2 + 1)) then
+                c2 = c2 + 1
+                grew = .true.
+            end if
+            if (.not. grew) exit
+        end do
+    contains
+        logical function filled(ra, rb, ca, cb)
+            integer, intent(in) :: ra, rb, ca, cb
+            integer :: j
+            filled = .false.
+            do j = 1, sh%n_cells
+                associate (c => sh%cells(j))
+                    if (c%row < ra .or. c%row > rb .or. c%col < ca .or. c%col > cb) cycle
+                    if (.not. allocated(c%text)) cycle
+                    if (len(c%text) > 0) then
+                        filled = .true.
+                        return
+                    end if
+                end associate
+            end do
+        end function filled
+    end subroutine data_block
 
     integer function n_sheets(self) result(n)
         class(docx_kind_t), intent(in) :: self

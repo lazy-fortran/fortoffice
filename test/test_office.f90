@@ -76,7 +76,7 @@ program test_office
     use fortimg, only: image_t, png_encode
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
-    use office_docx, only: docx_kind_headings, docx_kind_go_para
+    use office_docx, only: docx_kind_headings, docx_kind_go_para, sheet_set_cell
     use fortdoc, only: doc_para_text, doc_body_paras, ALIGN_CENTER, doc_diff
     use fortodf, only: odt_t, odt_open_file
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
@@ -2369,6 +2369,40 @@ contains
         call check(cell_shown(k, 2, 2) == "", "Delete clears it")
         call k%run("edit.undo", st)
         call check(cell_shown(k, 2, 2) == "42", "and undo brings it back")
+        ! B2 again (A1 1, B2 42): panes frozen at B2 and unfrozen again
+        k%grid%row = 2
+        k%grid%col = 2
+        call k%run("view.freeze_panes", st)
+        call check(k%xlsx%sheets(1)%freeze_rows == 1 .and. k%xlsx%sheets(1)%freeze_cols == 1, &
+            "panes frozen above and left of B2")
+        call k%run("view.freeze_panes", st)
+        call check(k%xlsx%sheets(1)%freeze_rows == 0 .and. k%xlsx%sheets(1)%freeze_cols == 0, &
+            "and unfrozen")
+        ! Filter on the data around A1 (with B3 7: A1 to B3, row 1 the
+        ! headings); in column B's list "42", which hides row 3
+        call sheet_set_cell(k, 1, 3, 2, "7", st)
+        k%grid%row = 1
+        k%grid%col = 1
+        call k%run("edit.filter", st)
+        call check(all(k%grid%filter == [1, 1, 3, 2]), "filter buttons on the data around A1")
+        call view_frames(k)
+        ! column B's button at B1's right, and the list's "(Show all)" first
+        call ui_inject_pointer(cx + (34.0 + 48.0 + 48.0 - 6.5) * zoom, cy + (15.0 + 7.5) * zoom, .true.)
+        call view_frames(k)
+        call ui_inject_pointer(cx + (34.0 + 48.0 + 48.0 - 6.5) * zoom, cy + (15.0 + 7.5) * zoom, .false.)
+        call view_frames(k)
+        call check(k%grid%drop_col == 2, "its button opens column B's list")
+        if (k%grid%drop_col == 2) call check(size(k%grid%drop_items) == 3, "of (Show all), 7 and 42")
+        ! the third entry, 42 (numbers in order: 7, 42)
+        call ui_inject_pointer(cx + (34.0 + 48.0 + 10.0) * zoom, cy + (15.0 + 15.0 + 30.0 + 7.5) * zoom, .true.)
+        call view_frames(k)
+        call ui_inject_pointer(cx + (34.0 + 48.0 + 10.0) * zoom, cy + (15.0 + 15.0 + 30.0 + 7.5) * zoom, .false.)
+        call view_frames(k)
+        call check(all(k%xlsx%sheets(1)%filter == [1, 1, 3, 2]), "42 chosen: the sheet filtered")
+        if (allocated(k%xlsx%sheets(1)%row_hidden)) then
+            if (size(k%xlsx%sheets(1)%row_hidden) >= 3) call check(k%xlsx%sheets(1)%row_hidden(3) .and. &
+                .not. k%xlsx%sheets(1)%row_hidden(2), "row 3 (7) hidden, row 2 (42) shown")
+        end if
         call ui_shutdown()
     end subroutine check_sheet_grid
 

@@ -41,11 +41,13 @@
             <array>
                 <string>org.openxmlformats.wordprocessingml.document</string>
                 <string>org.oasis-open.opendocument.text</string>
+                <string>com.microsoft.word.doc</string>
             </array>
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>docx</string>
                 <string>odt</string>
+                <string>doc</string>
             </array>
         </dict>
         <dict>
@@ -59,11 +61,13 @@
             <array>
                 <string>org.openxmlformats.presentationml.presentation</string>
                 <string>org.oasis-open.opendocument.presentation</string>
+                <string>com.microsoft.powerpoint.ppt</string>
             </array>
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>pptx</string>
                 <string>odp</string>
+                <string>ppt</string>
             </array>
         </dict>
         <dict>
@@ -77,11 +81,13 @@
             <array>
                 <string>org.openxmlformats.spreadsheetml.sheet</string>
                 <string>org.oasis-open.opendocument.spreadsheet</string>
+                <string>com.microsoft.excel.xls</string>
             </array>
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>xlsx</string>
                 <string>ods</string>
+                <string>xls</string>
             </array>
         </dict>
         <dict>
@@ -95,6 +101,7 @@
             <array>
                 <string>docx</string>
                 <string>odt</string>
+                <string>doc</string>
             </array>
         </dict>
         <dict>
@@ -108,6 +115,7 @@
             <array>
                 <string>pptx</string>
                 <string>odp</string>
+                <string>ppt</string>
             </array>
         </dict>
         <dict>
@@ -121,6 +129,7 @@
             <array>
                 <string>xlsx</string>
                 <string>ods</string>
+                <string>xls</string>
             </array>
         </dict>
     </array>

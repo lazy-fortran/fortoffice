@@ -33,8 +33,11 @@ contains
         integer :: stat, w, h, k, frame, pw, ph, inset, k0, k1
         n = 0
         call doc%open(path, st)
-        ! the pages as printed: no marks of the editor
+        ! the pages as printed: no marks of the editor, a workbook's printed
+        ! pages rather than its grid
         doc%spelling = .false.
+        doc%pages = .true.
+        doc%printing = .true.
         if (.not. st%ok()) return
         zoom = dpi / 72.0
         pw = ceiling(maxval(doc%lay%pages(:)%w) * zoom)

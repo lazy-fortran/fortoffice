@@ -27,6 +27,9 @@ LaTeX, Typst and Markdown, as in [LyX](https://www.lyx.org/) and
 - **Spreadsheets** (`.xlsx`, `.ods`): view, edit cells (text, numbers and
   formulas, calculated as you type with
   [fortsheet](https://github.com/lazy-fortran/fortsheet)), and print.
+- **Office 97-2003 files** (`.doc`, `.ppt`, `.xls`): open as their newer
+  counterparts through [fortmsbin](https://github.com/lazy-fortran/fortmsbin)
+  and save as `.docx`, `.pptx` or `.xlsx` next to the original.
 - **Every format**: print and export to PDF.
 - **Looks**: a classic and a modern theme.
 - **Forty**: ask in plain words, and Forty finds, edits and checks for you.

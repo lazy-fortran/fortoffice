@@ -71,8 +71,9 @@ program fortoffice
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;" // &
                 "application/vnd.oasis.opendocument.text;" // &
                 "application/vnd.oasis.opendocument.presentation;" // &
-                "application/vnd.oasis.opendocument.spreadsheet", &
-                "docx;dotx;pptx;xlsx;odt;odp;ods", "Office;WordProcessor;Presentation;Spreadsheet")) then
+                "application/vnd.oasis.opendocument.spreadsheet;" // &
+                "application/msword;application/vnd.ms-powerpoint;application/vnd.ms-excel", &
+                "docx;dotx;pptx;xlsx;odt;odp;ods;doc;ppt;xls", "Office;WordProcessor;Presentation;Spreadsheet")) then
                 print '(a)', "fortoffice is listed under Open With for documents, presentations and workbooks"
                 stop
             end if

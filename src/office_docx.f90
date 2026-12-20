@@ -5,7 +5,7 @@ module office_docx
     !! for texts typing and formatting through fortdoc's format-independent
     !! editing interface, after each of which the text is laid out again.
     use iso_fortran_env, only: int8, int32, int64
-    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file
+    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file, write_file
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
     use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell, ods_insert
@@ -37,6 +37,7 @@ module office_docx
         ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
     use office_anim, only: look_t, effect_look, effect_end, filter_rects, recolour
     use office_measure, only: ui_measurer_t, in_cells, CELL_W, CELL_H
+    use fortmsbin, only: cfb_is, doc_to_docx, xls_to_xlsx, ppt_to_pptx
     use office_cells, only: cell_map_t, cell_map, cell_paint, cell_mark
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
@@ -154,6 +155,8 @@ module office_docx
         type(canvas_view_t) :: cm_view
         type(place_t) :: cm_seen = place_t(-1, -1)
         logical :: keys_taken = .false.
+        ! pages drawn to be printed or rendered: no editing bars over them
+        logical :: printing = .false.
         logical :: markup = .false.     ! tracked changes and comments shown
         ! Items in page order: order(start(p):start(p + 1) - 1) are on page p.
         integer, allocatable :: order(:), start(:)
@@ -207,7 +210,7 @@ contains
         allocate (docx_kind_t :: k)
     end subroutine make_docx_kind
 
-    subroutine docx_kind_open(self, path, st)
+    recursive subroutine docx_kind_open(self, path, st)
         class(docx_kind_t), intent(inout) :: self
         character(*), intent(in) :: path
         type(status_t), intent(out) :: st
@@ -215,6 +218,10 @@ contains
         type(docx_t) :: word
         type(odt_t) :: odt
         type(pptx_t) :: deck
+        if (ends_with(path, ".doc") .or. ends_with(path, ".xls") .or. ends_with(path, ".ppt")) then
+            call open_legacy(self, path, st)
+            return
+        end if
         self%path = path
         self%odf = .false.
         ! a deck or workbook has no text model; one of an earlier file goes
@@ -287,6 +294,52 @@ contains
         self%pv = page_view_t()
     end subroutine docx_kind_open
 
+    recursive subroutine open_legacy(self, path, st)
+        !! An Office 97-2003 file opened as its Office Open XML counterpart
+        !! (fortmsbin), which saving writes next to it: report.doc as
+        !! report.docx, or report (converted).docx where that exists.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: path
+        type(status_t), intent(out) :: st
+        integer(int8), allocatable :: bytes(:), out(:)
+        character(len=:), allocatable :: ext, tmp, target
+        character(len=512) :: dir
+        integer :: n, u, ios
+        logical :: there
+        call read_file(path, bytes, st)
+        if (.not. st%ok()) return
+        if (.not. cfb_is(bytes)) then
+            st = status_fail(STD_ERR_FORMAT, path // " is not an Office 97-2003 file")
+            return
+        end if
+        ext = path(len(path) - 2:)
+        if (ends_with(path, ".doc")) then
+            call doc_to_docx(bytes, out, st)
+        else if (ends_with(path, ".xls")) then
+            call xls_to_xlsx(bytes, out, st)
+        else
+            call ppt_to_pptx(bytes, out, st)
+        end if
+        if (.not. st%ok()) return
+        ! the converted file in the temporary folder, opened as usual
+        call get_environment_variable("TMPDIR", dir, n)
+        if (n == 0) call get_environment_variable("TEMP", dir, n)
+        if (n == 0) dir = "/tmp"
+        tmp = trim(dir) // "/fortoffice-" // path(index(path, "/", back=.true.) + 1:) // "x"
+        call write_file(tmp, out, st)
+        if (.not. st%ok()) return
+        call docx_kind_open(self, tmp, st)
+        open (newunit=u, file=tmp, status="old", iostat=ios)
+        if (ios == 0) close (u, status="delete")
+        if (.not. st%ok()) return
+        target = path // "x"
+        inquire (file=target, exist=there)
+        if (there) target = path(1:len(path) - 4) // " (converted)." // ext // "x"
+        self%path = target
+        self%modified = .true.
+        self%message = "An Office 97-2003 file: saving writes " // target
+    end subroutine open_legacy
+
     subroutine sort_items(self)
         !! Items grouped by page, in their order within a page (counting sort).
         class(docx_kind_t), intent(inout) :: self
@@ -332,7 +385,7 @@ contains
             call show_view(self, id == "audience")
             return
         end if
-        if (self%book) call cell_bar(self)
+        if (self%book .and. .not. self%printing) call cell_bar(self)
         if (self%book .and. .not. self%pages) then
             call sheet_grid(self, id)
             call page_menu(self)

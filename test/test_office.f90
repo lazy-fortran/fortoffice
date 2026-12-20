@@ -145,6 +145,7 @@ program test_office
     call check_prefs()
     call check_markup()
     call check_table_pages()
+    call check_terminal_cells()
     call check_cli()
     call check_east_asian_lines()
     call check_outline()
@@ -3443,6 +3444,59 @@ contains
         call check(all(head_pages == 1), "the header row repeats on the second page")
         call check(all(long_pages == 1) .and. lines == 80, "the long row splits between lines")
     end subroutine check_table_pages
+
+    subroutine check_terminal_cells()
+        !! A document measured as a terminal shows it: a character a column, a
+        !! paragraph's lines on consecutive rows from column 0 and no wider than
+        !! the text's 78 columns, and a numbered rule before the second page.
+        use office_measure, only: ui_measurer_t, in_cells
+        use office_cells, only: cell_map_t, cell_map, cell_paint
+        use iso_fortran_env, only: int32
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        type(status_t) :: st
+        type(ui_measurer_t) :: m
+        type(cell_map_t) :: map
+        character(len=:), allocatable :: long
+        integer(int32), allocatable :: cp(:), fg(:), bg(:), at(:)
+        integer :: i, k, lo, hi, widest, last_row, nr
+        long = ""
+        do k = 1, 40
+            long = long // "abcd "
+        end do
+        call docx_open(docx(para(long) // para("next") // '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' // &
+            para("last"), "Mono"), d, st)
+        call check(st%ok(), "the terminal's document opens")
+        in_cells = .true.
+        call layout_document(d, m, lay)
+        in_cells = .false.
+        call cell_map(lay, map)
+        lo = huge(1)
+        hi = 0
+        widest = 0
+        last_row = 0
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                if (it%kind /= ITEM_TEXT) cycle
+                if (index(it%text, "abcd") > 0) then
+                    lo = min(lo, map%row(i))
+                    hi = max(hi, map%row(i))
+                    widest = max(widest, map%col(i) + len_trim(it%text))
+                    if (map%row(i) == lo) call check(map%col(i) >= 0, "a line starts at or after column 0")
+                end if
+                if (it%text == "last") last_row = map%row(i)
+            end associate
+        end do
+        call check(hi - lo == 2, "200 characters in 78 columns: three lines on consecutive rows")
+        call check(widest <= 78 .and. widest >= 70, "a terminal line as wide as the text's columns")
+        call check(last_row > 0, "the second page's text has a row")
+        if (last_row > 0) call check(any(map%row_page(1:last_row) == -2), "a rule before the second page")
+        nr = map%rows
+        allocate (cp(80 * nr), fg(80 * nr), bg(80 * nr), at(80 * nr))
+        call cell_paint(lay, map, 0, 0, 80, nr, cp, fg, bg, at)
+        call check(cp((lo - 1) * 80 + 1) == iachar("a") .and. cp((lo - 1) * 80 + 5) == iachar(" "), &
+            "the first line's characters in its cells")
+    end subroutine check_terminal_cells
 
     subroutine check_lists_tables_breaks()
         type(docx_t) :: d

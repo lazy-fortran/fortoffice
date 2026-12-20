@@ -192,7 +192,8 @@ contains
         type(office_window_t), intent(inout) :: w
         if (w%forty_ready) return
         w%forty_ready = .true.
-        w%forty%shown = setting_forty("shown", "yes") /= "no"
+        ! a terminal has no room beside the text for him
+        w%forty%shown = setting_forty("shown", trim(merge("no ", "yes", trim(ui_get_backend()) == "tui"))) /= "no"
         w%api = setting_get("api", "on") == "on"
         select case (setting_forty("cheek", "playful"))
         case ("calm"); call forty_set_cheek(w%forty, 0)
@@ -1323,6 +1324,11 @@ contains
             else if (d%slides .or. d%odp) then
                 write (line, '(a, i0, a, i0, a, i0, a)') "Slide ", d%pv%page, " of ", d%pv%count, "    ", &
                     nint(100.0 * d%pv%zoom * 72.0 / 96.0), " %"
+                ! a terminal shows no zoom
+                if (trim(ui_get_backend()) == "tui") line = line(1:index(line, "    ") - 1)
+            else if (trim(ui_get_backend()) == "tui") then
+                write (line, '(a, i0, a, i0, a, i0, a)') "Page ", d%pv%page, " of ", d%pv%count, "    ", &
+                    d%words, " words"
             else
                 write (line, '(a, i0, a, i0, a, i0, a, i0, a)') "Page ", d%pv%page, " of ", d%pv%count, "    ", &
                     d%words, " words    ", nint(100.0 * d%pv%zoom * 72.0 / 96.0), " %"

@@ -3336,7 +3336,8 @@ contains
         associate (it => self%lay%items(at%item))
             if (at%byte > 0) &
                 dx = self%m%advance(trim(it%family), it%bold, it%italic, it%size, &
-                    it%text(1:min(at%byte, len(it%text))), it%kern) * it%scale
+                    it%text(1:min(at%byte, len(it%text))), it%kern) &
+                        * it%scale / self%m%stretch(trim(it%family), it%bold)
             if (at%item == self%focus%item .and. at%byte == self%focus%byte .and. &
                 self%focus_para == it%para .and. self%focus_para > 0) then
                 base = edit_of_index(self, at)
@@ -3355,9 +3356,11 @@ contains
                         end do
                         if (all_spaces) then
                             if (self%focus_index > base) then
-                                dx = dx + self%m%advance(trim(it%family), it%bold, it%italic, it%size, span) * it%scale
+                                dx = dx + self%m%advance(trim(it%family), it%bold, it%italic, it%size, span) &
+                                    * it%scale / self%m%stretch(trim(it%family), it%bold)
                             else
-                                dx = dx - self%m%advance(trim(it%family), it%bold, it%italic, it%size, span) * it%scale
+                                dx = dx - self%m%advance(trim(it%family), it%bold, it%italic, it%size, span) &
+                                    * it%scale / self%m%stretch(trim(it%family), it%bold)
                             end if
                         end if
                     end if

@@ -9,6 +9,12 @@ module fixed_measure_m
         procedure :: metrics => fixed_metrics
         procedure :: has_family => fixed_has
     end type fixed_t
+    ! "Narrowed" drawn by a stand-in scaled to 0.9 of its width
+    type, extends(fixed_t) :: narrowed_t
+    contains
+        procedure :: advance => narrowed_advance
+        procedure :: stretch => narrowed_stretch
+    end type narrowed_t
 contains
     real function fixed_advance(self, family, bold, italic, size, text, kern) result(w)
         class(fixed_t), intent(inout) :: self
@@ -35,6 +41,21 @@ contains
         ! Symbol rises above the others, as on Windows
         if (family == "Symbol") ascent = 1.1 * size
     end subroutine fixed_metrics
+    real function narrowed_advance(self, family, bold, italic, size, text, kern) result(w)
+        class(narrowed_t), intent(inout) :: self
+        character(*), intent(in) :: family, text
+        logical, intent(in) :: bold, italic
+        real, intent(in) :: size
+        logical, intent(in), optional :: kern
+        w = 0.5 * size * len(text) * self%stretch(family, bold)
+    end function narrowed_advance
+    real function narrowed_stretch(self, family, bold) result(s)
+        class(narrowed_t), intent(inout) :: self
+        character(*), intent(in) :: family
+        logical, intent(in) :: bold
+        s = 1.0
+        if (family == "Narrowed" .and. .not. bold) s = 0.9
+    end function narrowed_stretch
 end module fixed_measure_m
 
 program test_office
@@ -66,7 +87,7 @@ program test_office
     use office_cli, only: docx_command
     use office_prefs, only: prefs_use_dir
     use office_measure, only: ui_measurer_t
-    use fixed_measure_m, only: fixed_t
+    use fixed_measure_m, only: fixed_t, narrowed_t
     implicit none
     integer :: failures = 0
     character(len=:), allocatable :: dir
@@ -101,6 +122,7 @@ program test_office
     call check_slide_gradients()
     call check_slide_table_rows()
     call check_slide_equation_lines()
+    call check_stand_in_width()
     call check_media_player()
     call check_slide_justify()
     call check_turned_shapes()
@@ -1585,6 +1607,39 @@ contains
             if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "after") y = lay%items(i)%y
         end do
     end function text_below_equation
+
+    subroutine check_stand_in_width()
+        !! Text in a family drawn by a stand-in scaled to 0.9 of its width:
+        !! the item as wide as measured and its glyphs drawn at that scale.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, SHAPE_RECT, BLOCK_PARA, doc_add_shape, doc_add_para, doc_add_run, &
+            doc_add_block, pprops_t, rprops_t
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(narrowed_t) :: m
+        type(rprops_t) :: rp
+        integer :: sh, p, r, i, found
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=0_8, y=0_8, cx=914400_8 * 4, cy=914400_8, insets=0_8))
+        rp = rprops_t(size=20)
+        rp%font = "Narrowed"
+        p = doc_add_para(d, pprops_t(space_before=0, space_after=0), rp)
+        r = doc_add_run(d, RUN_TEXT, "abcd", rp)
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        allocate (d%slides(1), d%sections(0), d%body(0))
+        d%slides(1)%shapes = [sh]
+        call layout_slides(d, m, lay)
+        found = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT .or. lay%items(i)%text /= "abcd") cycle
+            found = found + 1
+            call check(abs(lay%items(i)%w - 0.9 * 0.5 * 10.0 * 4) < 1.0e-4, "a stand-in's text as wide as measured")
+            call check(abs(lay%items(i)%scale - 0.9) < 1.0e-6, "a stand-in's glyphs drawn at its width's scale")
+        end do
+        call check(found == 1, "the stand-in's text laid out")
+    end subroutine check_stand_in_width
 
     subroutine check_shadows()
         !! A white box casting a half-transparent black shadow 4 pt to the

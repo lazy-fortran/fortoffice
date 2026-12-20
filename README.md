@@ -42,7 +42,20 @@ fpm install
 fortoffice report.docx
 ```
 
-On macOS, `packaging/macos/build_app.sh --install` builds an app bundle.
+On macOS, with [Homebrew](https://brew.sh/), this builds the app into
+`/Applications`:
+
+```sh
+brew install gcc fpm
+packaging/macos/build_app.sh --install
+```
+
+Documents in Calibri or Cambria need those fonts, which come with Microsoft
+Office, or the free fonts of the same widths:
+
+```sh
+brew install --cask font-carlito font-caladea
+```
 
 Videos and sounds play through the [FFmpeg](https://ffmpeg.org/) programs
 `ffmpeg` and `ffplay` where they are installed; without them a video shows its

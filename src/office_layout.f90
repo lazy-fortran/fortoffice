@@ -345,7 +345,7 @@ contains
                     first = L%n_items + 1
                     ! the author's name, then the comment's paragraphs
                     call add_text(L, p, page_w(p) + PAD + 4.0, top + 4.0 + 8.0, 0.0, 8.0, &
-                        text_family(d, m, rp), rp, trim(d%comments(k)%author), 0, 0, 0)
+                        text_family(d, m, rp), rp, trim(d%comments(k)%author), 0, 0, 0, m=m)
                     nf = flow_t()
                     nf%paging = .false.
                     nf%page = p
@@ -1935,7 +1935,7 @@ contains
                     case (2); x = (sh%page_w - w) / 2
                     case default; x = sh%page_w - sh%margins(2) - w
                     end select
-                    if (k > a) call add_text(L, page, x, base, w, pt, family, rp, part(j)%s(a:k - 1), 0, 0, 0)
+                    if (k > a) call add_text(L, page, x, base, w, pt, family, rp, part(j)%s(a:k - 1), 0, 0, 0, m=m)
                     base = base + lh
                     a = k + 1
                 end do
@@ -2195,12 +2195,12 @@ contains
             end if
             select case (align)
             case (HALIGN_RIGHT)
-                call add_text(L, page, x + w - pad - tw_, base, tw_, size, family, rp, text, 0, 0, 0)
+                call add_text(L, page, x + w - pad - tw_, base, tw_, size, family, rp, text, 0, 0, 0, m=m)
             case (HALIGN_CENTER)
-                call add_text(L, page, x + (w - tw_) / 2, base, tw_, size, family, rp, text, 0, 0, 0)
+                call add_text(L, page, x + (w - tw_) / 2, base, tw_, size, family, rp, text, 0, 0, 0, m=m)
             case default
                 call add_text(L, page, x + pad + d%cell_styles(st2)%indent * 9.0 * scale, base, tw_, size, &
-                    family, rp, text, 0, 0, 0)
+                    family, rp, text, 0, 0, 0, m=m)
             end select
         end subroutine cell_text
 
@@ -2231,11 +2231,11 @@ contains
                 if (base - asc > y + h) exit
                 select case (align)
                 case (HALIGN_RIGHT)
-                    call add_text(L, page, x + w - lw, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0)
+                    call add_text(L, page, x + w - lw, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0, m=m)
                 case (HALIGN_CENTER)
-                    call add_text(L, page, x + (w - lw) / 2, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0)
+                    call add_text(L, page, x + (w - lw) / 2, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0, m=m)
                 case default
-                    call add_text(L, page, x, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0)
+                    call add_text(L, page, x, base, lw, size, family, rp, text(a:b - 1), 0, 0, 0, m=m)
                 end select
                 base = base + lh
                 a = b + 1
@@ -3614,7 +3614,7 @@ contains
             end do
             w = m%advance(family, rp%bold == 1, rp%italic == 1, p%size, p%text(i:next - 1)) * char_scale(rp)
             call add_text(L, page, cx, y, w, p%size, family, rp, p%text(i:next - 1), k, p%run, &
-                p%offset + i - 1)
+                p%offset + i - 1, m=m)
             cx = cx + w + tw(rp%spacing)
             i = next
         end do
@@ -3686,7 +3686,7 @@ contains
             f%x0 + label_left(d, k, label_w) >= f%clip_left - 0.5) then
             associate (lr => d%paras(k)%label_rp)
                 call add_text(L, f%page, f%x0 + label_left(d, k, label_w), base, label_w, font_size(lr), &
-                    text_family(d, m, lr), lr, d%paras(k)%label, k, 0, 0)
+                    text_family(d, m, lr), lr, d%paras(k)%label, k, 0, 0, m=m)
             end associate
         end if
         ! a line without visible items (an empty or spaces-only paragraph) holds
@@ -3709,7 +3709,7 @@ contains
             anchor_rp = d%paras(k)%mark
             if (caret_run > 0) anchor_rp = d%runs(caret_run)%rp
             call add_text(L, f%page, x, base, 0.0, font_size(anchor_rp), &
-                text_family(d, m, anchor_rp), anchor_rp, "", k, 0, 0)
+                text_family(d, m, anchor_rp), anchor_rp, "", k, 0, 0, m=m)
         end if
         do i = first, last
             associate (p => pieces(i))
@@ -3744,10 +3744,10 @@ contains
                                 call spaced_text(d, m, L, f%page, x, base + p%shift, p, shown, owner(p, k))
                             else
                                 call add_text(L, f%page, x, base + p%shift, p%w - p%hyphen_w, p%size, &
-                                    piece_family(d, m, p, r%rp), shown, p%text, owner(p, k), p%run, p%offset)
+                                    piece_family(d, m, p, r%rp), shown, p%text, owner(p, k), p%run, p%offset, m=m)
                                 if (p%hyphen_w > 0.0) call add_text(L, f%page, x + p%w - p%hyphen_w, &
                                     base + p%shift, p%hyphen_w, p%size, text_family(d, m, r%rp), shown, "-", &
-                                    owner(p, k), 0, 0)
+                                    owner(p, k), 0, 0, m=m)
                             end if
                         end associate
                     end if
@@ -3834,7 +3834,7 @@ contains
         n = floor((x1 - 0.5 * cw) / cw) - ceiling((x0 + 0.5 * cw) / cw)
         if (n < 1) return
         call add_text(L, page, cw * ceiling((x0 + 0.5 * cw) / cw), base, n * cw, size, family, rp, &
-            repeat(ch, n), para, 0, 0)
+            repeat(ch, n), para, 0, 0, m=m)
     end subroutine tab_leader
 
     subroutine visual_order(L, first, a, b, rtl_para)
@@ -4936,13 +4936,14 @@ contains
         if (rp%kern /= UNSET .and. rp%kern > 0) kerned = 2.0 * size >= real(rp%kern) - 0.01
     end function kerned
 
-    recursive subroutine add_text(L, page, x, y, w, size, family, rp, text, para, run, offset, glyph)
+    recursive subroutine add_text(L, page, x, y, w, size, family, rp, text, para, run, offset, glyph, m)
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: page, para, run, offset
         real, intent(in) :: x, y, w, size
         character(*), intent(in) :: family, text
         type(rprops_t), intent(in) :: rp
         integer, intent(in), optional :: glyph
+        class(measurer_t), intent(inout), optional :: m
         integer :: i
         type(rprops_t) :: shade
         if (rp%shadow /= UNSET .and. rp%shadow >= 0) then
@@ -4953,7 +4954,7 @@ contains
             shade%underline = 0
             shade%strike = 0
             call add_text(L, page, x + rp%shadow_dx / 100.0, y + rp%shadow_dy / 100.0, w, size, family, shade, &
-                text, para, 0, offset, glyph)
+                text, para, 0, offset, glyph, m)
             L%items(L%n_items)%opacity = rp%shadow_alpha / 100000.0
         end if
         i = new_item(L)
@@ -4971,6 +4972,8 @@ contains
             it%strike = rp%strike == 1
             it%kern = kerned(rp, size)
             it%scale = char_scale(rp)
+            ! a stand-in drawn as wide as the family it stands for
+            if (present(m)) it%scale = it%scale * m%stretch(family, rp%bold == 1)
             it%color = 0
             if (rp%color /= UNSET .and. rp%color >= 0) it%color = rp%color
             it%text = text

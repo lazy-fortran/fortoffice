@@ -106,6 +106,8 @@ module office_layout
         ! and whether its show starts again after the last slide
         real, allocatable :: boxes(:, :)
         logical :: loop = .false.
+        ! each shape's name, which a morph transition matches across slides
+        character(len=64), allocatable :: names(:)
         ! Image parts in order of first use; items refer to them by index.
         character(len=256), allocatable :: images(:)
         integer :: n_images = 0
@@ -2251,9 +2253,10 @@ contains
         h = real(d%slide_h) / 12700.0
         m%powerpoint = .true.
         L%loop = d%show_loop
-        allocate (L%boxes(4, d%n_shapes))
+        allocate (L%boxes(4, d%n_shapes), L%names(d%n_shapes))
         do k = 1, d%n_shapes
             L%boxes(:, k) = real([d%shapes(k)%x, d%shapes(k)%y, d%shapes(k)%cx, d%shapes(k)%cy]) / 12700.0
+            L%names(k) = d%shapes(k)%name
         end do
         if (allocated(d%slides)) then
             do k = 1, size(d%slides)

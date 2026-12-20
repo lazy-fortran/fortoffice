@@ -753,6 +753,9 @@ contains
         integer :: i, n
         character(len=32) :: key
         type(status_t) :: st
+        ! a morph's shapes paired across its pages
+        integer, allocatable :: to_new(:), to_old(:)
+        logical, allocatable :: alike(:)
         if (ui_key_pressed(KEY_ESCAPE)) call self%run("show.end", st)
         call screens()
         if (ui_key_pressed(KEY_SPACE) .or. ui_key_pressed(KEY_ENTER) .or. ui_key_pressed(KEY_ARROW_RIGHT) .or. &
@@ -1060,6 +1063,8 @@ contains
                 call draw_page(self%show_page, new)
             case ("flash")
                 call through(ui_rgba(255, 255, 255), t, from)
+            case ("morph")
+                call morph(from, e)
             case default
                 ! fade and the rest: the new slide fading in over the old
                 call draw_page(from, look_t())
@@ -1067,6 +1072,139 @@ contains
                 call draw_page(self%show_page, new)
             end select
         end subroutine draw_transition
+
+        subroutine morph(from, e)
+            !! Page `from` turning into the shown page at e: a shape of the
+            !! same name on both moves and resizes from its old frame to its
+            !! new one, the others fade out and in.
+            integer, intent(in) :: from
+            real, intent(in) :: e
+            integer :: j, a, b
+            type(look_t) :: look, own
+            type(item_t) :: it
+            real :: old(4), new(4), now(4), t
+            logical :: running
+            running = .false.
+            t = real((ui_time() - self%show_start) * 1000.0d0)
+            call pair_shapes(from)
+            call draw_item(self, item_t(kind=ITEM_RECT, w=pw, h=ph, color=int(z'FFFFFF')), 0.0, 0.0, "", .false.)
+            ! the old page's shapes fade out, those with a partner of other
+            ! content moving with it
+            do j = 1, self%show%n_items
+                if (self%show%items(j)%page /= from) cycle
+                a = self%show%items(j)%shape
+                b = 0
+                if (a > 0) b = to_new(a)
+                write (key, '(a, i0, a)') "show", j, "-m"
+                if (b == 0) then
+                    call draw_item(self, self%show%items(j), 0.0, 0.0, trim(key), .false., fade=1.0 - e)
+                else if (.not. alike(a)) then
+                    old = self%show%boxes(:, a)
+                    new = self%show%boxes(:, b)
+                    now = old + (new - old) * e
+                    look = toward(old, now)
+                    it = page_item(look, self%show%items(j), [old(1) + 0.5 * old(3), old(2) + 0.5 * old(4)])
+                    call draw_item(self, it, 0.0, 0.0, trim(key), .false., fade=1.0 - e)
+                end if
+            end do
+            do j = 1, self%show%n_items
+                if (self%show%items(j)%page /= self%show_page) cycle
+                own = shape_look(self%show_page, j, t, running)
+                if (.not. own%shown) cycle
+                write (key, '(a, i0, a)') "show", j, "-m"
+                b = self%show%items(j)%shape
+                a = 0
+                if (b > 0) a = to_old(b)
+                if (a == 0) then
+                    call draw_item(self, self%show%items(j), 0.0, 0.0, trim(key), .false., fade=e * own%alpha)
+                    cycle
+                end if
+                old = self%show%boxes(:, a)
+                new = self%show%boxes(:, b)
+                now = old + (new - old) * e
+                look = toward(new, now)
+                it = page_item(look, self%show%items(j), [new(1) + 0.5 * new(3), new(2) + 0.5 * new(4)])
+                if (alike(a)) then
+                    call draw_item(self, it, 0.0, 0.0, trim(key), .false., fade=own%alpha)
+                else
+                    call draw_item(self, it, 0.0, 0.0, trim(key), .false., fade=e * own%alpha)
+                end if
+            end do
+            if (running) call ui_request_frame()
+        end subroutine morph
+
+        function toward(frame, now) result(look)
+            !! The look that puts what lies in `frame` into `now`.
+            real, intent(in) :: frame(4), now(4)
+            type(look_t) :: look
+            look = look_t()
+            if (frame(3) > 0.0) look%sx = now(3) / frame(3)
+            if (frame(4) > 0.0) look%sy = now(4) / frame(4)
+            look%dx = now(1) + 0.5 * now(3) - frame(1) - 0.5 * frame(3)
+            look%dy = now(2) + 0.5 * now(4) - frame(2) - 0.5 * frame(4)
+        end function toward
+
+        logical function same(a, pa, b, pb)
+            !! Whether shape a on page pa shows what shape b on page pb does:
+            !! the same texts and pictures in the same order.
+            integer, intent(in) :: a, pa, b, pb
+            character(len=:), allocatable :: x, y
+            x = content(a, pa)
+            y = content(b, pb)
+            same = x == y
+        end function same
+
+        function content(shape, p) result(c)
+            integer, intent(in) :: shape, p
+            character(len=:), allocatable :: c
+            character(len=12) :: num
+            integer :: j
+            c = ""
+            do j = 1, self%show%n_items
+                associate (it => self%show%items(j))
+                    if (it%page /= p .or. it%shape /= shape) cycle
+                    if (it%kind == ITEM_TEXT .and. allocated(it%text)) c = c // it%text // char(0)
+                    if (it%kind == ITEM_IMAGE) then
+                        write (num, '(i0)') it%image
+                        c = c // "#" // trim(num)
+                    end if
+                end associate
+            end do
+        end function content
+
+        subroutine pair_shapes(from)
+            !! The shapes of page `from` and of the shown page that share a
+            !! name (to_new, to_old), and whether each pair shows the same.
+            integer, intent(in) :: from
+            integer :: j, a, b, m
+            logical, allocatable :: on_old(:), on_new(:)
+            m = 0
+            if (allocated(self%show%names)) m = size(self%show%names)
+            if (allocated(to_new)) deallocate (to_new, to_old, alike)
+            allocate (to_new(max(1, m)), to_old(max(1, m)), alike(max(1, m)), on_old(max(1, m)), on_new(max(1, m)))
+            to_new = 0
+            to_old = 0
+            alike = .false.
+            on_old = .false.
+            on_new = .false.
+            do j = 1, self%show%n_items
+                a = self%show%items(j)%shape
+                if (a < 1 .or. a > m) cycle
+                if (self%show%items(j)%page == from) on_old(a) = .true.
+                if (self%show%items(j)%page == self%show_page) on_new(a) = .true.
+            end do
+            do a = 1, m
+                if (.not. on_old(a) .or. len_trim(self%show%names(a)) == 0) cycle
+                do b = 1, m
+                    if (.not. on_new(b) .or. to_old(b) > 0) cycle
+                    if (self%show%names(b) /= self%show%names(a)) cycle
+                    to_new(a) = b
+                    to_old(b) = a
+                    alike(a) = same(a, from, b, self%show_page)
+                    exit
+                end do
+            end do
+        end subroutine pair_shapes
 
         subroutine through(c, t, from)
             !! The old page `from` fading into colour c, then the new

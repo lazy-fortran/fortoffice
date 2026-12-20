@@ -6,9 +6,11 @@ An office suite for your desktop. fortoffice opens Office Open XML documents,
 spreadsheets and presentations (`.docx`, `.xlsx`, `.pptx`) and OpenDocument
 files (`.odt`, `.ods`) and shows their pages as they print. It edits documents,
 plays slide shows, prints and exports PDF. Forty, the punch card in the
-corner, helps you along.
+corner, helps you along. Its window is drawn with
+[FortUI](https://github.com/lazy-fortran/fortui).
 
 <a href="https://fortran-lang.org/"><img src="https://raw.githubusercontent.com/fortran-lang/assets/cc6fafc67918ea2daef46b965dcec67ed19ef585/powered_by_fortran/wide/powered_by_Fortran_wide.svg" alt="Powered by Fortran" width="240"></a>
+<a href="https://github.com/lazy-fortran/fortui"><img src="https://img.shields.io/badge/powered%20by-FortUI-734f96" alt="Powered by FortUI" height="28"></a>
 
 ## What it does
 
@@ -34,8 +36,21 @@ fortoffice report.docx
 
 On macOS, `packaging/macos/build_app.sh --install` builds an app bundle.
 
-fortoffice also works without its window, from the command line, from
-programs and for AI agents: see [doc/USAGE.md](doc/USAGE.md).
+## Command line and AI agents
+
+Everything the window does also works without it:
+
+```sh
+fortoffice mcp                              # read, find, edit, render, export over MCP
+fortoffice docx read report.docx --json     # the text
+fortoffice docx pdf slides.pptx -o out.pdf  # pages as PDF
+fortoffice docx render report.docx pages/   # pages as PNG images
+```
+
+Agents that work with several apps use
+[forty](https://github.com/lazy-fortran/forty) (`forty mcp`), which hands each
+file to its app. [doc/USAGE.md](doc/USAGE.md) lists all commands, the C and
+Fortran interfaces and the settings.
 
 ## Forty and your data
 

@@ -24,7 +24,8 @@ LaTeX, Typst and Markdown, as in [LyX](https://www.lyx.org/) and
   sounds, full screen or in a presenter view with the next slide, the notes
   and the time ([keys](doc/USAGE.md#slide-shows)).
 - **Spreadsheets** (`.xlsx`, `.ods`): view, edit cells (text, numbers and
-  formulas), and print.
+  formulas, calculated as you type with
+  [fortsheet](https://github.com/lazy-fortran/fortsheet)), and print.
 - **Every format**: print and export to PDF.
 - **Looks**: a classic and a modern theme.
 - **Forty**: ask in plain words, and Forty finds, edits and checks for you.
@@ -75,10 +76,11 @@ to that service under its terms.
 
 fortoffice is young and under active development. It reads only part of each
 file format, so pages can differ from the original program's, and some
-features (for example 3D bevels) are not shown yet. Spreadsheet formulas are
-stored as typed and calculated by the spreadsheet program that opens the file
-next. Saving writes only what fortoffice understands, so content it does not
-read can be changed or lost. Work on copies and keep backups.
+features (for example 3D rotation) are not shown yet. fortoffice calculates the
+common spreadsheet functions; a formula with a function it does not know keeps
+the result the file had until another spreadsheet program calculates it.
+Saving writes only what fortoffice understands, so content it does not read can
+be changed or lost. Work on copies and keep backups.
 
 fortoffice ships no fonts. It uses the fonts installed on your system and
 similar ones where a document's font is missing, so text can run differently.

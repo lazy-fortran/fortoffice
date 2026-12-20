@@ -36,6 +36,7 @@ module office_docx
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
+    use office_calc, only: calculate_xlsx, calculate_ods
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
     use office_spell, only: spell_ok, spell_suggest
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
@@ -418,11 +419,13 @@ contains
         if (self%odf) then
             call push_book(self%sheet_undo, self%odt)
             call ods_set_cell(self%odt, sheet, row, col, text, st)
+            if (st%ok()) call calculate_ods(self%odt, st)
             if (allocated(self%sheet_redo)) deallocate (self%sheet_redo)
             call layout_sheets(self%odt, m, self%lay)
         else
             call push_xlsx(self%book_undo, self%xlsx)
             call xlsx_set_cell(self%xlsx, sheet, row, col, text, st)
+            if (st%ok()) call calculate_xlsx(self%xlsx, st)
             if (allocated(self%book_redo)) deallocate (self%book_redo)
             call layout_sheets(self%xlsx, m, self%lay)
         end if

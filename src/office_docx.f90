@@ -10,7 +10,7 @@ module office_docx
     use office_blank, only: open_docx_file
     use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell, ods_insert
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save, &
-        xlsx_insert, xlsx_filter, xlsx_freeze
+        xlsx_insert, xlsx_filter, xlsx_freeze, pptx_slide_new, pptx_slide_duplicate, pptx_slide_delete, pptx_slide_move
     use fortooxml, only: docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
         doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
@@ -54,9 +54,10 @@ module office_docx
     end type picture_t
 
     type, public :: undo_t
-        !! A part's text before an edit and the caret then (paragraph, index).
+        !! A part's text before an edit and the caret then (paragraph, index);
+        !! the parts of one edit share a group (0 none), undone together.
         character(len=:), allocatable :: part, text
-        integer :: para = 0, index = 0
+        integer :: para = 0, index = 0, group = 0
     end type undo_t
 
     type :: ink_t
@@ -2065,7 +2066,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(61))
+        allocate (cmds(66))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -2158,6 +2159,12 @@ contains
         cmds(60) = command_t(id="edit.sort_ascending", label="Sort ascending")
         cmds(61) = command_t(id="edit.sort_descending", label="Sort descending")
         cmds(60:61)%enabled = self%book .and. self%cell(1) > 0
+        cmds(62) = command_t(id="insert.new_slide", label="New slide", shortcut="mod+m")
+        cmds(63) = command_t(id="edit.duplicate_slide", label="Duplicate slide")
+        cmds(64) = command_t(id="edit.delete_slide", label="Delete slide")
+        cmds(65) = command_t(id="edit.slide_up", label="Move slide up")
+        cmds(66) = command_t(id="edit.slide_down", label="Move slide down")
+        cmds(62:66)%enabled = self%slides .and. .not. self%showing
         cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0
@@ -2194,6 +2201,8 @@ contains
             call page_view_go(self%pv, 1)
         case ("go.last_page")
             call page_view_go(self%pv, self%pv%count)
+        case ("insert.new_slide", "edit.duplicate_slide", "edit.delete_slide", "edit.slide_up", "edit.slide_down")
+            if (self%slides) call slide_command(id)
         case ("edit.sort_ascending", "edit.sort_descending")
             ! the sheet's rows by the chosen cell's column, a header kept
             if (self%book .and. self%cell(1) > 0) call sort_used(id == "edit.sort_descending")
@@ -2374,6 +2383,30 @@ contains
             end if
         end select
     contains
+        subroutine slide_command(cmd)
+            !! A slide added after, copied, deleted or moved: the slide in
+            !! view, as one undo step, the view following it.
+            character(*), intent(in) :: cmd
+            type(undo_t), allocatable :: old(:)
+            integer :: k
+            k = max(1, min(self%pv%page, size(self%pptx%slides)))
+            call docx_kind_begin(self, old)
+            select case (cmd)
+            case ("insert.new_slide"); call pptx_slide_new(self%pptx, k, st)
+            case ("edit.duplicate_slide"); call pptx_slide_duplicate(self%pptx, k, st)
+            case ("edit.delete_slide"); call pptx_slide_delete(self%pptx, k, st)
+            case ("edit.slide_up"); if (k > 1) call pptx_slide_move(self%pptx, k, k - 1, st)
+            case default; if (k < size(self%pptx%slides)) call pptx_slide_move(self%pptx, k, k + 1, st)
+            end select
+            if (st%ok()) call docx_kind_commit(self, old)
+            select case (cmd)
+            case ("insert.new_slide", "edit.duplicate_slide"); call page_view_go(self%pv, k + 1)
+            case ("edit.slide_up"); call page_view_go(self%pv, max(1, k - 1))
+            case ("edit.slide_down"); call page_view_go(self%pv, min(size(self%pptx%slides), k + 1))
+            case default; call page_view_go(self%pv, min(k, size(self%pptx%slides)))
+            end select
+        end subroutine slide_command
+
         subroutine sort_used(descending)
             !! The chosen sheet's used rows sorted by the chosen column; a
             !! first row of texts above numbers in that column stays on top.
@@ -3010,29 +3043,36 @@ contains
         type(status_t) :: st
         integer :: part
         if (n_from == 0) return
-        u = from(n_from)
-        n_from = n_from - 1
-        do part = 1, part_count(self)
-            if (part_name(self, part) == u%part) exit
+        do
+            u = from(n_from)
+            n_from = n_from - 1
+            do part = 1, part_count(self)
+                if (part_name(self, part) == u%part) exit
+            end do
+            if (part <= part_count(self)) then
+                if (.not. self%slides) call sync(self)
+                call push_undo(to, n_to, u%part, part_xml(self, part), self%focus_para, self%focus_index, u%group)
+                if (self%slides) then
+                    call self%pptx%restore(u%part, u%text, st)
+                else
+                    call self%doc%restore(u%part, u%text, st)
+                end if
+            end if
+            ! the other parts of the same edit
+            if (u%group == 0 .or. n_from == 0) exit
+            if (from(n_from)%group /= u%group) exit
         end do
-        if (part > part_count(self)) return
-        if (.not. self%slides) call sync(self)
-        call push_undo(to, n_to, u%part, part_xml(self, part), self%focus_para, self%focus_index)
-        if (self%slides) then
-            call self%pptx%restore(u%part, u%text, st)
-        else
-            call self%doc%restore(u%part, u%text, st)
-        end if
         self%modified = .true.
         call relayout(self)
         if (.not. self%slides) call set_caret(self, u%para, u%index)
     end subroutine undo_step
 
-    subroutine push_undo(stack, n, part, text, para, index)
+    subroutine push_undo(stack, n, part, text, para, index, group)
         type(undo_t), allocatable, intent(inout) :: stack(:)
         integer, intent(inout) :: n
         character(*), intent(in) :: part, text
         integer, intent(in) :: para, index
+        integer, intent(in), optional :: group
         type(undo_t), allocatable :: grown(:)
         integer :: k
         if (.not. allocated(stack)) allocate (stack(16))
@@ -3043,6 +3083,7 @@ contains
                 call move_alloc(stack(k)%text, grown(k)%text)
                 grown(k)%para = stack(k)%para
                 grown(k)%index = stack(k)%index
+                grown(k)%group = stack(k)%group
             end do
             call move_alloc(grown, stack)
         end if
@@ -3051,6 +3092,8 @@ contains
         stack(n)%text = text
         stack(n)%para = para
         stack(n)%index = index
+        stack(n)%group = 0
+        if (present(group)) stack(n)%group = group
     end subroutine push_undo
 
     subroutine set_caret(self, para, index)
@@ -3648,13 +3691,16 @@ contains
         !! part, which undo restores in turn; the pages laid out again.
         class(docx_kind_t), intent(inout) :: self
         type(undo_t), intent(in) :: old(:)
-        integer :: k
+        integer :: k, group
         logical :: changed
         changed = .false.
+        group = 0
+        if (self%n_undo > 0) group = self%undo(self%n_undo)%group
+        group = group + 1
         do k = 1, size(old)
             if (k > part_count(self)) exit
             if (old(k)%text == part_xml(self, k)) cycle
-            call push_undo(self%undo, self%n_undo, old(k)%part, old(k)%text, self%focus_para, self%focus_index)
+            call push_undo(self%undo, self%n_undo, old(k)%part, old(k)%text, self%focus_para, self%focus_index, group)
             changed = .true.
         end do
         if (.not. changed) return

@@ -2,8 +2,9 @@
 
 <a href="https://github.com/lazy-fortran/forty"><img src="https://raw.githubusercontent.com/lazy-fortran/forty/main/doc/forty.png" alt="Forty, the assistant" width="200" align="right"></a>
 
-An office suite for your desktop. fortoffice opens Word, Excel, PowerPoint and
-OpenDocument files and shows their pages as they print. It edits documents,
+An office suite for your desktop. fortoffice opens Office Open XML documents,
+spreadsheets and presentations (`.docx`, `.xlsx`, `.pptx`) and OpenDocument
+files (`.odt`, `.ods`) and shows their pages as they print. It edits documents,
 plays slide shows, prints and exports PDF. Forty, the punch card in the
 corner, helps you along.
 
@@ -64,9 +65,8 @@ altered documents or for any other damage arising from its use.
 comes next.
 
 Microsoft, Word, Excel, PowerPoint and Windows are trademarks of the Microsoft
-group of companies, and other names are trademarks of their owners. They are
-used here only to name file formats and programs fortoffice works with.
-fortoffice is an independent project, not affiliated with, sponsored or
-endorsed by Microsoft or any other office software vendor.
+group of companies, and other names are trademarks of their owners. fortoffice
+is an independent project, not affiliated with, sponsored or endorsed by
+Microsoft or any other office software vendor.
 
 fortoffice is MIT licensed ([LICENSE](LICENSE)).

@@ -1899,6 +1899,11 @@ contains
         call check(.not. is_error .and. edited .and. k%modified, "two cells set: " // out)
         call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(index(out, "5") > 0 .and. index(out, "B1*2") > 0, "the number and the formula read")
+        call check(cell_shown(k, 1, 3) == "10", "the formula calculated: " // cell_shown(k, 1, 3))
+        call tool_run(k, "office_edit", '{"edits":[{"op":"set_cell","cell":"B1","text":"7"}]}', "", out, is_error, &
+            edited)
+        call check(cell_shown(k, 1, 3) == "14", "and again after the cell it uses changed: " // cell_shown(k, 1, 3))
+        call k%run("edit.undo", st)
         call k%run("edit.undo", st)
         call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(index(out, "B1*2") == 0 .and. index(out, "Price") > 0, "the formula undone")
@@ -1908,6 +1913,19 @@ contains
         call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(st%ok() .and. index(out, "Price") > 0 .and. index(out, "5") > 0, "opened again with its number")
     end subroutine check_sheet_tools
+
+    function cell_shown(k, row, col) result(t)
+        !! The text the first sheet of k's workbook shows in cell (row, col).
+        type(docx_kind_t), intent(in) :: k
+        integer, intent(in) :: row, col
+        character(len=:), allocatable :: t
+        integer :: j
+        t = ""
+        do j = 1, k%xlsx%sheets(1)%n_cells
+            if (k%xlsx%sheets(1)%cells(j)%row == row .and. k%xlsx%sheets(1)%cells(j)%col == col) &
+                t = k%xlsx%sheets(1)%cells(j)%text
+        end do
+    end function cell_shown
 
     subroutine check_sheets()
         !! A sheet of a text cell and a number cell in columns 48 pt wide on an

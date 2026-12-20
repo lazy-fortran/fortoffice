@@ -13,6 +13,8 @@ module office_grid
         KEY_ARROW_RIGHT, KEY_ARROW_UP, KEY_ARROW_DOWN, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, &
         KEY_F1, MOD_SHIFT, MOD_CTRL, MOD_META, MOD_ALT
     use fortui_input, only: KEY_NONE
+    use fortdoc, only: cell_look_t
+    use office_looks, only: cell_look
     implicit none
     private
 
@@ -448,6 +450,7 @@ contains
             integer :: align, colour
             character(len=:), allocatable :: family
             logical :: bold, italic
+            type(cell_look_t) :: look
             cw = col_w(s, cell%col)
             rh = row_h(s, cell%row)
             if (cw <= 0.0 .or. rh <= 0.0) return
@@ -471,6 +474,13 @@ contains
                     end associate
                 end if
             end if
+            ! a conditional format's look over the style's
+            look = cell_look(s, cell%row, cell%col)
+            if (look%fill >= 0 .and. .not. chosen(cell%row, cell%col)) &
+                call canvas_rect(x, y, cw - 0.5, rh - 0.5, rgb(look%fill))
+            if (look%colour >= 0) colour = look%colour
+            if (look%bold >= 0) bold = look%bold == 1
+            if (look%italic >= 0) italic = look%italic == 1
             if (.not. allocated(cell%text)) return
             if (len(cell%text) == 0) return
             if (align == HALIGN_GENERAL) then
@@ -738,9 +748,15 @@ contains
             type(sheet_t), intent(in) :: s
             integer, intent(in) :: r, c
             integer :: j
+            type(cell_look_t) :: look
             back = ui_rgba(255, 255, 255, 255)
             if (chosen(r, c)) then
                 back = ui_rgba(204, 225, 245, 255)
+                return
+            end if
+            look = cell_look(s, r, c)
+            if (look%fill >= 0) then
+                back = rgb(look%fill)
                 return
             end if
             j = find_cell(s, r, c)

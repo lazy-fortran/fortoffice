@@ -42,6 +42,7 @@ module office_docx
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
     use office_calc, only: calculate_xlsx, calculate_ods
+    use office_looks, only: condition_looks
     use fortdoc, only: BLOCK_PARA, BLOCK_TABLE, sheet_t, CELL_EMPTY, sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, offset_formula
     use fortsheet, only: value_t, empty_value, number_value, bool_value, text_value, criterion_meets
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
@@ -246,6 +247,7 @@ contains
             if (.not. st%ok()) return
             if (uncalculated(self%xlsx%sheets)) call calculate_xlsx(self%xlsx, st)
             if (.not. st%ok()) return
+            call condition_looks(self%xlsx)
             call layout_sheets(self%xlsx, m, self%lay)
             self%words = 0
         else if (self%slides) then
@@ -694,6 +696,7 @@ contains
             call xlsx_set_cell(self%xlsx, sheet, row, col, text, st)
             if (st%ok()) call calculate_xlsx(self%xlsx, st)
             if (allocated(self%book_redo)) deallocate (self%book_redo)
+            call condition_looks(self%xlsx)
             call layout_sheets(self%xlsx, m, self%lay)
         end if
         self%modified = .true.
@@ -764,6 +767,7 @@ contains
         else
             if (st%ok()) call calculate_xlsx(self%xlsx, st)
             if (allocated(self%book_redo)) deallocate (self%book_redo)
+            call condition_looks(self%xlsx)
             call layout_sheets(self%xlsx, m, self%lay)
         end if
         self%modified = .true.
@@ -934,6 +938,7 @@ contains
         call push_xlsx(self%book_undo, self%xlsx)
         call xlsx_filter(self%xlsx, sheet, r1, c1, r2, c2, hide, st)
         if (allocated(self%book_redo)) deallocate (self%book_redo)
+        call condition_looks(self%xlsx)
         call layout_sheets(self%xlsx, m, self%lay)
         self%modified = .true.
         call book_laid_out(self)
@@ -978,6 +983,7 @@ contains
         call xlsx_insert(self%xlsx, sheet, rows, at, n, st)
         if (st%ok()) call calculate_xlsx(self%xlsx, st)
         if (allocated(self%book_redo)) deallocate (self%book_redo)
+        call condition_looks(self%xlsx)
         call layout_sheets(self%xlsx, m, self%lay)
         self%modified = .true.
         call book_laid_out(self)
@@ -1015,6 +1021,7 @@ contains
             else
                 call swap_xlsx(self%book_redo, self%book_undo, self%xlsx)
             end if
+            call condition_looks(self%xlsx)
             call layout_sheets(self%xlsx, m, self%lay)
         end if
         self%modified = .true.
@@ -5553,6 +5560,7 @@ contains
         else
             if (st%ok()) call calculate_xlsx(self%xlsx, st)
             if (allocated(self%book_redo)) deallocate (self%book_redo)
+            call condition_looks(self%xlsx)
             call layout_sheets(self%xlsx, m, self%lay)
         end if
         self%modified = .true.

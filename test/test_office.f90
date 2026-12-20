@@ -2928,6 +2928,13 @@ contains
             'name="Over"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="-457200" y="-457200"/>' // &
             '<a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr ' // &
             'val="FFFFFF"/></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
+        ! notes left empty
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/notesSlides/notesSlide1.xml", str_to_bytes('<p:notes ' // NSP // '><p:cSld>' // &
+            '<p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" ' // &
+            'idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p/></p:txBody></p:sp></p:spTree>' // &
+            '</p:cSld></p:notes>'))
         call zip_finish(z, bytes)
         call write_file(dir // "/dark.pptx", bytes, st)
         call execute_command_line("mkdir -p " // dir // "/dark", exitstat=ios)
@@ -3145,6 +3152,8 @@ contains
         call check(index(out, "Hello") > 0 .and. index(out, "Hi there") == 0, "the edit undone in one step")
         call check(index(out, "Notes") > 0 .and. index(out, "Say hi") > index(out, "Hello"), &
             "the speaker notes read after the slide's text")
+        call tool_run_file("office_read", '{"file":"' // dir // '/dark.pptx","what":"text"}', out, is_error)
+        call check(index(out, "Notes") == 0, "no notes heading without notes")
         call tool_run_file("office_edit", '{"file":"' // dir // '/text.pptx",' // SET(2:), out, is_error)
         call check(.not. is_error, "a deck edited by file: " // out)
         call back%open(dir // "/text.pptx", st)

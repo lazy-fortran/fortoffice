@@ -468,12 +468,14 @@ contains
                     end do
                     ! the speaker's notes
                     if (allocated(p%slides(s)%notes)) then
-                        if (size(p%slides(s)%notes) > 0) out = out // "  Notes" // NL
+                        title = ""
                         do b = 1, size(p%slides(s)%notes)
                             q = p%blocks(p%slides(s)%notes(b))%index
                             if (len(doc_para_text(p, q)) == 0) cycle
-                            out = out // "    p" // itoa(q) // ": " // doc_para_text(p, q) // NL
+                            title = title // "    p" // itoa(q) // ": " // doc_para_text(p, q) // NL
                         end do
+                        ! empty notes left out
+                        if (len(title) > 0) out = out // "  Notes" // NL // title
                     end if
                 end do
             end select

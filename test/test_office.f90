@@ -124,6 +124,8 @@ program test_office
     call check_pages_against_libreoffice()
     call check_window()
     call check_render_dark()
+    call check_show_effects()
+    call check_anim_formulas()
     call check_slide_tools()
     call check_sheet_tools()
     call check_impress()
@@ -3049,6 +3051,161 @@ contains
         call app_frames(1)
         call ui_shutdown()
     end subroutine check_show
+
+    subroutine check_anim_formulas()
+        !! Formulas of PowerPoint's animations: a fly in from below the
+        !! slide, a spiral's trigonometry, an unknown name refused.
+        use office_anim, only: anim_eval
+        real :: base(4)
+        logical :: ok
+        base = [0.5, 0.25, 0.2, 0.1]
+        call check(abs(anim_eval("1+#ppt_h/2", base, 0.0, ok) - 1.05) < 1e-6 .and. ok, "below the slide")
+        call check(abs(anim_eval("#ppt_x+(cos(-2*pi*(1-$))*-#ppt_x)*(1-$)", base, 0.5, ok) - 0.75) < 1e-5 .and. ok, &
+            "a spiral half way")
+        call check(abs(anim_eval("2^3+max(1,3)*.5e1", base, 0.0, ok) - 23.0) < 1e-5 .and. ok, &
+            "powers, functions and exponents")
+        call check(anim_eval("#ppt_q", base, 0.0, ok) == 0.0 .and. .not. ok, "an unknown name refused")
+    end subroutine check_anim_formulas
+
+    subroutine check_show_effects()
+        !! A red box wiped in from the left on the first click in one
+        !! second and faded out on the second, drawn in an offscreen show:
+        !! hidden before its click, half shown half way, whole at the end,
+        !! half faded half way out, then gone.
+        use fortui, only: ui_init, ui_shutdown, ui_time
+        use fortui_gui, only: gui_backend_t
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:), pix(:, :, :)
+        type(status_t) :: st
+        type(docx_kind_t) :: k
+        type(gui_backend_t) :: b
+        integer :: stat
+        real :: zoom, ox, oy
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree><p:sp>' // &
+            '<p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off ' // &
+            'x="914400" y="914400"/><a:ext cx="3657600" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld><p:timing>' // &
+            '<p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="2" ' // &
+            'nodeType="mainSeq"><p:childTnLst>' // show_click(3, "entr", 22, '<p:set><p:cBhvr><p:cTn id="6" ' // &
+            'dur="1"/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl><p:attrNameLst><p:attrName>style.visibility' // &
+            '</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set><p:animEffect ' // &
+            'transition="in" filter="wipe(right)"><p:cBhvr><p:cTn id="7" dur="1000"/><p:tgtEl><p:spTgt ' // &
+            'spid="2"/></p:tgtEl></p:cBhvr></p:animEffect>') // show_click(13, "exit", 10, '<p:animEffect ' // &
+            'transition="out" filter="fade"><p:cBhvr><p:cTn id="17" dur="1000"/><p:tgtEl><p:spTgt spid="2"/>' // &
+            '</p:tgtEl></p:cBhvr></p:animEffect><p:set><p:cBhvr><p:cTn id="18" dur="1"><p:stCondLst><p:cond ' // &
+            'delay="999"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="2"/></p:tgtEl><p:attrNameLst>' // &
+            '<p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="hidden"/>' // &
+            '</p:to></p:set>') // '</p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>' // &
+            '</p:timing></p:sld>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/effects.pptx", bytes, st)
+        call k%open(dir // "/effects.pptx", st)
+        call check(st%ok(), "a deck with effects opens")
+        if (.not. st%ok()) return
+        b%offscreen = .true.
+        b%cpu_only = .true.
+        call ui_init(b, 800, 600, "effects", stat=stat)
+        if (stat /= 0) return
+        call k%run("view.slideshow", st)
+        call check(size(k%show%pages) == 3, "a page for the slide and each of its two clicks")
+        call show_frame(k, pix, ox, oy, zoom)
+        call check(box_seen(pix, ox, oy, zoom) == 0, "the box hidden before its click")
+        call k%run("show.next", st)
+        k%show_start = ui_time() - 0.5d0
+        call show_frame(k, pix, ox, oy, zoom)
+        call check(box_seen(pix, ox, oy, zoom, 0.25) == 1 .and. box_seen(pix, ox, oy, zoom, 0.75) == 0, "half way through the wipe its left half shows")
+        k%show_start = -1.0d0
+        call show_frame(k, pix, ox, oy, zoom)
+        call check(box_seen(pix, ox, oy, zoom, 0.25) == 1 .and. box_seen(pix, ox, oy, zoom, 0.75) == 1, "the whole box once the wipe is over")
+        call k%run("show.next", st)
+        k%show_start = ui_time() - 0.5d0
+        call show_frame(k, pix, ox, oy, zoom)
+        call check(box_seen(pix, ox, oy, zoom) == 2, "half way through the fade the box half shows")
+        k%show_start = -1.0d0
+        call show_frame(k, pix, ox, oy, zoom)
+        call check(box_seen(pix, ox, oy, zoom) == 0, "the box gone after its exit")
+        call ui_shutdown()
+    end subroutine check_show_effects
+
+    function show_click(id, cls, preset, behaviours) result(x)
+        !! A click's group of one effect with these behaviours.
+        integer, intent(in) :: id, preset
+        character(*), intent(in) :: cls, behaviours
+        character(len=:), allocatable :: x
+        character(len=8) :: a, p
+        write (a, '(i0)') id
+        write (p, '(i0)') preset
+        x = '<p:par><p:cTn id="' // trim(a) // '1" fill="hold"><p:stCondLst><p:cond delay="indefinite"/>' // &
+            '</p:stCondLst><p:childTnLst><p:par><p:cTn id="' // trim(a) // '2" fill="hold"><p:stCondLst>' // &
+            '<p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="' // trim(a) // '" presetID="' // &
+            trim(p) // '" presetClass="' // cls // '" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/>' // &
+            '</p:stCondLst><p:childTnLst>' // behaviours // '</p:childTnLst></p:cTn></p:par></p:childTnLst>' // &
+            '</p:cTn></p:par></p:childTnLst></p:cTn></p:par>'
+    end function show_click
+
+    subroutine show_frame(k, pix, ox, oy, zoom)
+        !! Two frames of k's show; their pixels, and where its 720 by 540
+        !! point slide lies (corner ox, oy, pixels a point zoom).
+        use fortui, only: ui_frame_begin, ui_present
+        use fortui_gui, only: gui_read_pixels
+        use fortui_context, only: fortui_context_t, get_default_context
+        use fortui_testing, only: ui_node_rect
+        type(docx_kind_t), intent(inout) :: k
+        integer(int8), allocatable, intent(inout) :: pix(:, :, :)
+        real, intent(out) :: ox, oy, zoom
+        type(fortui_context_t), pointer :: ctx
+        integer :: j, w, h
+        real :: x, y, cw, ch
+        do j = 1, 2
+            call ui_frame_begin()
+            call k%view("pages")
+            call ui_present()
+        end do
+        ctx => get_default_context()
+        call gui_read_pixels(ctx%backend, pix, w, h)
+        ox = 0.0
+        oy = 0.0
+        zoom = 1.0
+        if (ui_node_rect("slide-show", x, y, cw, ch)) then
+            zoom = min(cw / 720.0, ch / 540.0)
+            ox = x + (cw - 720.0 * zoom) / 2
+            oy = y + (ch - 540.0 * zoom) / 2
+        end if
+    end subroutine show_frame
+
+    integer function box_seen(pix, ox, oy, zoom, share)
+        !! At share (default a half) across the box of 288 by 144
+        !! points at (72, 72), half way down: 1 red, 2 pink (half
+        !! faded), 0 white.
+        integer(int8), intent(in) :: pix(:, :, :)
+        real, intent(in) :: ox, oy, zoom
+        real, intent(in), optional :: share
+        real :: s
+        integer :: j, c(3)
+        s = 0.5
+        if (present(share)) s = share
+        c = [(iand(int(pix(j, nint(ox + (72.0 + 288.0 * s) * zoom) + 1, nint(oy + 144.0 * zoom) + 1)), 255), &
+            j = 1, 3)]
+        box_seen = 0
+        if (c(1) > 200 .and. c(2) < 40) box_seen = 1
+        if (c(1) > 200 .and. c(2) > 80 .and. c(2) < 180) box_seen = 2
+    end function box_seen
 
     subroutine check_render_dark()
         !! Two slides on a black background, the first with a white box,

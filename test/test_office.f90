@@ -1937,6 +1937,18 @@ contains
         end do
         call check(index(text, "250000") > 0 .and. index(text, "150000") > 0 .and. index(text, "40000") == 0, &
             "a crowded value axis in coarser steps, with headroom above the largest value")
+        ! a pie of 1 and 3 labelled with their shares
+        xml = '<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/' // &
+            '2006/chart"><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:pieChart><c:varyColors val="1"/>' // &
+            '<c:ser><c:explosion val="10"/><c:dLbls><c:showPercent val="1"/></c:dLbls><c:val><c:numLit>' // &
+            '<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>3</c:v></c:pt></c:numLit>' // &
+            '</c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>'
+        call chart_emf(xml, [(0, i = 1, 12)], 200.0, 200.0, bytes)
+        text = ""
+        do i = 1, size(bytes)
+            if (bytes(i) /= 0_int8) text = text // achar(iand(int(bytes(i)), 255))
+        end do
+        call check(index(text, "25%") > 0 .and. index(text, "75%") > 0, "a pie's slices labelled with their shares")
     end subroutine check_chart_axis
 
     subroutine check_chart()

@@ -24,6 +24,10 @@ module office_chart
         integer :: color = -1
         ! markers at the points, and no line between them
         logical :: markers = .false., no_line = .false.
+        ! data labels (value, share of the whole, category) and how far each
+        ! pie slice is pulled out, in shares of the radius
+        logical :: label_value = .false., label_percent = .false., label_category = .false.
+        real, allocatable :: explode(:)
     end type series_t
 
     type :: chart_t
@@ -143,6 +147,16 @@ contains
                 do j = 1, size(s%x)
                     s%x(j) = real(j)
                 end do
+                s%label_value = ms%label_value
+                s%label_percent = ms%label_percent
+                s%label_category = ms%label_category
+                allocate (s%explode(size(s%v)))
+                s%explode = ms%explosion / 100.0
+                if (allocated(ms%point_explosion)) then
+                    do j = 1, min(size(s%explode), size(ms%point_explosion))
+                        if (ms%point_explosion(j) >= 0) s%explode(j) = ms%point_explosion(j) / 100.0
+                    end do
+                end if
                 if (allocated(ms%x) .and. m%kind == CHART_SCATTER) then
                     ! a point without an x value is left out; its x is another's
                     do j = 1, size(s%x)
@@ -368,6 +382,17 @@ contains
                         call rect(e, left + gx, bottom - (max(xv, y) - lo) / (hi - lo) * (bottom - top), &
                             left + gx + bw, bottom - (min(xv, y) - lo) / (hi - lo) * (bottom - top), c%ser(s)%color)
                     end if
+                    ! a data label beyond the bar's end
+                    lab = data_label(c, s, i, 0.0)
+                    if (len(lab) > 0 .and. .not. c%ser(s)%label_percent) then
+                        if (c%horizontal) then
+                            call text(e, lab, left + (max(xv, y) - lo) / (hi - lo) * (right - left) + 3.0, &
+                                bottom - gx - 0.5 * bw, TEXT_PT, .false., 0, 0, 1)
+                        else
+                            call text(e, lab, left + gx + 0.5 * bw, bottom - (max(xv, y) - lo) / (hi - lo) * &
+                                (bottom - top) - 2.0 - TEXT_PT, TEXT_PT, .false., 0, 6, 0)
+                        end if
+                    end if
                 end do
             end do
         end select
@@ -535,36 +560,72 @@ contains
         type(chart_t), intent(in) :: c
         type(emf_t), intent(inout) :: e
         real, intent(in) :: left, top, right, bottom
-        real :: cx, cy, r, total, a0, a1, t
+        real :: cx, cy, r, total, a0, a1, t, out, sx, sy
         real, allocatable :: px(:), py(:)
         integer :: i, k, steps
+        character(len=:), allocatable :: lab
         if (c%n_ser == 0) return
         cx = 0.5 * (left + right)
         cy = 0.5 * (top + bottom)
         r = 0.45 * min(right - left, bottom - top)
+        ! pulled-out slices take room from the radius
+        if (allocated(c%ser(1)%explode)) then
+            if (size(c%ser(1)%explode) > 0) r = r / (1.0 + max(0.0, maxval(c%ser(1)%explode)))
+        end if
         total = sum(abs(c%ser(1)%v), mask=c%ser(1)%have)
         if (total <= 0.0) return
         a0 = 0.0
         do i = 1, size(c%ser(1)%v)
             if (.not. c%ser(1)%have(i)) cycle
             a1 = a0 + abs(c%ser(1)%v(i)) / total * 6.2831853
+            ! the slice's centre, moved out along its middle by its explosion
+            out = 0.0
+            if (allocated(c%ser(1)%explode)) out = r * c%ser(1)%explode(i)
+            sx = cx + out * sin(0.5 * (a0 + a1))
+            sy = cy - out * cos(0.5 * (a0 + a1))
             steps = max(2, nint((a1 - a0) / 0.05))
             allocate (px(steps + 2), py(steps + 2))
-            px(1) = cx
-            py(1) = cy
+            px(1) = sx
+            py(1) = sy
             do k = 0, steps
                 ! from twelve o'clock, clockwise
                 t = a0 + (a1 - a0) * k / steps
-                px(k + 2) = cx + r * sin(t)
-                py(k + 2) = cy - r * cos(t)
+                px(k + 2) = sx + r * sin(t)
+                py(k + 2) = sy - r * cos(t)
             end do
             call polygon(e, px, py, pie_color(c, i))
             call polyline(e, px, py, int(z'FFFFFF'), 0.75)
             deallocate (px, py)
+            lab = data_label(c, 1, i, abs(c%ser(1)%v(i)) / total)
+            if (len(lab) > 0) call text(e, lab, sx + 0.65 * r * sin(0.5 * (a0 + a1)), &
+                sy - 0.65 * r * cos(0.5 * (a0 + a1)), TEXT_PT, .false., 0, 6, 1)
             a0 = a1
         end do
         if (c%doughnut) call ellipse(e, cx - 0.5 * r, cy - 0.5 * r, cx + 0.5 * r, cy + 0.5 * r, int(z'FFFFFF'))
     end subroutine draw_pie
+
+    function data_label(c, s, i, share) result(lab)
+        !! The data label of point i of series s: its category, value and
+        !! share of the whole (a fraction) as the series shows them.
+        type(chart_t), intent(in) :: c
+        integer, intent(in) :: s, i
+        real, intent(in) :: share
+        character(len=:), allocatable :: lab
+        character(len=16) :: buf
+        lab = ""
+        associate (ser => c%ser(s))
+            if (ser%label_category .and. i <= c%n_cat) lab = trim(c%cats(i))
+            if (ser%label_value) then
+                if (len(lab) > 0) lab = lab // "; "
+                lab = lab // format_number(ser%v(i), c%val_format)
+            end if
+            if (ser%label_percent) then
+                if (len(lab) > 0) lab = lab // "; "
+                write (buf, '(i0, "%")') nint(100.0 * share)
+                lab = lab // trim(buf)
+            end if
+        end associate
+    end function data_label
 
     ! --- numbers -------------------------------------------------------------
 

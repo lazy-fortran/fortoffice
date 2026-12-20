@@ -2315,9 +2315,11 @@ contains
         !! A workbook in the window's grid: a click into B2, 42 typed and
         !! Enter write the cell and move down; Delete clears it again, and
         !! undo brings it back.
-        use fortui, only: ui_init, ui_shutdown, KEY_ENTER, KEY_DELETE, KEY_ARROW_UP
+        use fortui, only: ui_init, ui_shutdown, KEY_ENTER, KEY_DELETE, KEY_ARROW_UP, ui_clipboard_text, &
+            ui_clipboard_set
         use fortui_backend_headless, only: headless_backend_t
         use fortui_testing, only: ui_inject_pointer, ui_inject_key, ui_inject_text, ui_node_rect
+        use office_grid, only: grid_cell_text
         character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
         character(*), parameter :: NSS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -2404,6 +2406,29 @@ contains
             if (size(k%xlsx%sheets(1)%row_hidden) >= 3) call check(k%xlsx%sheets(1)%row_hidden(3) .and. &
                 .not. k%xlsx%sheets(1)%row_hidden(2), "row 3 (7) hidden, row 2 (42) shown")
         end if
+        ! A1:A2 (1 and =A1*2) copied as text, a row a line, and pasted at
+        ! C5 with the formula's reference moved along, as one undo step
+        call sheet_set_cell(k, 1, 2, 1, "=A1*2", st)
+        k%grid%row0 = 1
+        k%grid%col0 = 1
+        k%grid%row = 2
+        k%grid%col = 1
+        call k%run("edit.copy", st)
+        call check(ui_clipboard_text() == "1" // achar(10) // "2" // achar(10), "a range copied as lines")
+        k%grid%row0 = 5
+        k%grid%col0 = 3
+        k%grid%row = 5
+        k%grid%col = 3
+        call k%run("edit.paste", st)
+        call check(cell_shown(k, 5, 3) == "1" .and. cell_shown(k, 6, 3) == "2", "and pasted at C5")
+        call check(grid_cell_text(k%xlsx%sheets(1), 6, 3) == "=C5*2", "its formula moved along: " // &
+            grid_cell_text(k%xlsx%sheets(1), 6, 3))
+        call k%run("edit.undo", st)
+        call check(cell_shown(k, 5, 3) == "" .and. cell_shown(k, 6, 3) == "", "one undo takes the paste back")
+        ! text from elsewhere: a tab a cell
+        call ui_clipboard_set("x" // achar(9) // "3")
+        call k%run("edit.paste", st)
+        call check(cell_shown(k, 5, 3) == "x" .and. cell_shown(k, 5, 4) == "3", "a tab a cell")
         call ui_shutdown()
     end subroutine check_sheet_grid
 

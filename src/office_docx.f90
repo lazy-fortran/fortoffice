@@ -97,6 +97,11 @@ module office_docx
         ! text being typed for it, and the workbooks before each edit
         integer :: cell(3) = 0
         character(len=:), allocatable :: cell_text
+        ! the range copied last: its cells as typed, its top left cell and the
+        ! text the clipboard got, to know a paste of it again
+        character(len=1024), allocatable :: clip(:, :)
+        integer :: clip_row = 0, clip_col = 0
+        character(len=:), allocatable :: clip_text
         type(xlsx_t), allocatable :: book_undo(:), book_redo(:)
         type(odt_t), allocatable :: sheet_undo(:), sheet_redo(:)
         ! the video or sound playing, and the show page it belongs to
@@ -2146,6 +2151,7 @@ contains
         end do
         if (n > 0) call menu_separator()
         some = place_before(self%anchor, self%focus) .or. place_before(self%focus, self%anchor)
+        if (self%book .and. .not. self%pages) some = .true.
         if (menu_item("Cu&t", shortcut="mod+x", icon="edit-cut", enabled=some)) call self%run("edit.cut", st)
         if (menu_item("&Copy", shortcut="mod+c", icon="edit-copy", enabled=some)) call self%run("edit.copy", st)
         if (menu_item("&Paste", shortcut="mod+v", icon="edit-paste")) call self%run("edit.paste", st)
@@ -2321,6 +2327,8 @@ contains
         cmds(29)%enabled = self%focus_para > 0 .or. self%slides
         cmds(30) = command_t(id="file.export_pdf", label="Export PDF", icon="document-export")
         cmds(31) = command_t(id="edit.cut", label="Cut", icon="edit-cut", shortcut="mod+x")
+        ! a workbook's grid always has a range chosen
+        if (self%book .and. .not. self%pages) cmds(7)%enabled = .true.
         cmds(31)%enabled = cmds(7)%enabled
         cmds(32) = command_t(id="format.align_left", label="Align left", icon="format-justify-left", shortcut="mod+l")
         cmds(33) = command_t(id="format.align_center", label="Centre", icon="format-justify-center", shortcut="mod+e")
@@ -2500,10 +2508,22 @@ contains
         case ("view.actual_size")
             ! Word's 100 %: a point as 96/72 pixels
             call page_view_zoom(self%pv, 96.0 / 72.0)
-        case ("edit.cut")
-            call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus), &
-                html=selection_html(self%doc, self%lay, self%anchor, self%focus))
-            call edit(self, "back", "")
+        case ("edit.cut", "edit.copy", "edit.paste")
+            if (self%book .and. .not. self%pages) then
+                call range_clipboard(self, id)
+                return
+            end if
+            select case (id)
+            case ("edit.cut")
+                call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus), &
+                    html=selection_html(self%doc, self%lay, self%anchor, self%focus))
+                call edit(self, "back", "")
+            case ("edit.copy")
+                call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus), &
+                    html=selection_html(self%doc, self%lay, self%anchor, self%focus))
+            case default
+                call paste(self)
+            end select
         case ("format.align_left")
             call format(self, "align", "left")
         case ("format.align_center")
@@ -2537,9 +2557,6 @@ contains
             else
                 call format(self, "table", "3x3")
             end if
-        case ("edit.copy")
-            call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus), &
-                html=selection_html(self%doc, self%lay, self%anchor, self%focus))
         case ("view.markup")
             self%markup = .not. self%markup
             call relayout(self)
@@ -2547,7 +2564,10 @@ contains
             call document_range(self%lay, self%anchor, self%focus)
             call sync(self)
         case ("edit.undo")
-            if (self%book) then
+            if (self%book .and. self%grid%editing .and. .not. self%pages) then
+                ! while a cell is edited: the typing taken back, the cell as it was
+                self%grid%editing = .false.
+            else if (self%book) then
                 call book_undo_step(self, .true.)
             else
                 call undo_step(self, self%undo, self%n_undo, self%redo, self%n_redo)
@@ -2558,8 +2578,6 @@ contains
             else
                 call undo_step(self, self%redo, self%n_redo, self%undo, self%n_undo)
             end if
-        case ("edit.paste")
-            call paste(self)
         case ("file.save")
             call self%save(self%path, st)
         case ("file.export_pdf")
@@ -5058,6 +5076,250 @@ contains
             if (allocated(self%xlsx%sheets(k)%name)) name = self%xlsx%sheets(k)%name
         end if
     end function sheet_label
+
+    subroutine range_clipboard(self, id)
+        !! Cut, copy and paste of the grid's range: copied as the cells show,
+        !! a row a line and tabs between cells, as spreadsheets exchange
+        !! ranges; a paste of the range copied here keeps its formulas, their
+        !! relative references moved with it, else it writes the clipboard's
+        !! text, a line a row and a tab a cell. While a cell is edited, the
+        !! clipboard holds its text.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: id
+        integer :: r1, c1, r2, c2, r, c, nr, nc, k, a, b
+        character(len=:), allocatable :: t, line
+        character(len=1024), allocatable :: entries(:, :)
+        type(status_t) :: st
+        if (self%grid%editing) then
+            select case (id)
+            case ("edit.copy", "edit.cut")
+                call ui_clipboard_set(self%grid%edit)
+                if (id == "edit.cut") self%grid%edit = ""
+            case default
+                t = ui_clipboard_text()
+                k = scan(t, achar(10) // achar(13) // achar(9))
+                if (k > 0) t = t(1:k - 1)
+                self%grid%edit = self%grid%edit // t
+            end select
+            return
+        end if
+        call grid_range(self%grid, r1, c1, r2, c2)
+        if (id /= "edit.paste") then
+            t = ""
+            if (allocated(self%clip)) deallocate (self%clip)
+            allocate (self%clip(r2 - r1 + 1, c2 - c1 + 1))
+            do r = r1, r2
+                do c = c1, c2
+                    self%clip(r - r1 + 1, c - c1 + 1) = cell_entry(self, self%grid%sheet, r, c, 0, 0)
+                    t = t // shown_at(r, c)
+                    if (c < c2) t = t // achar(9)
+                end do
+                t = t // achar(10)
+            end do
+            self%clip_row = r1
+            self%clip_col = c1
+            self%clip_text = t
+            call ui_clipboard_set(t)
+            if (id == "edit.cut") then
+                allocate (entries(r2 - r1 + 1, c2 - c1 + 1))
+                entries = ""
+                call sheet_set_range(self, self%grid%sheet, r1, c1, entries, st)
+                if (.not. st%ok()) self%message = st%message
+                self%cell_text = cell_content(self)
+            end if
+            return
+        end if
+        t = ui_clipboard_text()
+        if (len(t) == 0) return
+        if (allocated(self%clip_text) .and. allocated(self%clip)) then
+            if (t == self%clip_text) then
+                ! the range copied here: its formulas moved to the new place
+                nr = size(self%clip, 1)
+                nc = size(self%clip, 2)
+                allocate (entries(nr, nc))
+                do r = 1, nr
+                    do c = 1, nc
+                        entries(r, c) = self%clip(r, c)
+                        if (entries(r, c)(1:1) == "=") entries(r, c) = "=" // offset_formula( &
+                            trim(entries(r, c)(2:)), r1 - self%clip_row, c1 - self%clip_col)
+                    end do
+                end do
+                call written(entries)
+                return
+            end if
+        end if
+        ! text from elsewhere: a line a row, a tab a cell
+        if (t(len(t):len(t)) /= achar(10)) t = t // achar(10)
+        nr = 0
+        nc = 1
+        a = 1
+        do while (a <= len(t))
+            b = index(t(a:), achar(10)) + a - 1
+            nr = nr + 1
+            nc = max(nc, count_tabs(t(a:b - 1)) + 1)
+            a = b + 1
+        end do
+        allocate (entries(nr, nc))
+        entries = ""
+        a = 1
+        r = 0
+        do while (a <= len(t))
+            b = index(t(a:), achar(10)) + a - 1
+            r = r + 1
+            line = t(a:b - 1)
+            if (len(line) > 0) then
+                if (line(len(line):len(line)) == achar(13)) line = line(1:len(line) - 1)
+            end if
+            c = 0
+            do
+                c = c + 1
+                k = index(line, achar(9))
+                if (k == 0) then
+                    entries(r, c) = line
+                    exit
+                end if
+                entries(r, c) = line(1:k - 1)
+                line = line(k + 1:)
+            end do
+            a = b + 1
+        end do
+        call written(entries)
+    contains
+        subroutine written(e)
+            !! e into the sheet from the active cell, the range it fills chosen.
+            character(len=1024), intent(in) :: e(:, :)
+            call sheet_set_range(self, self%grid%sheet, r1, c1, e, st)
+            if (.not. st%ok()) self%message = st%message
+            self%grid%row = r1
+            self%grid%col = c1
+            self%grid%row0 = r1 + size(e, 1) - 1
+            self%grid%col0 = c1 + size(e, 2) - 1
+            self%cell_text = cell_content(self)
+        end subroutine written
+
+        integer function count_tabs(u) result(n)
+            character(*), intent(in) :: u
+            integer :: q
+            n = 0
+            do q = 1, len(u)
+                if (u(q:q) == achar(9)) n = n + 1
+            end do
+        end function count_tabs
+
+        function shown_at(rr, cc) result(u)
+            !! Cell (rr, cc) as it shows.
+            integer, intent(in) :: rr, cc
+            character(len=:), allocatable :: u
+            integer :: q
+            u = ""
+            if (self%odf) then
+                q = find_at(self%odt%sheets(self%grid%sheet), rr, cc)
+                if (q > 0) then
+                    if (allocated(self%odt%sheets(self%grid%sheet)%cells(q)%text)) &
+                        u = self%odt%sheets(self%grid%sheet)%cells(q)%text
+                end if
+            else
+                q = find_at(self%xlsx%sheets(self%grid%sheet), rr, cc)
+                if (q > 0) then
+                    if (allocated(self%xlsx%sheets(self%grid%sheet)%cells(q)%text)) &
+                        u = self%xlsx%sheets(self%grid%sheet)%cells(q)%text
+                end if
+            end if
+        end function shown_at
+
+        integer function find_at(sh, rr, cc) result(j)
+            type(sheet_t), intent(in) :: sh
+            integer, intent(in) :: rr, cc
+            do j = 1, sh%n_cells
+                if (sh%cells(j)%row == rr .and. sh%cells(j)%col == cc) return
+            end do
+            j = 0
+        end function find_at
+    end subroutine range_clipboard
+
+    function cell_entry(self, sheet, r, c, dr, dc) result(e)
+        !! Cell (r, c) of `sheet` as it is typed, a formula with its relative
+        !! references moved dr rows and dc columns, a number in full.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: sheet, r, c, dr, dc
+        character(len=:), allocatable :: e
+        e = ""
+        if (self%odf) then
+            call of(self%odt%sheets(sheet))
+        else
+            call of(self%xlsx%sheets(sheet))
+        end if
+    contains
+        subroutine of(sh)
+            type(sheet_t), intent(in) :: sh
+            character(len=40) :: num
+            integer :: j
+            do j = 1, sh%n_cells
+                if (sh%cells(j)%row /= r .or. sh%cells(j)%col /= c) cycle
+                associate (cl => sh%cells(j))
+                    if (allocated(cl%formula)) then
+                        if (len(cl%formula) > 0) then
+                            e = "=" // offset_formula(cl%formula, dr, dc)
+                            return
+                        end if
+                    end if
+                    select case (cl%kind)
+                    case (CELL_NUMBER)
+                        write (num, '(es24.16e3)') cl%value
+                        if (cl%value == aint(cl%value) .and. abs(cl%value) < 1d15) write (num, '(i0)') nint(cl%value, 8)
+                        e = trim(adjustl(num))
+                    case (CELL_BOOL)
+                        e = trim(merge("TRUE ", "FALSE", cl%value /= 0))
+                    case default
+                        if (allocated(cl%text)) e = cl%text
+                    end select
+                end associate
+                return
+            end do
+        end subroutine of
+    end function cell_entry
+
+    subroutine sheet_set_range(self, sheet, r0, c0, entries, st)
+        !! The cells from (r0, c0) on set to `entries` as one undo step,
+        !! calculated and laid out once.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: sheet, r0, c0
+        character(len=*), intent(in) :: entries(:, :)
+        type(status_t), intent(out) :: st
+        type(ui_measurer_t) :: m
+        integer :: r, c
+        st = status_t()
+        if (self%odf) then
+            call push_book(self%sheet_undo, self%odt)
+        else
+            call push_xlsx(self%book_undo, self%xlsx)
+        end if
+        do r = 1, size(entries, 1)
+            do c = 1, size(entries, 2)
+                ! an empty entry over an empty cell leaves it alone
+                if (len_trim(entries(r, c)) == 0 .and. len(cell_entry(self, sheet, r0 + r - 1, c0 + c - 1, 0, 0)) == 0) &
+                    cycle
+                if (self%odf) then
+                    call ods_set_cell(self%odt, sheet, r0 + r - 1, c0 + c - 1, trim(entries(r, c)), st)
+                else
+                    call xlsx_set_cell(self%xlsx, sheet, r0 + r - 1, c0 + c - 1, trim(entries(r, c)), st)
+                end if
+                if (.not. st%ok()) exit
+            end do
+            if (.not. st%ok()) exit
+        end do
+        if (self%odf) then
+            if (st%ok()) call calculate_ods(self%odt, st)
+            if (allocated(self%sheet_redo)) deallocate (self%sheet_redo)
+            call layout_sheets(self%odt, m, self%lay)
+        else
+            if (st%ok()) call calculate_xlsx(self%xlsx, st)
+            if (allocated(self%book_redo)) deallocate (self%book_redo)
+            call layout_sheets(self%xlsx, m, self%lay)
+        end if
+        self%modified = .true.
+        call book_laid_out(self)
+    end subroutine sheet_set_range
 
     function grid_text_at(self, r, c) result(t)
         class(docx_kind_t), intent(in) :: self

@@ -9,7 +9,7 @@ module office_layout
     use fortdoc, only: PATH_MOVE, PATH_LINE, PATH_CUBIC, PATH_CLOSE, PATH_FILL_NONE, PATH_FILL_DARKEN, &
         PATH_FILL_DARKEN_LESS, PATH_FILL_LIGHTEN, PATH_FILL_LIGHTEN_LESS
     use fortdoc, only: effect_t
-    use fortdoc, only: shape_t, gradient_t, slide_t, PATH_FILL_NORM, SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, SHAPE_TABLE, SHAPE_GROUP, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
+    use fortdoc, only: shape_t, gradient_t, slide_t, PATH_FILL_NORM, SHAPE_PICTURE, SHAPE_RECT, SHAPE_CHART, SHAPE_LINE, SHAPE_TABLE, SHAPE_GROUP, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
         HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
@@ -109,7 +109,7 @@ module office_layout
         ! each shape's name, which a morph transition matches across slides
         character(len=64), allocatable :: names(:)
         ! Image parts in order of first use; items refer to them by index.
-        character(len=256), allocatable :: images(:)
+        character(len=1024), allocatable :: images(:)
         integer :: n_images = 0
         ! Lines as laid out: first item, top and bottom in the flow's units;
         ! a table row splits across pages between them.
@@ -2344,7 +2344,13 @@ contains
                 ! a quarter turn shows the frame turned about its centre
                 quarter = modulo(nint(s%rotation / 90.0), 4)
                 if (abs(s%rotation - 90.0 * nint(s%rotation / 90.0)) > 0.5) quarter = 0
-                if (s%kind == SHAPE_PICTURE .and. s%fill >= 0) then
+                if (s%kind == SHAPE_PICTURE .and. s%fill >= 0 .and. allocated(s%paths) .and. quarter == 0) then
+                    framed = s
+                    framed%kind = SHAPE_RECT
+                    framed%line = -1
+                    if (allocated(framed%image)) deallocate (framed%image)
+                    call add_geometry(L, f%page, framed, x, y, w, h)
+                else if (s%kind == SHAPE_PICTURE .and. s%fill >= 0) then
                     if (mod(quarter, 2) == 1) then
                         call add_rect(L, f%page, x + (w - h) / 2, y + (h - w) / 2, h, w, s%fill)
                     else
@@ -2370,8 +2376,16 @@ contains
                 else
                     call add_image(L, f%page, x, y, w, h, s%image, 0, 0)
                 end if
-                ! its outline over it
-                if (s%kind == SHAPE_PICTURE .and. s%line >= 0 .and. s%line_w > 0 .and. quarter == 0) then
+                ! its outline over it, along its shape where it has one
+                if (s%kind == SHAPE_PICTURE .and. s%line >= 0 .and. s%line_w > 0 .and. quarter == 0 .and. &
+                    allocated(s%paths)) then
+                    framed = s
+                    framed%kind = SHAPE_RECT
+                    framed%fill = -1
+                    framed%gradient = gradient_t()
+                    if (allocated(framed%image)) deallocate (framed%image)
+                    call add_geometry(L, f%page, framed, x, y, w, h)
+                else if (s%kind == SHAPE_PICTURE .and. s%line >= 0 .and. s%line_w > 0 .and. quarter == 0) then
                     edge = border_t(style=1, size=max(1, nint(8.0 * real(s%line_w) / 12700.0)), color=s%line)
                     call hline(L, f%page, x, x + w, y, edge)
                     call hline(L, f%page, x, x + w, y + h, edge)
@@ -2590,7 +2604,10 @@ contains
             x0 = x + dx + (w - sw) / 2 - g
             y0 = y + dy + (h - sh) / 2 - g
             j0 = L%n_items + 1
-            if (allocated(s%paths) .and. s%kind /= SHAPE_PICTURE) then
+            if (allocated(s%paths)) then
+                ! a picture's halo follows its outline, not its frame
+                ghost%kind = SHAPE_RECT
+                if (allocated(ghost%image)) deallocate (ghost%image)
                 call add_geometry(L, f%page, ghost, x0, y0, sw + 2 * g, sh + 2 * g)
             else
                 call add_rect(L, f%page, x0, y0, sw + 2 * g, sh + 2 * g, colour)
@@ -2628,6 +2645,8 @@ contains
             write (t, '("c=",3(f0.5,","),f0.5,";")') s%crop
             fx = fx // trim(t)
         end if
+        ! a picture in a shape other than a rectangle shows only inside it
+        fx = fx // outline_mask(s)
         if (quarter /= 0) fx = fx // "r=" // char(48 + quarter) // ";"
         if (s%flip_h) fx = fx // "h;"
         if (s%flip_v) fx = fx // "v;"
@@ -2654,6 +2673,59 @@ contains
         end if
         if (len(fx) > 0) fx = "#" // fx
     end function picture_fx
+
+    function outline_mask(s) result(fx)
+        !! A picture's outline as a mask after `p=`: the points of its first
+        !! filled path, curves flattened, as shares of its frame (at most 64
+        !! points); "" for a rectangle.
+        type(shape_t), intent(in) :: s
+        character(len=:), allocatable :: fx
+        real, allocatable :: q(:, :)
+        real :: a(2), b(2), c(2), e(2), t
+        integer :: j, k, at, n, step
+        character(len=16) :: num
+        fx = ""
+        if (.not. allocated(s%paths) .or. s%cx <= 0 .or. s%cy <= 0) return
+        do j = 1, size(s%paths)
+            if (s%paths(j)%fill == PATH_FILL_NONE .or. .not. allocated(s%paths(j)%ops)) cycle
+            allocate (q(2, 0))
+            at = 1
+            a = 0.0
+            do k = 1, size(s%paths(j)%ops)
+                select case (s%paths(j)%ops(k))
+                case (PATH_MOVE, PATH_LINE)
+                    a = s%paths(j)%pts(:, at)
+                    q = reshape([q, a], [2, size(q, 2) + 1])
+                    at = at + 1
+                case (PATH_CUBIC)
+                    b = s%paths(j)%pts(:, at)
+                    c = s%paths(j)%pts(:, at + 1)
+                    e = s%paths(j)%pts(:, at + 2)
+                    do n = 1, 8
+                        t = real(n) / 8.0
+                        q = reshape([q, (1 - t)**3 * a + 3 * (1 - t)**2 * t * b + 3 * (1 - t) * t**2 * c + t**3 * e], &
+                            [2, size(q, 2) + 1])
+                    end do
+                    a = e
+                    at = at + 3
+                end select
+            end do
+            exit
+        end do
+        if (.not. allocated(q)) return
+        if (size(q, 2) < 3) return
+        q(1, :) = q(1, :) / real(s%cx)
+        q(2, :) = q(2, :) / real(s%cy)
+        ! a rectangle needs no mask
+        if (size(q, 2) <= 5 .and. all(abs(q - nint(q)) < 1e-3)) return
+        step = max(1, (size(q, 2) + 63) / 64)
+        fx = "p="
+        do k = 1, size(q, 2), step
+            write (num, '(f0.3, ",", f0.3)') q(:, k)
+            fx = fx // trim(num) // ","
+        end do
+        fx(len(fx):len(fx)) = ";"
+    end function outline_mask
 
     subroutine push_page(pages, pg)
         !! pg after the pages (grown by moving, each copied by assignment, as
@@ -5390,7 +5462,7 @@ contains
         integer, intent(in) :: page, para, run
         real, intent(in) :: x, y, w, h
         character(*), intent(in) :: part
-        character(len=256), allocatable :: more(:)
+        character(len=1024), allocatable :: more(:)
         integer :: i, j, img
         img = 0
         do j = 1, L%n_images

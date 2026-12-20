@@ -2998,6 +2998,16 @@ contains
         call picture_effects(img, "ppt/media/a.png#m=1,0,0.5;")
         call check(iand(int(img%pixels(4, 1, 1)), 255) > 150 .and. img%pixels(4, 1, 3) == 0_int8 .and. &
             img%pixels(4, 1, 4) == 0_int8, "a reflection fades out at its end")
+        ! a picture in a diamond: its corners cut away, its middle kept
+        img%width = 8
+        img%height = 8
+        img%channels = 3
+        deallocate (img%pixels)
+        allocate (img%pixels(3, 8, 8))
+        img%pixels = -1_int8
+        call picture_effects(img, "ppt/media/a.png#p=0.5,0,1,0.5,0.5,1,0,0.5;")
+        call check(img%pixels(4, 1, 1) == 0_int8 .and. img%pixels(4, 8, 8) == 0_int8 .and. &
+            img%pixels(4, 4, 4) == -1_int8, "a picture masked by its shape's outline")
     end subroutine check_picture_effects
 
     subroutine check_show(path)

@@ -58,6 +58,20 @@ contains
         end if
     end function picture_part
 
+    pure logical function in_polygon(px, py, x, y)
+        !! Whether (x, y) lies inside the polygon (px, py), by the even-odd rule.
+        real, intent(in) :: px(:), py(:), x, y
+        integer :: a, b
+        in_polygon = .false.
+        b = size(px)
+        do a = 1, size(px)
+            if ((py(a) > y) .neqv. (py(b) > y)) then
+                if (x < px(a) + (px(b) - px(a)) * (y - py(a)) / (py(b) - py(a))) in_polygon = .not. in_polygon
+            end if
+            b = a
+        end do
+    end function in_polygon
+
     subroutine picture_effects(img, key)
         !! The effects an image key lists after `#` done to img, in
         !! PowerPoint's order: crop, colour change, brightness and contrast,
@@ -111,9 +125,44 @@ contains
             case ("r")
                 read (tok(3:), *, iostat=ios) turns
                 if (ios == 0) call turn(img, turns)
+            case ("p")
+                call mask(img, tok(3:))
             end select
         end do
     contains
+        subroutine mask(im, list)
+            !! Pixels outside the outline (x, y shares of the picture, in
+            !! turn) made transparent, its edge smoothed by four samples a
+            !! pixel.
+            type(image_t), intent(inout) :: im
+            character(*), intent(in) :: list
+            real, allocatable :: v(:), px(:), py(:)
+            integer :: n, i, j, s, inside, ios
+            real :: x, y
+            n = 1
+            do i = 1, len(list)
+                if (list(i:i) == ",") n = n + 1
+            end do
+            if (n < 6 .or. mod(n, 2) /= 0) return
+            allocate (v(n))
+            read (list, *, iostat=ios) v
+            if (ios /= 0) return
+            px = v(1::2) * im%width
+            py = v(2::2) * im%height
+            do j = 1, im%height
+                do i = 1, im%width
+                    inside = 0
+                    do s = 0, 3
+                        x = real(i - 1) + 0.25 + 0.5 * mod(s, 2)
+                        y = real(j - 1) + 0.25 + 0.5 * (s / 2)
+                        if (in_polygon(px, py, x, y)) inside = inside + 1
+                    end do
+                    if (inside == 4) cycle
+                    im%pixels(4, i, j) = int(iand(int(im%pixels(4, i, j)), 255) * inside / 4, kind(im%pixels))
+                end do
+            end do
+        end subroutine mask
+
         subroutine soften(im, sx, sy)
             !! Edges fading to transparent over the shares sx and sy of the
             !! width and height (a:softEdge).

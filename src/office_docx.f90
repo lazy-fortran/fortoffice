@@ -32,7 +32,7 @@ module office_docx
         FILE_IDLE, FILE_ACCEPTED
     use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, ITEM_CELL, &
         ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
-    use office_anim, only: look_t, effect_look, effect_end, filter_rects
+    use office_anim, only: look_t, effect_look, effect_end, filter_rects, recolour
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
@@ -680,6 +680,13 @@ contains
         real :: ca, sa, q(2), corners(2, 4)
         integer :: k
         r = it
+        ! colour changes: text, fill, outline
+        if (it%kind == ITEM_TEXT) then
+            r%color = recolour(it%color, look, 1)
+        else if (it%kind == ITEM_RECT .or. it%kind == ITEM_PATH) then
+            r%color = recolour(it%color, look, 2)
+            r%line = recolour(it%line, look, 3)
+        end if
         if (look%dx == 0.0 .and. look%dy == 0.0 .and. look%sx == 1.0 .and. look%sy == 1.0 .and. &
             look%turn == 0.0) return
         ca = cos(look%turn * acos(-1.0) / 180.0)

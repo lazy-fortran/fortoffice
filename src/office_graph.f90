@@ -268,7 +268,7 @@ contains
                     e0 = s0 + e0 - 1
                 end if
                 c%name = names(s0:e0 - 1)
-                classes = [classes, c]
+                call add_class(classes, c)
                 s0 = e0 + 1
             end do
         end subroutine define
@@ -1046,5 +1046,23 @@ contains
         write (b, '(i0)') n
         s = trim(b)
     end function itoa
+
+    subroutine add_class(classes, c)
+        !! c after the classes; grown by hand, as gfortran's array
+        !! constructors mishandle deferred-length components
+        type(class_t), allocatable, intent(inout) :: classes(:)
+        type(class_t), intent(in) :: c
+        type(class_t), allocatable :: grown(:)
+        integer :: j
+        allocate (grown(size(classes) + 1))
+        do j = 1, size(classes)
+            call move_alloc(classes(j)%name, grown(j)%name)
+            grown(j)%fill = classes(j)%fill
+            grown(j)%stroke = classes(j)%stroke
+            grown(j)%color = classes(j)%color
+        end do
+        grown(size(grown)) = c
+        call move_alloc(grown, classes)
+    end subroutine add_class
 
 end module office_graph

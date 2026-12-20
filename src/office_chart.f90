@@ -549,7 +549,7 @@ contains
                 rest = rest(k + 1:)
             end if
             if (len(line) > 0 .and. advance(line // " " // word, TEXT_PT, .false.) > width) then
-                lines = [lines, line]
+                lines = [character(len=256) :: lines, line]
                 line = word
             else if (len(line) > 0) then
                 line = line // " " // word
@@ -557,7 +557,7 @@ contains
                 line = word
             end if
         end do
-        lines = [lines, line]
+        lines = [character(len=256) :: lines, line]
     end function wrapped
 
     subroutine legend_bottom(c, e, w, y)

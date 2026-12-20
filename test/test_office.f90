@@ -121,6 +121,7 @@ program test_office
     call check_underlined_spaces()
     call check_slide_gradients()
     call check_slide_table_rows()
+    call check_slide_typing()
     call check_slide_equation_lines()
     call check_stand_in_width()
     call check_media_player()
@@ -1640,6 +1641,82 @@ contains
         end do
         call check(found == 1, "the stand-in's text laid out")
     end subroutine check_stand_in_width
+
+    subroutine check_slide_typing()
+        !! The table deck of check_slide_table_rows in the window: a click's
+        !! caret in a cell, a letter typed there, the slide drawn again, and
+        !! the typing undone (the first keystroke on a slide crashed).
+        use fortui, only: ui_init, ui_shutdown
+        use fortui_backend_headless, only: headless_backend_t
+        type(docx_kind_t) :: k
+        integer :: stat, para, j
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: LN = '<a:lnT w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>' // &
+            '</a:lnT><a:lnB w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnB>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(status_t) :: st
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/>' // &
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="2743200"/></p:xfrm>' // &
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>' // &
+            '<a:tblPr/><a:tblGrid><a:gridCol w="1828800"/></a:tblGrid>' // &
+            '<a:tr h="914400"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>a</a:t></a:r></a:p></a:txBody><a:tcPr>' // &
+            LN // '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:tcPr></a:tc></a:tr>' // &
+            '<a:tr h="914400"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>b</a:t></a:r></a:p></a:txBody><a:tcPr>' // &
+            LN // '<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:tcPr></a:tc></a:tr>' // &
+            '<a:tr h="914400"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>c</a:t></a:r></a:p></a:txBody><a:tcPr>' // &
+            LN // '<a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:tcPr></a:tc></a:tr>' // &
+            '</a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/typing.pptx", bytes, st)
+        call ui_init(headless_backend_t(), 800, 600, "typing", stat=stat)
+        call k%open(dir // "/typing.pptx", st)
+        call check(st%ok(), "a deck with a table opens in the window")
+        if (.not. st%ok()) return
+        call view_frames(k)
+        para = 0
+        do j = 1, k%doc%n_paras
+            if (doc_para_text(k%doc, j) == "b") para = j
+        end do
+        call check(para > 0, "the cell's paragraph")
+        if (para == 0) return
+        call docx_kind_caret(k, para, 1)
+        call docx_kind_edit(k, "type", "X")
+        call view_frames(k)
+        call check(doc_para_text(k%doc, para) == "bX", "a letter typed in a slide's table cell")
+        call k%run("edit.undo", st)
+        call view_frames(k)
+        call check(doc_para_text(k%doc, para) == "b", "and undone")
+        call ui_shutdown()
+    end subroutine check_slide_typing
+
+    subroutine view_frames(k)
+        !! Two frames of k's page view, drawn headless.
+        use fortui, only: ui_frame_begin, ui_present
+        type(docx_kind_t), intent(inout) :: k
+        integer :: f
+        do f = 1, 2
+            call ui_frame_begin()
+            call k%view("pages")
+            call ui_present()
+        end do
+    end subroutine view_frames
 
     subroutine check_shadows()
         !! A white box casting a half-transparent black shadow 4 pt to the
@@ -3600,18 +3677,18 @@ contains
         character(len=:), allocatable :: out
         logical :: is_error, edited
         call k%open(dir // "/morph.pptx", st)
-        call check(st%ok() .and. size(k%pptx%slides) == 2, "a deck of two slides")
+        call check(st%ok() .and. size(k%doc%slides) == 2, "a deck of two slides")
         if (.not. st%ok()) return
         call tool_run(k, "office_edit", '{"edits":[{"op":"duplicate_slide","slide":"1"},' // &
             '{"op":"add_slide","slide":"3"},{"op":"move_slide","slide":"4","to":"1"},' // &
             '{"op":"delete_slide","slide":"2"}]}', "", out, is_error, edited)
-        call check(.not. is_error .and. size(k%pptx%slides) == 3 .and. size(k%lay%pages) == 3, &
+        call check(.not. is_error .and. size(k%doc%slides) == 3 .and. size(k%lay%pages) == 3, &
             "copied, added, moved and deleted: " // out)
         k%pv%page = 1
         call k%run("insert.new_slide", st)
-        call check(size(k%pptx%slides) == 4, "New slide in the window")
+        call check(size(k%doc%slides) == 4, "New slide in the window")
         call k%run("edit.undo", st)
-        call check(size(k%pptx%slides) == 3, "and undone")
+        call check(size(k%doc%slides) == 3, "and undone")
         ! two boxes aligned at their left edges, then sent behind the first
         call tool_run(k, "office_edit", '{"edits":[{"op":"add_shape","slide":"1","name":"P","x":"100",' // &
             '"y":"300","width":"50","height":"50"},{"op":"add_shape","slide":"1","name":"Q","x":"300","y":"400",' // &
@@ -3620,7 +3697,7 @@ contains
         call check(.not. is_error .and. abs(x_of(k, "P") - x_of(k, "Q")) < 1 .and. &
             abs(x_of(k, "P") - 100 * 12700) < 13000, &
             "aligned at the left edge: " // out)
-        call check(trim(k%pptx%shapes(k%pptx%slides(1)%shapes(1))%name) == "Q", "Q sent to the back")
+        call check(trim(k%doc%shapes(k%doc%slides(1)%shapes(1))%name) == "Q", "Q sent to the back")
     end subroutine check_slide_ops
 
     integer(8) function x_of(k, name)
@@ -3629,9 +3706,9 @@ contains
         character(*), intent(in) :: name
         integer :: j
         x_of = -1
-        do j = 1, size(k%pptx%slides(1)%shapes)
-            if (trim(k%pptx%shapes(k%pptx%slides(1)%shapes(j))%name) == name) &
-                x_of = k%pptx%shapes(k%pptx%slides(1)%shapes(j))%x
+        do j = 1, size(k%doc%slides(1)%shapes)
+            if (trim(k%doc%shapes(k%doc%slides(1)%shapes(j))%name) == name) &
+                x_of = k%doc%shapes(k%doc%slides(1)%shapes(j))%x
         end do
     end function x_of
 

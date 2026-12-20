@@ -147,7 +147,7 @@ contains
                 cols = [cols, c%col]
                 kinds = [kinds, kind]
                 nums = [nums, x]
-                texts = [texts, t]
+                texts = [character(len=256) :: texts, t]
             end associate
         end do
     end subroutine changed

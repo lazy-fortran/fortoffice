@@ -75,8 +75,8 @@ module office_docx
         ! an OpenDocument spreadsheet, its sheets printed as pages
         type(odt_t) :: odt
         logical :: odf = .false.
-        ! a PowerPoint presentation, its slides shown and printed as pages
-        type(pptx_t) :: pptx
+        ! a PowerPoint presentation (held in `doc`), its slides shown and
+        ! printed as pages
         logical :: slides = .false.
         ! an Excel workbook, its sheets printed as pages
         type(xlsx_t) :: xlsx
@@ -180,6 +180,7 @@ contains
         type(ui_measurer_t) :: m
         type(docx_t) :: word
         type(odt_t) :: odt
+        type(pptx_t) :: deck
         self%path = path
         self%odf = .false.
         ! a deck or workbook has no text model; one of an earlier file goes
@@ -201,9 +202,12 @@ contains
             call layout_sheets(self%xlsx, m, self%lay)
             self%words = 0
         else if (self%slides) then
-            call pptx_open_file(path, self%pptx, st)
+            call pptx_open_file(path, deck, st)
             if (.not. st%ok()) return
-            call layout_slides(self%pptx, m, self%lay)
+            ! held where the editor works, as every editable document is
+            if (allocated(self%doc)) deallocate (self%doc)
+            allocate (self%doc, source=deck)
+            call layout_slides(self%doc, m, self%lay)
             self%words = 0
         else
             if (allocated(self%doc)) deallocate (self%doc)
@@ -1293,7 +1297,7 @@ contains
             k = self%show%pages(p)%slide
             if (k < 1) return
             if (self%slides) then
-                text = notes_text(self%pptx, k)
+                text = notes_text(self%doc, k)
             else if (self%odp) then
                 text = notes_text(self%doc, k)
             end if
@@ -1396,7 +1400,7 @@ contains
             character(len=:), allocatable :: a
             a = ""
             if (self%slides) then
-                if (sh <= self%pptx%n_shapes) a = trim(self%pptx%shapes(sh)%action)
+                if (sh <= self%doc%n_shapes) a = trim(self%doc%shapes(sh)%action)
             else if (self%odp) then
                 if (sh <= self%doc%n_shapes) a = trim(self%doc%shapes(sh)%action)
             end if
@@ -1407,8 +1411,8 @@ contains
             character(len=:), allocatable :: a
             a = ""
             if (self%slides) then
-                if (r <= self%pptx%n_runs) then
-                    if (allocated(self%pptx%runs(r)%link)) a = self%pptx%runs(r)%link
+                if (r <= self%doc%n_runs) then
+                    if (allocated(self%doc%runs(r)%link)) a = self%doc%runs(r)%link
                 end if
             end if
         end function run_link
@@ -1458,7 +1462,7 @@ contains
             integer, intent(in) :: k
             character(len=:), allocatable :: data
             type(status_t) :: rst
-            call self%pptx%image(self%show%items(k)%media, data, rst)
+            call self%doc%image(self%show%items(k)%media, data, rst)
             if (.not. rst%ok()) return
             call media_start(self%player, k, self%show%items(k)%media, data, self%show%items(k)%video, &
                 nint(self%show%items(k)%w * view%zoom), nint(self%show%items(k)%h * view%zoom), ui_time())
@@ -1996,9 +2000,7 @@ contains
         real :: w, h
         if (self%pictures(k)%tried) return
         self%pictures(k)%tried = .true.
-        if (self%slides) then
-            call self%pptx%image(picture_part(self%lay%images(k)), data, st)
-        else if (self%odf) then
+        if (self%odf) then
             call self%odt%image(picture_part(self%lay%images(k)), data, st)
         else if (self%book) then
             call self%xlsx%image(picture_part(self%lay%images(k)), data, st)
@@ -2007,9 +2009,7 @@ contains
         end if
         if (.not. st%ok()) return
         call picture_size(self%lay, k, w, h)
-        if (self%slides) then
-            call picture_decode(self%pptx, data, w, h, img, status)
-        else if (self%odf) then
+        if (self%odf) then
             call picture_decode(self%odt, data, w, h, img, status)
         else if (self%book) then
             call picture_decode(self%xlsx, data, w, h, img, status)
@@ -2389,21 +2389,24 @@ contains
             character(*), intent(in) :: cmd
             type(undo_t), allocatable :: old(:)
             integer :: k
-            k = max(1, min(self%pv%page, size(self%pptx%slides)))
+            k = max(1, min(self%pv%page, size(self%doc%slides)))
             call docx_kind_begin(self, old)
-            select case (cmd)
-            case ("insert.new_slide"); call pptx_slide_new(self%pptx, k, st)
-            case ("edit.duplicate_slide"); call pptx_slide_duplicate(self%pptx, k, st)
-            case ("edit.delete_slide"); call pptx_slide_delete(self%pptx, k, st)
-            case ("edit.slide_up"); if (k > 1) call pptx_slide_move(self%pptx, k, k - 1, st)
-            case default; if (k < size(self%pptx%slides)) call pptx_slide_move(self%pptx, k, k + 1, st)
+            select type (deck => self%doc)
+            type is (pptx_t)
+                select case (cmd)
+                case ("insert.new_slide"); call pptx_slide_new(deck, k, st)
+                case ("edit.duplicate_slide"); call pptx_slide_duplicate(deck, k, st)
+                case ("edit.delete_slide"); call pptx_slide_delete(deck, k, st)
+                case ("edit.slide_up"); if (k > 1) call pptx_slide_move(deck, k, k - 1, st)
+                case default; if (k < size(deck%slides)) call pptx_slide_move(deck, k, k + 1, st)
+                end select
             end select
             if (st%ok()) call docx_kind_commit(self, old)
             select case (cmd)
             case ("insert.new_slide", "edit.duplicate_slide"); call page_view_go(self%pv, k + 1)
             case ("edit.slide_up"); call page_view_go(self%pv, max(1, k - 1))
-            case ("edit.slide_down"); call page_view_go(self%pv, min(size(self%pptx%slides), k + 1))
-            case default; call page_view_go(self%pv, min(k, size(self%pptx%slides)))
+            case ("edit.slide_down"); call page_view_go(self%pv, min(size(self%doc%slides), k + 1))
+            case default; call page_view_go(self%pv, min(k, size(self%doc%slides)))
             end select
         end subroutine slide_command
 
@@ -2519,7 +2522,7 @@ contains
         class(docx_kind_t), intent(inout) :: self
         type(ui_measurer_t) :: m
         if (self%slides) then
-            call layout_slides(self%pptx, m, self%lay)
+            call layout_slides(self%doc, m, self%lay)
         else if (self%odp) then
             call layout_slides(self%doc, m, self%lay)
         else
@@ -2531,14 +2534,10 @@ contains
             deallocate (self%pictures)
             allocate (self%pictures(self%lay%n_images))
         end if
-        ! a deck's text is edited through the tools only, without a caret; a
-        ! running show shows the edit at once
-        if (self%slides .or. self%odp) then
-            if (self%showing) then
-                self%show = layout_builds(self%lay, leaving=.true.)
-                self%show_page = min(self%show_page, size(self%show%pages) + 1)
-            end if
-            return
+        ! a running show shows the edit at once
+        if ((self%slides .or. self%odp) .and. self%showing) then
+            self%show = layout_builds(self%lay, leaving=.true.)
+            self%show_page = min(self%show_page, size(self%show%pages) + 1)
         end if
         self%anchor = place_t()
         self%focus = place_t()
@@ -2724,7 +2723,7 @@ contains
                 st = status_fail(STD_ERR_FORMAT, "A presentation is saved as .pptx.")
                 return
             end if
-            call self%pptx%save(path, st)
+            call self%doc%save(path, st)
             if (.not. st%ok()) return
             self%modified = .false.
             self%path = path
@@ -3050,13 +3049,9 @@ contains
                 if (part_name(self, part) == u%part) exit
             end do
             if (part <= part_count(self)) then
-                if (.not. self%slides) call sync(self)
+                call sync(self)
                 call push_undo(to, n_to, u%part, part_xml(self, part), self%focus_para, self%focus_index, u%group)
-                if (self%slides) then
-                    call self%pptx%restore(u%part, u%text, st)
-                else
-                    call self%doc%restore(u%part, u%text, st)
-                end if
+                call self%doc%restore(u%part, u%text, st)
             end if
             ! the other parts of the same edit
             if (u%group == 0 .or. n_from == 0) exit
@@ -3064,7 +3059,7 @@ contains
         end do
         self%modified = .true.
         call relayout(self)
-        if (.not. self%slides) call set_caret(self, u%para, u%index)
+        call set_caret(self, u%para, u%index)
     end subroutine undo_step
 
     subroutine push_undo(stack, n, part, text, para, index, group)
@@ -3919,31 +3914,19 @@ contains
         class(docx_kind_t), intent(in) :: self
         integer, intent(in) :: part
         character(len=:), allocatable :: text, name
-        if (self%slides) then
-            call self%pptx%part_text(part, name, text)
-        else
-            call self%doc%part_text(part, name, text)
-        end if
+        call self%doc%part_text(part, name, text)
     end function part_xml
 
     function part_name(self, part) result(name)
         class(docx_kind_t), intent(in) :: self
         integer, intent(in) :: part
         character(len=:), allocatable :: text, name
-        if (self%slides) then
-            call self%pptx%part_text(part, name, text)
-        else
-            call self%doc%part_text(part, name, text)
-        end if
+        call self%doc%part_text(part, name, text)
     end function part_name
 
     integer function part_count(self) result(n)
         class(docx_kind_t), intent(in) :: self
-        if (self%slides) then
-            n = self%pptx%part_count()
-        else
-            n = self%doc%part_count()
-        end if
+        n = self%doc%part_count()
     end function part_count
 
 

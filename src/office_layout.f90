@@ -1418,7 +1418,7 @@ contains
         if (len(d%paras(k)%label) > 0) f%last_list = d%paras(k)%list
         f%last_auto_after = d%paras(k)%pp%auto_after == 1
     contains
-        subroutine place_lines()
+        recursive subroutine place_lines()
             !! The lines on pages: a paragraph kept together moves whole to the
             !! next page; with widow and orphan control (Word's default) no
             !! page holds only the first or only the last line.
@@ -1453,7 +1453,7 @@ contains
             end do
         end subroutine place_lines
 
-        integer function fitting(j) result(c)
+        recursive integer function fitting(j) result(c)
             !! Lines from j on that fit on the page, up to a hard page break.
             integer, intent(in) :: j
             real :: y
@@ -1467,7 +1467,7 @@ contains
             end do
         end function fitting
 
-        subroutine put(j0, j1)
+        recursive subroutine put(j0, j1)
             integer, intent(in) :: j0, j1
             integer :: j
             do j = j0, j1
@@ -2333,7 +2333,7 @@ contains
             L%items(j)%shape = k
             L%items(j)%appear = d%shapes(k)%appear
             L%items(j)%leave = d%shapes(k)%leave
-            if (L%items(j)%para > 0 .and. L%items(j)%para <= size(d%paras)) then
+            if (L%items(j)%para > 0 .and. L%items(j)%para <= d%n_paras) then
                 L%items(j)%appear = max(L%items(j)%appear, d%paras(L%items(j)%para)%appear)
                 if (d%paras(L%items(j)%para)%leave > 0) L%items(j)%leave = d%paras(L%items(j)%para)%leave
             end if
@@ -2492,7 +2492,7 @@ contains
             ! right edge
             if (.not. s%wrap) then
                 do j = first, L%n_items
-                    if (L%items(j)%para < 1 .or. L%items(j)%para > size(d%paras)) cycle
+                    if (L%items(j)%para < 1 .or. L%items(j)%para > d%n_paras) cycle
                     select case (d%paras(L%items(j)%para)%pp%align)
                     case (ALIGN_CENTER)
                         call move_items(L, j, (tb(3) - tb(1) - real(s%insets(1) + s%insets(3)) / 12700.0 - &
@@ -4713,8 +4713,9 @@ contains
         !! Whether s is one character from U+1F000 on, the supplementary
         !! signs (Wingdings' arrows) that text fonts lack.
         character(*), intent(in) :: s
-        lone_sign = len(s) == 4 .and. iachar(s(1:1)) >= 240
-        if (lone_sign) lone_sign = cp_at(s, 1) >= int(z'1F000')
+        lone_sign = .false.
+        if (len(s) /= 4) return
+        lone_sign = iachar(s(1:1)) >= 240 .and. cp_at(s, 1) >= int(z'1F000')
     end function lone_sign
 
     function sign_family(m, cp, fam) result(family)

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Tests built with gfortran's runtime checks (fo's debug profile: bounds,
+# substrings, unallocated arguments, recursion), which the default flags
+# leave out and which found five latent errors at once.
+set -eu
+fo build
+exec fo test --profile debug --since HEAD^

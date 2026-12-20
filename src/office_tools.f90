@@ -262,7 +262,7 @@ contains
             end if
             call docx_kind_begin(d, old)
             if (d%slides) then
-                call tool_edits(d%pptx, args, author, out, is_error, edited)
+                call tool_edits(d%doc, args, author, out, is_error, edited)
             else
                 call tool_edits(d%doc, args, author, out, is_error, edited)
             end if
@@ -469,7 +469,7 @@ contains
         if (d%odp) then
             out = slides_read(d, d%doc, args, what)
         else
-            out = slides_read(d, d%pptx, args, what)
+            out = slides_read(d, d%doc, args, what)
         end if
     end function read_slides
 
@@ -562,7 +562,7 @@ contains
         end if
         limit = int_or(json_value(args, "limit"), 50)
         if (d%slides) then
-            out = matches(d%pptx, q, json_value(args, "case_sensitive") == "true", limit)
+            out = matches(d%doc, q, json_value(args, "case_sensitive") == "true", limit)
         else if (allocated(d%doc) .and. .not. (d%book .or. d%odf)) then
             out = matches(d%doc, q, json_value(args, "case_sensitive") == "true", limit)
         else
@@ -1743,7 +1743,7 @@ contains
             dot = index(d%path, ".", back=.true.)
             src = dir // "/snapshot" // d%path(dot:)
             if (d%slides) then
-                call d%pptx%save(src, st)
+                call d%doc%save(src, st)
             else
                 call d%doc%save(src, st)
             end if
@@ -1810,7 +1810,7 @@ contains
         lay = d%lay
         if (json_value(args, "builds") == "true") lay = layout_builds(lay)
         if (d%slides) then
-            call export_pdf(d%pptx, lay, path, st)
+            call export_pdf(d%doc, lay, path, st)
         else if (d%book) then
             call export_pdf(d%xlsx, lay, path, st)
         else if (d%odf) then
@@ -1924,7 +1924,7 @@ contains
         logical, allocatable :: seen(:)
         integer :: j, s
         out = ""
-        allocate (seen(size(d%pptx%slides)))
+        allocate (seen(size(d%doc%slides)))
         seen = .false.
         j = 0
         do while (len(json_value(args, "edits." // itoa(j) // ".op")) > 0)
@@ -1951,7 +1951,7 @@ contains
         real :: f(4), g(4), w, h, top, bottom, right, left
         character(len=:), allocatable :: found
         found = ""
-        associate (p => d%pptx)
+        associate (p => d%doc)
             if (s < 1 .or. s > size(p%slides)) then
                 out = ""
                 return
@@ -2031,7 +2031,7 @@ contains
             do q = 1, d%lay%n_items
                 associate (it => d%lay%items(q))
                     if (it%kind /= ITEM_TEXT .or. it%page /= page) cycle
-                    if (it%para < 1 .or. it%para > d%pptx%n_paras) cycle
+                    if (it%para < 1 .or. it%para > d%doc%n_paras) cycle
                     if (owner(it%para) /= k .or. len_trim(it%text) == 0) cycle
                     smallest = min(smallest, it%size)
                 end associate
@@ -2047,9 +2047,9 @@ contains
             integer :: q, n
             box = [huge(1.0), huge(1.0), -huge(1.0), -huge(1.0)]
             n = 0
-            do q = 1, size(d%pptx%slides(s)%shapes)
-                if (glued(d%pptx%slides(s)%shapes(q))) cycle
-                r = frame(d%pptx%slides(s)%shapes(q))
+            do q = 1, size(d%doc%slides(s)%shapes)
+                if (glued(d%doc%slides(s)%shapes(q))) cycle
+                r = frame(d%doc%slides(s)%shapes(q))
                 box = [min(box(1), r(1)), min(box(2), r(2)), max(box(3), r(3)), max(box(4), r(4))]
                 n = n + 1
             end do
@@ -2062,18 +2062,18 @@ contains
         logical function glued(k)
             !! A connector or a line, which may cross shapes' frames.
             integer, intent(in) :: k
-            glued = d%pptx%shapes(k)%glued_from > 0 .or. d%pptx%shapes(k)%glued_to > 0 .or. &
-                d%pptx%shapes(k)%kind == SHAPE_LINE
-            if (allocated(d%pptx%shapes(k)%paths)) then
-                if (size(d%pptx%shapes(k)%paths) > 0) glued = glued .or. d%pptx%shapes(k)%paths(1)%fill == 0
+            glued = d%doc%shapes(k)%glued_from > 0 .or. d%doc%shapes(k)%glued_to > 0 .or. &
+                d%doc%shapes(k)%kind == SHAPE_LINE
+            if (allocated(d%doc%shapes(k)%paths)) then
+                if (size(d%doc%shapes(k)%paths) > 0) glued = glued .or. d%doc%shapes(k)%paths(1)%fill == 0
             end if
         end function glued
 
         function frame(k) result(r)
             integer, intent(in) :: k
             real :: r(4)
-            r = [real(d%pptx%shapes(k)%x), real(d%pptx%shapes(k)%y), real(d%pptx%shapes(k)%x + &
-                d%pptx%shapes(k)%cx), real(d%pptx%shapes(k)%y + d%pptx%shapes(k)%cy)] / 12700.0
+            r = [real(d%doc%shapes(k)%x), real(d%doc%shapes(k)%y), real(d%doc%shapes(k)%x + &
+                d%doc%shapes(k)%cx), real(d%doc%shapes(k)%y + d%doc%shapes(k)%cy)] / 12700.0
         end function frame
 
         logical function inside(r, t)

@@ -146,6 +146,7 @@ program test_office
     call check_markup()
     call check_table_pages()
     call check_keep_next_spacing()
+    call check_enter_and_typing_format()
     call check_terminal_cells()
     call check_cli()
     call check_east_asian_lines()
@@ -3509,6 +3510,36 @@ contains
         call check(all(head_pages == 1), "the header row repeats on the second page")
         call check(all(long_pages == 1) .and. lines == 80, "the long row splits between lines")
     end subroutine check_table_pages
+
+    subroutine check_enter_and_typing_format()
+        !! Enter at the end of a heading begins a paragraph of its next style;
+        !! Bold with nothing selected makes the text typed next bold.
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        integer :: j
+        logical :: bold
+        call write_file(dir // "/next.docx", docx(para("Title", '<w:pStyle w:val="Heading1"/>'), "Mono", &
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' // &
+            '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>' // &
+            '<w:next w:val="Normal"/></w:style>'), st)
+        call k%open(dir // "/next.docx", st)
+        if (.not. st%ok()) return
+        call docx_kind_caret(k, 1, 5)
+        call docx_kind_edit(k, "split", "")
+        call check(k%doc%n_paras == 2, "Enter begins a paragraph")
+        if (k%doc%n_paras == 2) call check(trim(k%doc%paras(2)%pp%style) /= "Heading1", &
+            "after a heading of its next style: " // trim(k%doc%paras(2)%pp%style))
+        call k%run("format.bold", st)
+        call docx_kind_edit(k, "type", "B")
+        call docx_kind_edit(k, "type", "c")
+        bold = .false.
+        do j = k%doc%paras(2)%first_run, k%doc%paras(2)%first_run + k%doc%paras(2)%n_runs - 1
+            if (allocated(k%doc%runs(j)%text)) then
+                if (index(k%doc%runs(j)%text, "B") > 0) bold = k%doc%runs(j)%rp%bold == 1
+            end if
+        end do
+        call check(doc_para_text(k%doc, 2) == "Bc" .and. bold, "Bold with nothing selected: the typed text bold")
+    end subroutine check_enter_and_typing_format
 
     subroutine check_keep_next_spacing()
         !! A heading kept with the next paragraph and 60 pt of space above it

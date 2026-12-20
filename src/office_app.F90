@@ -1188,8 +1188,10 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(status_t) :: st
         integer :: k, t, style
+        logical :: used, picked
         character(len=12), parameter :: STYLES(4) = [character(len=12) :: "Normal", "Heading 1", &
             "Heading 2", "Heading 3"]
+        used = .false.
         call row_begin(id="toolbar", wrap=.true.)
         if (button("open", "", icon="document-open", tooltip="Open (" // shortcut_text("mod+o") // ")")) &
             call file_dialog_open(w%chooser, "Open document", extensions=".docx,.odt,.pptx,.odp,.xlsx,.ods")
@@ -1200,15 +1202,23 @@ contains
                 do k = 1, size(cmds)
                     if (trim(cmds(k)%id) /= trim(TOOLS(t))) cycle
                     if (button(trim(cmds(k)%id), "", icon=tool_icon(cmds(k)%id), tooltip=tip(cmds(k)), &
-                        enabled=cmds(k)%enabled, pressed=cmds(k)%checked)) call run_command(w, trim(cmds(k)%id), st)
+                        enabled=cmds(k)%enabled, pressed=cmds(k)%checked)) then
+                        call run_command(w, trim(cmds(k)%id), st)
+                        used = .true.
+                    end if
                 end do
                 if (trim(TOOLS(t)) == "edit.paste") then
                     style = current_style(cmds)
-                    if (dropdown("style", STYLES, style, width=110.0)) call run_command(w, &
-                        trim(style_command(style)), st)
-                    call font_pickers(w)
+                    if (dropdown("style", STYLES, style, width=110.0)) then
+                        call run_command(w, trim(style_command(style)), st)
+                        used = .true.
+                    end if
+                    call font_pickers(w, picked)
+                    used = used .or. picked
                 end if
             end do
+            ! typing goes on in the text after a tool or list was used
+            if (used .and. .not. w%saving_as) call ui_focus("pages")
             ! the shortcuts of commands that are in no menu (the menus' items
             ! answer their own)
             do k = 1, size(cmds)
@@ -1224,10 +1234,12 @@ contains
         call row_end()
     end subroutine toolbar
 
-    subroutine font_pickers(w)
+    subroutine font_pickers(w, picked)
         !! The family and size of the text where the selection starts, chosen
-        !! from lists, and menus of text colours and highlights.
+        !! from lists, and menus of text colours and highlights; `picked`
+        !! when one was chosen.
         type(office_window_t), intent(inout) :: w
+        logical, intent(out) :: picked
         character(len=24), parameter :: FAMILIES(12) = [character(len=24) :: "Aptos", "Calibri", "Cambria", &
             "Arial", "Times New Roman", "Georgia", "Verdana", "Segoe UI", "Courier New", "Consolas", &
             "Garamond", "Liberation Sans"]
@@ -1248,6 +1260,7 @@ contains
         character(len=:), allocatable :: fam
         character(len=8) :: buf
         integer :: k, f, z, pick
+        picked = .false.
         select type (d => w%doc)
         type is (docx_kind_t)
             rp = docx_kind_rp(d)
@@ -1266,18 +1279,26 @@ contains
             else
                 fams = FAMILIES
             end if
-            if (dropdown("font", fams, f, width=130.0)) call run_command(w, "format.font:" // trim(fams(f)), st)
+            if (dropdown("font", fams, f, width=130.0)) then
+                call run_command(w, "format.font:" // trim(fams(f)), st)
+                picked = .true.
+            end if
             z = 0
             do k = 1, size(SIZES)
                 write (buf, '(f0.1)') real(merge(rp%size, 22, rp%size > 0)) / 2.0
                 if (buf(len_trim(buf) - 1:len_trim(buf)) == ".0") buf = buf(1:len_trim(buf) - 2)
                 if (trim(SIZES(k)) == trim(buf)) z = k
             end do
-            if (dropdown("size", SIZES, z, width=72.0)) call run_command(w, "format.size:" // trim(SIZES(z)), st)
+            if (dropdown("size", SIZES, z, width=72.0)) then
+                call run_command(w, "format.size:" // trim(SIZES(z)), st)
+                picked = .true.
+            end if
             pick = menu("colour", "A", COLOURS, icon="draw-freehand")
             if (pick > 0) call run_command(w, "format.color:" // trim(HEXES(pick)), st)
+            picked = picked .or. pick > 0
             pick = menu("highlight", "", MARKS, icon="draw-eraser")
             if (pick > 0) call run_command(w, "format.highlight:" // trim(MARK_HEXES(pick)), st)
+            picked = picked .or. pick > 0
         end select
     end subroutine font_pickers
 

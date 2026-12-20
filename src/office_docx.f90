@@ -11,7 +11,7 @@ module office_docx
     use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell, ods_insert
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save, &
         xlsx_insert, xlsx_filter, xlsx_freeze, pptx_slide_new, pptx_slide_duplicate, pptx_slide_delete, pptx_slide_move
-    use fortooxml, only: shape_spec_t, pptx_table_add, pptx_picture_add, docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
+    use fortooxml, only: shape_spec_t, pptx_table_add, pptx_picture_add, docx_t, docx_next_style, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
         doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
         PROP_FONT, P_ALIGN => PARA_ALIGN, P_INDENT_LEFT => PARA_INDENT_LEFT, document_t
@@ -101,6 +101,11 @@ module office_docx
         ! text the clipboard got, to know a paste of it again
         character(len=1024), allocatable :: clip(:, :)
         integer :: clip_row = 0, clip_col = 0
+        ! formats chosen with no text selected, for the next text typed at
+        ! that place: their names and values
+        integer :: n_pending = 0, pending_para = 0, pending_index = -1
+        character(len=16) :: pending_name(8) = ""
+        character(len=64) :: pending_value(8) = ""
         character(len=:), allocatable :: clip_text
         type(xlsx_t), allocatable :: book_undo(:), book_redo(:)
         type(odt_t), allocatable :: sheet_undo(:), sheet_redo(:)
@@ -142,7 +147,8 @@ module office_docx
         real :: double_time = -10.0
         type(ui_measurer_t) :: m
         ! on a terminal: the pages as character cells, the first row and
-        ! column shown, and the caret last brought into view
+        ! column shown, and the caret last brought into view; whether the
+        ! pages have taken the keyboard once
         type(cell_map_t) :: cm
         integer :: cm_top = 0, cm_left = 0
         type(canvas_view_t) :: cm_view
@@ -336,6 +342,13 @@ contains
             call cells_view(self, id)
             call page_menu(self)
             return
+        end if
+        ! the keys go to the pages from the start, typing at the text's start
+        if (.not. self%cm_focused) then
+            call ui_focus(id)
+            self%cm_focused = .true.
+            if (self%focus%item == 0 .and. .not. (self%slides .or. self%odp .or. self%book)) &
+                call doc_end(self, -1, .false.)
         end if
         if (self%view_height > 0.0) then
             call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, &
@@ -2418,7 +2431,8 @@ contains
         cmds(47)%enabled = self%focus_para > 0 .or. self%slides
         cmds(32:37)%enabled = self%focus_para > 0
         cmds(40)%enabled = self%focus_para > 0
-        cmds(14:16)%enabled = self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index
+        ! with nothing selected, for the text typed next
+        cmds(14:16)%enabled = self%focus_para > 0
         rp = start_rp(self)
         cmds(14)%checked = rp%bold == 1
         cmds(15)%checked = rp%italic == 1
@@ -3251,8 +3265,8 @@ contains
         character(*), intent(in) :: what, text
         type(edit_place_t) :: a, b
         type(status_t) :: st
-        integer :: para, index, part, para_b, index_b
-        character(len=:), allocatable :: before
+        integer :: para, index, part, para_b, index_b, k
+        character(len=:), allocatable :: before, next
         logical :: joins
         call sync(self)
         if (self%focus_para == 0) return
@@ -3323,9 +3337,29 @@ contains
                 else
                     call self%doc%insert(a, text, st)
                 end if
+                ! the formats chosen here with nothing selected, on the text typed
+                if (st%ok() .and. self%n_pending > 0 .and. para == self%pending_para .and. &
+                    index == self%pending_index) then
+                    do k = 1, self%n_pending
+                        call self%doc%format(doc_place_at(self%doc, para, index), &
+                            doc_place_at(self%doc, para, index + len(text)), run_prop(trim(self%pending_name(k))), &
+                            trim(self%pending_value(k)), st)
+                        if (.not. st%ok()) exit
+                    end do
+                    self%n_pending = 0
+                end if
                 index = index + len(text)
             end if
         case ("split")
+            ! Enter at a paragraph's end begins one of the style's next style
+            next = ""
+            if (index == para_length(self, para)) then
+                select type (doc => self%doc)
+                type is (docx_t)
+                    next = docx_next_style(doc, trim(doc%paras(para)%pp%style))
+                    if (next == trim(doc%paras(para)%pp%style)) next = ""
+                end select
+            end if
             if (self%tracking) then
                 call self%doc%split(a, st, author=self%author)
             else
@@ -3333,6 +3367,7 @@ contains
             end if
             para = para + 1
             index = 0
+            if (st%ok() .and. len(next) > 0) call self%doc%para_style(para, next, st)
         end select
         if (.not. st%ok()) then
             self%message = st%message
@@ -3911,6 +3946,7 @@ contains
         !! The properties of the run where the selection starts.
         class(docx_kind_t), intent(in) :: self
         type(edit_place_t) :: a
+        integer :: k
         rp = rprops_t()
         if (.not. allocated(self%doc)) return
         if (self%focus_para == 0) return
@@ -3921,6 +3957,19 @@ contains
             a = doc_place_at(self%doc, self%focus_para, self%focus_index + 1)
         end if
         if (a%run > 0) rp = self%doc%runs(a%run)%rp
+        ! formats waiting at the caret for the text typed there
+        if (self%n_pending > 0 .and. self%focus_para == self%pending_para .and. &
+            self%focus_index == self%pending_index .and. self%anchor_para == self%focus_para .and. &
+            self%anchor_index == self%focus_index) then
+            do k = 1, self%n_pending
+                select case (trim(self%pending_name(k)))
+                case ("bold"); rp%bold = merge(1, 0, self%pending_value(k) == "on")
+                case ("italic"); rp%italic = merge(1, 0, self%pending_value(k) == "on")
+                case ("underline"); rp%underline = merge(1, 0, self%pending_value(k) == "on")
+                case ("strike"); rp%strike = merge(1, 0, self%pending_value(k) == "on")
+                end select
+            end do
+        end if
     end function start_rp
 
     subroutine format(self, name, value)
@@ -3946,6 +3995,23 @@ contains
             ia = self%focus_index
             pb = self%anchor_para
             ib = self%anchor_index
+        end if
+        ! a run format with nothing selected waits for the text typed here
+        if (pa == pb .and. ia == ib .and. any(name == [character(len=9) :: "bold", "italic", "underline", &
+            "strike", "size", "color", "highlight", "font"])) then
+            if (self%pending_para /= pb .or. self%pending_index /= ib) self%n_pending = 0
+            self%pending_para = pb
+            self%pending_index = ib
+            k = findloc(self%pending_name(1:self%n_pending), name, 1)
+            if (k == 0 .and. self%n_pending < size(self%pending_name)) then
+                self%n_pending = self%n_pending + 1
+                k = self%n_pending
+            end if
+            if (k > 0) then
+                self%pending_name(k) = name
+                self%pending_value(k) = value
+            end if
+            return
         end if
         part = self%doc%paras(pa)%part
         before = part_xml(self, part)

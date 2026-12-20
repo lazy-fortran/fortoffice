@@ -167,6 +167,7 @@ module office_docx
         logical :: tracking = .false.
         character(len=:), allocatable :: author
         type(file_dialog_t) :: picker     ! a picture to insert
+        logical :: picking = .false.      ! the picker was open last frame
         type(place_t) :: synced_anchor, synced_focus
         ! the words of the document's main text, counted at each layout
         integer :: words = 0
@@ -314,6 +315,9 @@ contains
         type(box_t), allocatable :: boxes(:)
         call file_dialog_poll(self%picker)
         if (self%picker%active) call file_dialog_show(self%picker)
+        ! the keys back to the pages once the picker is closed
+        if (self%picking .and. .not. self%picker%active) call ui_focus(id)
+        self%picking = self%picker%active
         if (self%picker%status == FILE_ACCEPTED) then
             self%picker%status = FILE_IDLE
             call insert_picture(self)
@@ -2278,7 +2282,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(69))
+        allocate (cmds(76))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -2390,6 +2394,25 @@ contains
         cmds(68)%enabled = self%book .and. .not. self%odf .and. .not. self%pages
         cmds(69) = command_t(id="view.page_layout", label="Page layout")
         cmds(69)%enabled = self%book
+        ! a Word document's pages
+        cmds(70) = command_t(id="layout.portrait", label="Portrait")
+        cmds(71) = command_t(id="layout.landscape", label="Landscape")
+        cmds(72) = command_t(id="layout.a4", label="A4")
+        cmds(73) = command_t(id="layout.letter", label="Letter")
+        cmds(74) = command_t(id="layout.margins_normal", label="Normal margins (2.54 cm)")
+        cmds(75) = command_t(id="layout.margins_narrow", label="Narrow margins (1.27 cm)")
+        cmds(76) = command_t(id="layout.margins_wide", label="Wide margins (5.08 cm at the sides)")
+        cmds(70:76)%enabled = allocated(self%doc) .and. .not. (self%slides .or. self%odp .or. self%book .or. self%odf)
+        if (cmds(70)%enabled) then
+            if (size(self%doc%sections) > 0) then
+                associate (sec => self%doc%sections(size(self%doc%sections)))
+                    cmds(71)%checked = sec%page_w > sec%page_h
+                    cmds(70)%checked = .not. cmds(71)%checked
+                    cmds(72)%checked = abs(min(sec%page_w, sec%page_h) - 11906) < 20
+                    cmds(73)%checked = abs(min(sec%page_w, sec%page_h) - 12240) < 20
+                end associate
+            end if
+        end if
         cmds(62:66)%enabled = self%slides .and. .not. self%showing
         cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0 .or. self%slides
@@ -2496,6 +2519,9 @@ contains
             call book_filter(self)
         case ("view.page_layout")
             self%pages = .not. self%pages
+        case ("layout.portrait", "layout.landscape", "layout.a4", "layout.letter", "layout.margins_normal", &
+            "layout.margins_narrow", "layout.margins_wide")
+            call page_setup(self, id)
         case ("show.end")
             self%showing = .false.
             ! the editor at the slide the show ended on, as PowerPoint
@@ -3490,19 +3516,13 @@ contains
     end function place_of
 
     function para_flat(self, para) result(s)
-        !! A paragraph's text with one byte for each tab, break or picture.
+        !! A paragraph's text as its places count it (doc_para_text): one
+        !! byte for each tab or break, none for pictures, shapes, equations
+        !! and deleted text.
         class(docx_kind_t), intent(in) :: self
         integer, intent(in) :: para
         character(len=:), allocatable :: s
-        integer :: j
-        s = ""
-        do j = self%doc%paras(para)%first_run, self%doc%paras(para)%first_run + self%doc%paras(para)%n_runs - 1
-            if (self%doc%runs(j)%kind == RUN_TEXT) then
-                s = s // self%doc%runs(j)%text
-            else
-                s = s // achar(9)
-            end if
-        end do
+        s = doc_para_text(self%doc, para)
     end function para_flat
 
     integer function para_length(self, para) result(n)
@@ -3971,9 +3991,87 @@ contains
         pa = self%anchor_para
         pb = self%focus_para
         call relayout(self)
+        if (name == "table") then
+            ! typing goes on in the new table's first cell, the paragraph after pb
+            call move_to(self, pb + 1, 0, .false.)
+            return
+        end if
         call move_to(self, pa, ia, .false.)
         call move_to(self, pb, ib, .true.)
     end subroutine format
+
+    subroutine page_setup(self, id)
+        !! The pages of a Word document turned, sized or given margins as the
+        !! Layout menu's `id` says, as one undo step: the size of the last
+        !! section's pages kept when turning, the orientation when sizing.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: id
+        type(status_t) :: st
+        integer, allocatable :: body(:)
+        real :: w, h, m(4)
+        integer :: n, part
+        character(len=:), allocatable :: before
+        if (.not. allocated(self%doc)) return
+        body = doc_body_paras(self%doc)
+        if (size(body) == 0) return
+        n = size(self%doc%sections)
+        w = 612.0
+        h = 792.0
+        if (n > 0) then
+            w = self%doc%sections(n)%page_w / 20.0
+            h = self%doc%sections(n)%page_h / 20.0
+        end if
+        m = -1.0
+        select case (id)
+        case ("layout.portrait")
+            call sized(min(w, h), max(w, h))
+        case ("layout.landscape")
+            call sized(max(w, h), min(w, h))
+        case ("layout.a4")
+            call sized(595.3, 841.9)
+        case ("layout.letter")
+            call sized(612.0, 792.0)
+        case ("layout.margins_normal")
+            w = -1.0
+            h = -1.0
+            m = 72.0
+        case ("layout.margins_narrow")
+            w = -1.0
+            h = -1.0
+            m = 36.0
+        case ("layout.margins_wide")
+            w = -1.0
+            h = -1.0
+            m = [72.0, 144.0, 72.0, 144.0]
+        end select
+        part = self%doc%paras(body(1))%part
+        before = part_xml(self, part)
+        call self%doc%page_setup(w, h, m, st)
+        if (.not. st%ok()) then
+            self%message = st%message
+            return
+        end if
+        if (part_xml(self, part) == before) return
+        call push_undo(self%undo, self%n_undo, part_name(self, part), before, self%focus_para, self%focus_index)
+        self%n_redo = 0
+        self%modified = .true.
+        call relayout_kept(self)
+    contains
+        subroutine sized(across, down)
+            !! A portrait size `across` by `down`, turned for sizes when the
+            !! pages are wider than high now.
+            real, intent(in) :: across, down
+            if (id == "layout.a4" .or. id == "layout.letter") then
+                if (w > h) then
+                    w = down
+                    h = across
+                    return
+                end if
+            end if
+            w = across
+            h = down
+        end subroutine sized
+    end subroutine page_setup
 
     subroutine review(self, accept, all)
         !! Tracked changes accepted or rejected in the paragraphs of the
@@ -4287,16 +4385,20 @@ contains
     end function next_size
 
     integer function word_count(d) result(n)
-        !! Words of the main text: stretches without spaces.
+        !! Words of the main text, its tables included, as Word counts them:
+        !! stretches without spaces.
         class(document_t), intent(in) :: d
         integer, allocatable :: body(:)
         character(len=:), allocatable :: t
-        integer :: k, i
+        integer :: k, i, main
         logical :: inside
         n = 0
         body = doc_body_paras(d)
-        do k = 1, size(body)
-            t = doc_para_text(d, body(k))
+        if (size(body) == 0) return
+        main = d%paras(body(1))%part
+        do k = 1, d%n_paras
+            if (d%paras(k)%part /= main) cycle
+            t = doc_para_text(d, k)
             inside = .false.
             do i = 1, len(t)
                 if (t(i:i) == " " .or. t(i:i) == achar(9) .or. t(i:i) == achar(10)) then
@@ -4510,12 +4612,8 @@ contains
         self%n_redo = 0
         self%modified = .true.
         call relayout(self)
-        ! a slide's picture is a shape of its own: the caret stays
-        if (self%slides) then
-            call set_caret(self, para, offset)
-        else
-            call set_caret(self, para, offset + 1)
-        end if
+        ! a picture takes no place in the paragraph's text: the caret stays
+        call set_caret(self, para, offset)
     contains
         pure function lower(t) result(u)
             character(*), intent(in) :: t

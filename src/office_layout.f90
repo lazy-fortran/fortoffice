@@ -3658,8 +3658,9 @@ contains
             do r = 1, size(tb%rows)
                 call layout_row(d, m, L, f, tb, r, x, colx, nhead)
             end do
-            ! the line below the last row takes its own room
-            f%y = f%y + table_rule(tb)
+            ! the line below the last row takes its own room, in Word; a
+            ! slide's lines lie on the cell edges and take none
+            if (.not. on_slides(d)) f%y = f%y + table_rule(tb)
             if (floating .and. f%page == page0) then
                 ! text goes on beside or below it, as around a picture
                 if (n_wraps < MAX_WRAPS) then
@@ -3830,6 +3831,7 @@ contains
             ! the line above a row takes its width from the row, also from one
             ! of at least a height, but not from one of an exact height
             rule = row_rule(tb, r)
+            if (on_slides(d)) rule = 0.0
             do
                 ! this part: the cells' lines from split(c) on that fit
                 row_h = min_h + rule
@@ -4103,6 +4105,13 @@ contains
             end do
         end associate
     end function row_rule
+
+    logical function on_slides(d)
+        !! Whether `d` is a deck of slides rather than a Word document.
+        class(document_t), intent(in) :: d
+        on_slides = .false.
+        if (allocated(d%slides)) on_slides = size(d%slides) > 0
+    end function on_slides
 
     real function table_rule(tb) result(w)
         !! Width of the line below the table's last row.

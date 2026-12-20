@@ -95,6 +95,7 @@ program test_office
     call check_math_spacing()
     call check_slides()
     call check_slide_gradients()
+    call check_slide_table_rows()
     call check_hidden_slide()
     call check_unwrapped()
     call check_long_word()
@@ -1327,6 +1328,61 @@ contains
         end do
         call check(red_y > 0, "a shape's picture fill over its frame")
     end subroutine check_slides
+
+    subroutine check_slide_table_rows()
+        !! A slide table of three rows of 72 pt with 1 pt lines between
+        !! them: as in PowerPoint, each row starts 72 pt below the one above,
+        !! the lines taking no room of their own.
+        use fortooxml, only: pptx_t, pptx_open
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: LN = '<a:lnT w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>' // &
+            '</a:lnT><a:lnB w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnB>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: i
+        real :: third
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/>' // &
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="2743200"/></p:xfrm>' // &
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>' // &
+            '<a:tblPr/><a:tblGrid><a:gridCol w="1828800"/></a:tblGrid>' // &
+            '<a:tr h="914400"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>a</a:t></a:r></a:p></a:txBody><a:tcPr>' // &
+            LN // '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:tcPr></a:tc></a:tr>' // &
+            '<a:tr h="914400"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>b</a:t></a:r></a:p></a:txBody><a:tcPr>' // &
+            LN // '<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:tcPr></a:tc></a:tr>' // &
+            '<a:tr h="914400"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>c</a:t></a:r></a:p></a:txBody><a:tcPr>' // &
+            LN // '<a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:tcPr></a:tc></a:tr>' // &
+            '</a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with a table opens")
+        if (.not. st%ok()) return
+        call layout_slides(d, m, lay)
+        third = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%color == int(z'0000FF')) third = lay%items(i)%y
+        end do
+        call check(abs(third - 144.0) < 0.01, "a slide table's rows at their heights, the lines between taking no room")
+    end subroutine check_slide_table_rows
 
     subroutine check_slide_gradients()
         !! A 720 by 540 pt slide whose background runs from red at the top to

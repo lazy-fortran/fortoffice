@@ -7,7 +7,7 @@ module office_grid
     use iso_fortran_env, only: int32
     use fortdoc, only: document_t, sheet_t, sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, &
         HALIGN_GENERAL, HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, UNSET
-    use fortui, only: ui_focus, ui_backend_caps_t, ui_backend_capabilities, ui_cell_metrics, canvas_cells, canvas_begin, canvas_end, canvas_rect, canvas_run, canvas_keys, canvas_clip, &
+    use fortui, only: ui_focus, ui_get_backend, ui_cell_metrics, canvas_cells, canvas_begin, canvas_end, canvas_rect, canvas_run, canvas_keys, canvas_clip, &
         canvas_unclip, canvas_view_t, canvas_events_t, key_press_t, ui_rgba, ui_text_advance, &
         KEY_ENTER, KEY_TAB, KEY_ESCAPE, KEY_DELETE, KEY_BACKSPACE, KEY_ARROW_LEFT, &
         KEY_ARROW_RIGHT, KEY_ARROW_UP, KEY_ARROW_DOWN, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, &
@@ -80,15 +80,15 @@ contains
         !! the grid's height in logical pixels (default: what is left)
         real, intent(in), optional :: height
         type(canvas_events_t) :: ev
-        type(ui_backend_caps_t) :: caps
         real :: w, h
         action = GRID_NONE
         text = ""
         if (.not. allocated(d%sheets)) return
         if (g%sheet < 1 .or. g%sheet > size(d%sheets)) g%sheet = 1
         if (.not. allocated(g%edit)) g%edit = ""
-        caps = ui_backend_capabilities()
-        cells = .not. caps%graphical
+        ! character cells on a terminal only (the headless backend draws
+        ! pixels for tests)
+        cells = trim(ui_get_backend()) == "tui"
         if (cells) then
             call ui_cell_metrics(10.0, SX, SY)
             SX = max(SX, 1.0e-3)

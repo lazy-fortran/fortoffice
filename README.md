@@ -2,12 +2,13 @@
 
 <a href="https://github.com/lazy-fortran/forty"><img src="https://raw.githubusercontent.com/lazy-fortran/forty/main/doc/forty.png" alt="Forty, the assistant" width="200" align="right"></a>
 
-An office suite for your desktop. fortoffice opens Office Open XML documents,
-spreadsheets and presentations (`.docx`, `.xlsx`, `.pptx`) and OpenDocument
-files (`.odt`, `.ods`) and shows their pages as they print. It edits documents,
-plays slide shows, prints and exports PDF. Forty, the punch card in the
-corner, helps you along. Its window is drawn with
-[FortUI](https://github.com/lazy-fortran/fortui).
+fortoffice opens, edits and saves documents, spreadsheets and presentations.
+Pages appear as they print, slides play as a slide show with their animations,
+videos and sounds, and every file prints and exports to PDF. It reads and
+writes `.docx`, `.xlsx` and `.pptx` as well as the OpenDocument formats `.odt`,
+`.ods` and `.odp`. Forty, the punch card on the right, does this work for you
+when you ask in plain words. The same work runs from the command line and as
+tools for AI agents.
 
 <a href="https://fortran-lang.org/"><img src="https://raw.githubusercontent.com/fortran-lang/assets/cc6fafc67918ea2daef46b965dcec67ed19ef585/powered_by_fortran/wide/powered_by_Fortran_wide.svg" alt="Powered by Fortran" width="240"></a>
 <a href="https://github.com/lazy-fortran/fortui"><img src="https://img.shields.io/badge/powered%20by-FortUI-734f96" alt="Powered by FortUI" height="28"></a>
@@ -71,8 +72,8 @@ to that service under its terms.
 fortoffice is young and under active development. It reads only part of each
 file format, so pages can differ from the original program's, and some
 features (for example 3D bevels) are not shown yet. Spreadsheet formulas are
-stored as typed and calculated by Excel or LibreOffice when the file is opened
-there. Saving writes only what fortoffice understands, so content it does not
+stored as typed and calculated by the spreadsheet program that opens the file
+next. Saving writes only what fortoffice understands, so content it does not
 read can be changed or lost. Work on copies and keep backups.
 
 fortoffice ships no fonts. It uses the fonts installed on your system and

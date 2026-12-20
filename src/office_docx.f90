@@ -197,7 +197,7 @@ module office_docx
     end type docx_kind_t
 
     public :: docx_kind_sheet_status, sheet_set_cell, sheet_insert, sheet_sort, sheet_filter, sheet_freeze, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
-        docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
+        docx_kind_rp, docx_kind_styles, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
         docx_kind_selection, docx_kind_undo_group, docx_kind_begin, docx_kind_commit
 
 contains
@@ -2677,6 +2677,13 @@ contains
                     call format(self, "color", id(k + 1:))
                 case ("format.highlight")
                     call format(self, "highlight", id(k + 1:))
+                case ("format.style")
+                    ! a paragraph style by the name Word shows; Normal is the default
+                    if (id(k + 1:) == "Normal") then
+                        call format(self, "style", "")
+                    else
+                        call format(self, "style", id(k + 1:))
+                    end if
                 case ("spell.replace")
                     call replace_caret_word(self, id(k + 1:))
                 case default
@@ -5484,6 +5491,59 @@ contains
         self%modified = .true.
         call book_laid_out(self)
     end subroutine sheet_set_range
+
+    subroutine docx_kind_styles(self, names, current)
+        !! The paragraph styles to choose from by the names Word shows: Normal,
+        !! Title, Subtitle and Heading 1 to 3, then the other styles the
+        !! document's paragraphs use; `current` the caret paragraph's (0 for
+        !! one not in the list).
+        type(docx_kind_t), intent(in) :: self
+        character(len=40), allocatable, intent(out) :: names(:)
+        integer, intent(out) :: current
+        character(len=40), parameter :: QUICK(6) = [character(len=40) :: "Normal", "Title", "Subtitle", &
+            "Heading 1", "Heading 2", "Heading 3"]
+        character(len=40) :: here
+        integer :: j, k
+        names = QUICK
+        current = 1
+        if (.not. allocated(self%doc)) return
+        here = "Normal"
+        select type (doc => self%doc)
+        type is (docx_t)
+            if (.not. allocated(doc%styles)) return
+            do k = 1, size(doc%styles)
+                if (doc%styles(k)%kind /= "paragraph" .or. doc%styles(k)%default) cycle
+                if (any(names == shown(doc%styles(k)%name))) cycle
+                do j = 1, doc%n_paras
+                    if (trim(doc%paras(j)%pp%style) /= trim(doc%styles(k)%id)) cycle
+                    names = [character(len=40) :: names, shown(doc%styles(k)%name)]
+                    exit
+                end do
+            end do
+            if (self%focus_para > 0 .and. self%focus_para <= doc%n_paras) then
+                do k = 1, size(doc%styles)
+                    if (trim(doc%styles(k)%id) /= trim(doc%paras(self%focus_para)%pp%style)) cycle
+                    if (.not. doc%styles(k)%default) here = shown(doc%styles(k)%name)
+                    exit
+                end do
+            end if
+        class default
+            ! OpenDocument: the headings by their outline level
+            if (self%focus_para > 0 .and. self%focus_para <= self%doc%n_paras) then
+                j = self%doc%paras(self%focus_para)%level
+                if (j >= 0 .and. j <= 2) here = "Heading " // achar(iachar("1") + j)
+            end if
+        end select
+        current = findloc(names, here, 1)
+    contains
+        pure function shown(name) result(t)
+            !! A built-in style's name as Word shows it ("heading 1": Heading 1).
+            character(*), intent(in) :: name
+            character(len=40) :: t
+            t = name
+            if (t(1:1) >= "a" .and. t(1:1) <= "z") t(1:1) = achar(iachar(t(1:1)) - 32)
+        end function shown
+    end subroutine docx_kind_styles
 
     function grid_text_at(self, r, c) result(t)
         class(docx_kind_t), intent(in) :: self

@@ -76,7 +76,7 @@ program test_office
     use fortimg, only: image_t, png_encode
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
         CHANGE_DELETE, CHANGE_NONE
-    use office_docx, only: docx_kind_headings, docx_kind_go_para, sheet_set_cell
+    use office_docx, only: docx_kind_headings, docx_kind_go_para, sheet_set_cell, docx_kind_styles
     use fortdoc, only: doc_para_text, doc_body_paras, ALIGN_CENTER, doc_diff
     use fortodf, only: odt_t, odt_open_file
     use office_docx, only: docx_kind_t, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, &
@@ -3518,6 +3518,7 @@ contains
         type(status_t) :: st
         integer :: j
         logical :: bold
+        character(len=40), allocatable :: names(:)
         call write_file(dir // "/next.docx", docx(para("Title", '<w:pStyle w:val="Heading1"/>'), "Mono", &
             '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' // &
             '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>' // &
@@ -3539,6 +3540,15 @@ contains
             end if
         end do
         call check(doc_para_text(k%doc, 2) == "Bc" .and. bold, "Bold with nothing selected: the typed text bold")
+        ! the style list: Word's quick styles, the caret's paragraph Normal
+        call docx_kind_styles(k, names, j)
+        call check(size(names) >= 6 .and. j == 1, "the style list with Normal chosen")
+        call docx_kind_caret(k, 1, 0)
+        call docx_kind_styles(k, names, j)
+        call check(j == findloc(names, "Heading 1", 1), "the heading's style shown as Word names it")
+        call k%run("format.style:Title", st)
+        call check(trim(k%doc%paras(1)%pp%style) == "Title", "a style chosen by its name: " // &
+            trim(k%doc%paras(1)%pp%style))
     end subroutine check_enter_and_typing_format
 
     subroutine check_keep_next_spacing()

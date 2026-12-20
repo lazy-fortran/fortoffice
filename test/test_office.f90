@@ -3074,6 +3074,7 @@ contains
         !! half faded half way out, then gone.
         use fortui, only: ui_init, ui_shutdown, ui_time
         use fortui_gui, only: gui_backend_t
+        use fortui_testing, only: ui_node_rect, ui_node_text
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
             'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -3086,7 +3087,7 @@ contains
         type(docx_kind_t) :: k
         type(gui_backend_t) :: b
         integer :: stat
-        real :: zoom, ox, oy
+        real :: zoom, ox, oy, x, y, cw, ch, sx, sy, sw, sh
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
             'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
             'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
@@ -3113,6 +3114,12 @@ contains
             '<p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="hidden"/>' // &
             '</p:to></p:set>') // '</p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>' // &
             '</p:timing></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/notesSlides/notesSlide1.xml", str_to_bytes('<p:notes ' // NSP // '><p:cSld>' // &
+            '<p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" ' // &
+            'idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>Say it</a:t></a:r>' // &
+            '</a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>'))
         call zip_finish(z, bytes)
         call write_file(dir // "/effects.pptx", bytes, st)
         call k%open(dir // "/effects.pptx", st)
@@ -3140,6 +3147,15 @@ contains
         k%show_start = -1.0d0
         call show_frame(k, pix, ox, oy, zoom)
         call check(box_seen(pix, ox, oy, zoom) == 0, "the box gone after its exit")
+        call k%run("show.end", st)
+        ! the presenter's view: the slide beside the next page and the notes
+        call k%run("view.presenter", st)
+        call check(k%showing .and. k%presenting, "the presenter's view starts the show")
+        call show_frame(k, pix, ox, oy, zoom)
+        call check(ui_node_rect("presenter/presenter-panes/presenter-side/presenter-next", x, y, cw, ch), "the next page beside the slide")
+        call check(ui_node_rect("presenter/presenter-panes/slide-show", sx, sy, sw, sh), "the slide in the view")
+        call check(sw < 800.0 .and. sx + sw <= x, "the slide left of the next page")
+        call check(index(ui_node_text("presenter/presenter-panes/presenter-side/presenter-notes"), "Say it") > 0, "the slide's notes beside it")
         call ui_shutdown()
     end subroutine check_show_effects
 

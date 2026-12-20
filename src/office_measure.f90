@@ -9,6 +9,12 @@ module office_measure
     implicit none
     private
 
+    ! On a terminal every character takes one cell and every line one row:
+    ! text is measured as CELL_W points a character and CELL_H a line, so the
+    ! layout breaks lines where the terminal shows them.
+    logical, save, public :: in_cells = .false.
+    real, parameter, public :: CELL_W = 6.0, CELL_H = 12.0
+
     type, extends(measurer_t), public :: ui_measurer_t
     contains
         procedure :: advance => ui_advance
@@ -56,6 +62,15 @@ contains
         logical, intent(in) :: bold, italic
         real, intent(in) :: size
         logical, intent(in), optional :: kern
+        integer :: k
+        if (in_cells) then
+            ! one cell for each character (not for UTF-8's continuation bytes)
+            w = 0.0
+            do k = 1, len(text)
+                if (iand(iachar(text(k:k)), 192) /= 128) w = w + CELL_W
+            end do
+            return
+        end if
         w = ui_text_advance(family, bold, italic, size, text, kern) * self%stretch(family, bold)
     end function ui_advance
 
@@ -68,6 +83,8 @@ contains
         logical, intent(in) :: bold
         real :: own, its
         integer :: k
+        s = 1.0
+        if (in_cells) return
         do k = 1, n_stretched
             if (stretched(k) == family .and. (stretched_bold(k) .eqv. bold)) then
                 s = stretch_of(k)
@@ -160,6 +177,12 @@ contains
         real, intent(in) :: size
         real, intent(out) :: ascent, descent, height
         real :: win_ascent, win_descent, em
+        if (in_cells) then
+            ascent = 0.8 * CELL_H
+            descent = CELL_H - ascent
+            height = CELL_H
+            return
+        end if
         if (self%powerpoint) then
             ! PowerPoint's single line is 1.2 times the size, whatever the
             ! font, its baseline the font's typographic descent, at least
@@ -397,6 +420,8 @@ contains
         integer, intent(in) :: codepoint
         character(len=:), allocatable :: path, used
         integer :: k, idx
+        yes = .true.
+        if (in_cells) return
         do k = 1, n_covering
             if (covering(k)%family == family) then
                 yes = covering(k)%ok

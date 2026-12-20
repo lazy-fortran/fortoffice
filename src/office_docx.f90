@@ -26,7 +26,8 @@ module office_docx
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
         menu_separator, canvas_begin, canvas_end, canvas_view_t, canvas_events_t, ui_key_pressed, KEY_ESCAPE, &
         KEY_PAGE_UP, KEY_PAGE_DOWN, ui_shortcut, row_begin, row_end, text_input, ui_text => text, &
-        column_begin, column_end, split_begin, split_next, split_end, scroll_text, ui_open_url
+        column_begin, column_end, split_begin, split_next, split_end, scroll_text, ui_open_url, &
+        ui_get_backend, ui_cell_metrics, canvas_cells, ui_focus
     use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_layout, only: layout_available
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
@@ -35,7 +36,8 @@ module office_docx
     use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, ITEM_CELL, &
         ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
     use office_anim, only: look_t, effect_look, effect_end, filter_rects, recolour
-    use office_measure, only: ui_measurer_t
+    use office_measure, only: ui_measurer_t, in_cells, CELL_W, CELL_H
+    use office_cells, only: cell_map_t, cell_map, cell_paint, cell_mark
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
     use office_calc, only: calculate_xlsx, calculate_ods
@@ -134,6 +136,13 @@ module office_docx
         real :: grip_x = 0.0, grip_y = 0.0, frame(4) = 0.0, frame0(4) = 0.0
         real :: double_time = -10.0
         type(ui_measurer_t) :: m
+        ! on a terminal: the pages as character cells, the first row and
+        ! column shown, and the caret last brought into view
+        type(cell_map_t) :: cm
+        integer :: cm_top = 0, cm_left = 0
+        type(canvas_view_t) :: cm_view
+        type(place_t) :: cm_seen = place_t(-1, -1)
+        logical :: cm_focused = .false.
         logical :: markup = .false.     ! tracked changes and comments shown
         ! Items in page order: order(start(p):start(p + 1) - 1) are on page p.
         integer, allocatable :: order(:), start(:)
@@ -314,6 +323,11 @@ contains
             call page_menu(self)
             return
         end if
+        if (trim(ui_get_backend()) == "tui") then
+            call cells_view(self, id)
+            call page_menu(self)
+            return
+        end if
         if (self%view_height > 0.0) then
             call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, &
                 height=self%view_height, keyboard=.true.)
@@ -346,6 +360,151 @@ contains
         call page_view_end(self%pv)
         call page_menu(self)
     end subroutine docx_kind_view
+
+    subroutine cells_view(self, id)
+        !! The pages on a terminal, in character cells (office_cells): the
+        !! text where its lines break, the selection and the caret; the keys
+        !! and the pointer edit as on the pages.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: id
+        type(canvas_events_t) :: ev
+        integer(int32), allocatable :: cp(:), fg(:), bg(:), at(:)
+        type(box_t), allocatable :: boxes(:)
+        integer :: nc, nr, p, j, nb, r, c, row, col, np
+        real :: sx, sy
+        type(place_t) :: was
+        type(key_press_t), allocatable :: presses(:)
+        integer, save :: generation = 0
+        if (.not. in_cells) then
+            ! measured anew: a character a cell
+            in_cells = .true.
+            call relayout(self)
+        end if
+        if (.not. self%cm_focused) then
+            call ui_focus(id)
+            self%cm_focused = .true.
+        end if
+        call ui_cell_metrics(10.0, sx, sy)
+        sx = max(sx, 1.0e-3)
+        sy = max(sy, 1.0e-3)
+        if (self%view_height > 0.0) then
+            call canvas_begin(id, self%cm_view, ev, height=self%view_height, fill=ui_rgba(255, 255, 255, 255), &
+                keyboard=.true., shortcuts=.true.)
+        else
+            call canvas_begin(id, self%cm_view, ev, fill=ui_rgba(255, 255, 255, 255), keyboard=.true., &
+                shortcuts=.true.)
+        end if
+        nc = max(1, int(ev%width / sx))
+        nr = max(1, int(ev%height / sy))
+        call cell_map(self%lay, self%cm)
+        ! the pointer, as on the pages: the line of its row, the place of its column
+        self%pv%events = ev
+        self%pv%pointer_page = 0
+        if (ev%wheel /= 0.0) self%cm_top = self%cm_top - nint(sign(3.0, ev%wheel))
+        if (ev%pressed .or. ev%dragging .or. ev%released .or. ev%double_clicked) then
+            r = self%cm_top + int(ev%local_y / sy) + 1
+            r = max(1, min(self%cm%rows, r))
+            if (self%cm%row_page(r) <= 0 .and. r < self%cm%rows) r = r + 1
+            p = self%cm%row_page(r)
+            if (p > 0) then
+                self%pv%pointer_page = p
+                self%pv%pointer_y = self%cm%row_y(r) - 0.3 * CELL_H
+                self%pv%pointer_x = self%cm%x0 + (real(self%cm_left + int(ev%local_x / sx)) + 0.5) * CELL_W
+            end if
+        end if
+        call track_pointer(self)
+        ! a terminal starts typing at the top, with no click first
+        if (self%focus%item == 0) call doc_end(self, -1, .false.)
+        if (self%focus%item == 0) then
+            ! a deck: its first text
+            do j = 1, self%lay%n_items
+                if (.not. holds_caret(self%lay, j)) cycle
+                call move_caret(self, place_t(j, 0), .false.)
+                exit
+            end do
+        end if
+        was = self%focus
+        call canvas_keys(presses, np)
+        call take_keys(self)
+        call cell_map(self%lay, self%cm)
+        ! Up and Down where the lines of a text box end: on to the next text
+        ! above or below, on this slide or the next
+        if (np > 0 .and. self%focus%item == was%item .and. self%focus%byte == was%byte .and. &
+            self%focus%item > 0 .and. self%focus%item <= size(self%cm%row)) then
+            if (presses(np)%mods == 0 .and. (presses(np)%key == KEY_ARROW_DOWN .or. &
+                presses(np)%key == KEY_ARROW_UP)) call row_step(merge(1, -1, presses(np)%key == KEY_ARROW_DOWN))
+        end if
+        ! the caret in view when it moved
+        call caret_cell(row, col)
+        if (row > 0 .and. (self%focus%item /= self%cm_seen%item .or. self%focus%byte /= self%cm_seen%byte)) then
+            if (row <= self%cm_top) self%cm_top = row - 1
+            if (row > self%cm_top + nr) self%cm_top = row - nr
+            if (col < self%cm_left) self%cm_left = max(0, col - nc / 2)
+            if (col >= self%cm_left + nc) self%cm_left = col - nc + 1
+            self%cm_seen = self%focus
+        end if
+        self%cm_top = max(0, min(self%cm_top, self%cm%rows - nr))
+        ! a page narrower than the terminal stands in its middle
+        if (self%cm%cols < nc) self%cm_left = -(nc - self%cm%cols) / 2
+        allocate (cp(nc * nr), fg(nc * nr), bg(nc * nr), at(nc * nr))
+        call cell_paint(self%lay, self%cm, self%cm_top, self%cm_left, nc, nr, cp, fg, bg, at)
+        do p = 1, size(self%lay%pages)
+            if (self%cm%final(p) <= self%cm_top .or. self%cm%first(p) > self%cm_top + nr) cycle
+            call selection_boxes(self%lay, self%m, self%anchor, self%focus, p, boxes, nb)
+            do j = 1, nb
+                call cell_mark(self%cm, p, boxes(j)%x, boxes(j)%y, boxes(j)%w, boxes(j)%h, self%cm_left, &
+                    self%cm_top, nc, nr, 0, ui_rgba(170, 200, 250, 255), .true., fg, bg)
+            end do
+        end do
+        if (row > self%cm_top .and. row <= self%cm_top + nr .and. col >= self%cm_left .and. &
+            col < self%cm_left + nc) then
+            j = (row - self%cm_top - 1) * nc + col - self%cm_left + 1
+            fg(j) = ui_rgba(255, 255, 255, 255)
+            bg(j) = ui_rgba(0, 0, 0, 255)
+        end if
+        ! the page in the middle of the view, for the status bar
+        r = min(self%cm%rows, self%cm_top + nr / 2 + 1)
+        if (r >= 1) then
+            if (self%cm%row_page(r) > 0) self%pv%page = self%cm%row_page(r)
+        end if
+        self%pv%count = size(self%lay%pages)
+        generation = generation + 1
+        call canvas_cells(id // "-cells", generation, nc, nr, cp, fg, bg, at, 0.0, 0.0, ev%width, ev%height, 10.0)
+        call canvas_end()
+    contains
+        subroutine row_step(dir)
+            !! The caret to the start of the nearest text in the next row
+            !! with text after (dir 1) or before (-1) the caret's.
+            integer, intent(in) :: dir
+            integer :: i, best, r0, c0, d, dbest
+            r0 = self%cm%row(self%focus%item)
+            c0 = self%cm%col(self%focus%item)
+            best = 0
+            dbest = huge(1)
+            do i = 1, self%lay%n_items
+                if (self%cm%row(i) == 0 .or. (self%cm%row(i) - r0) * dir <= 0) cycle
+                if (.not. holds_caret(self%lay, i)) cycle
+                ! nearer rows first, then nearer columns
+                d = abs(self%cm%row(i) - r0) * 10000 + abs(self%cm%col(i) - c0)
+                if (d < dbest) then
+                    dbest = d
+                    best = i
+                end if
+            end do
+            if (best > 0) call move_caret(self, place_t(best, 0), .false.)
+        end subroutine row_step
+
+        subroutine caret_cell(rr, cc)
+            !! The caret's row and column (row 0: none).
+            integer, intent(out) :: rr, cc
+            rr = 0
+            cc = 0
+            if (self%focus%item < 1 .or. self%focus%item > self%lay%n_items) return
+            if (self%focus%item > size(self%cm%row)) return
+            rr = self%cm%row(self%focus%item)
+            cc = self%cm%col(self%focus%item) + nint(caret_dx(self, self%focus) / CELL_W)
+        end subroutine caret_cell
+    end subroutine cells_view
 
     subroutine cell_bar(self)
         !! Above a workbook: the chosen cell's address and its text or
@@ -2408,7 +2567,16 @@ contains
             out = self%path
             k = index(out, ".", back=.true.)
             if (k > index(out, "/", back=.true.)) out = out(1:k - 1)
-            call export_pdf(self%doc, self%lay, out // ".pdf", st)
+            if (in_cells) then
+                ! the pages as printed, not as the terminal's cells
+                in_cells = .false.
+                call relayout(self)
+                call export_pdf(self%doc, self%lay, out // ".pdf", st)
+                in_cells = .true.
+                call relayout(self)
+            else
+                call export_pdf(self%doc, self%lay, out // ".pdf", st)
+            end if
             self%message = merge("exported " // out // ".pdf", "export failed: " // st%message, st%ok())
         case ("review.track")
             self%tracking = .not. self%tracking

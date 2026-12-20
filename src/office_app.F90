@@ -89,10 +89,10 @@ module office_app
     ! the highest a floating panel over the pages may reach: below the toolbar
     real, parameter :: PAGE_TOP = 64.0
     ! Menus in order, each with the prefix of its commands' ids.
-    character(len=8), parameter :: MENUS(7) = [character(len=8) :: "File", "Edit", "View", "Insert", &
-        "Format", "Table", "Review"]
-    character(len=8), parameter :: PREFIXES(7) = [character(len=8) :: "file.", "edit.", "view.", &
-        "insert.", "format.", "table.", "review."]
+    character(len=8), parameter :: MENUS(8) = [character(len=8) :: "File", "Edit", "View", "Insert", &
+        "Format", "Layout", "Table", "Review"]
+    character(len=8), parameter :: PREFIXES(8) = [character(len=8) :: "file.", "edit.", "view.", &
+        "insert.", "format.", "layout.", "table.", "review."]
     ! The toolbar's commands, "|" between groups.
     character(len=24), parameter :: TOOLS(26) = [character(len=24) :: "file.save", "|", "edit.undo", &
         "edit.redo", "|", "edit.cut", "edit.copy", "edit.paste", "|", "format.bold", "format.italic", &

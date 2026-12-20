@@ -800,6 +800,7 @@ contains
             "Liberation Serif"), st)
         call k%open(dir // "/table.docx", st)
         if (.not. st%ok()) return
+        call check(k%words == 3, "the words of the table's cells counted too")
         n = k%doc%n_paras
         call docx_kind_caret(k, 1, 0)
         call docx_kind_edit(k, "next_cell", "")
@@ -832,6 +833,15 @@ contains
         end do
         if (.not. found .and. allocated(k%message)) print '(a)', "insert picture: " // k%message
         call check(found, "a picture wider than the text is scaled to the text width")
+        ! the picture takes no place in the text: typing goes on where the
+        ! caret was, and Backspace after it takes whole characters
+        call docx_kind_edit(k, "type", "Q")
+        call check(doc_para_text(k%doc, n + 2) == "Qafter", "typed after the picture: " // doc_para_text(k%doc, n + 2))
+        call docx_kind_caret(k, n + 2, 6)
+        call docx_kind_edit(k, "type", "ä")
+        call docx_kind_edit(k, "back", "")
+        call check(doc_para_text(k%doc, n + 2) == "Qafter", "Backspace takes the whole ä after a picture: " // &
+            doc_para_text(k%doc, n + 2))
     end subroutine check_table_editing
 
     subroutine check_editor_commands()
@@ -908,11 +918,40 @@ contains
         n = k%doc%n_tables
         call k%run("insert.table", st)
         call check(k%doc%n_tables == n + 1, "a table inserted")
+        call docx_kind_edit(k, "type", "T")
+        call check(k%doc%n_tables > 0, "a table there")
+        if (k%doc%n_tables > 0) call check(doc_para_text(k%doc, table_first_para(k, k%doc%n_tables)) == "T", &
+            "typing goes into the new table's first cell")
+        ! the pages turned across and narrow margins, one undo step each
+        call k%run("layout.landscape", st)
+        call check(k%lay%pages(1)%w > k%lay%pages(1)%h, "the pages turned across: " // &
+            itoa(nint(k%lay%pages(1)%w)) // " by " // itoa(nint(k%lay%pages(1)%h)))
+        call k%run("layout.margins_narrow", st)
+        call check(k%doc%sections(size(k%doc%sections))%left == 720, "narrow margins: half an inch")
+        call k%run("edit.undo", st)
+        call k%run("edit.undo", st)
+        call check(k%lay%pages(1)%w < k%lay%pages(1)%h, "and back upright after undo")
         call write_file(dir // "/blank.docx", blank_docx(), st)
         call k%open(dir // "/blank.docx", st)
         call check(st%ok() .and. k%doc%n_paras == 1 .and. abs(k%lay%pages(1)%w - 595.3) < 0.1, &
             "a new document: one paragraph on an A4 page")
     end subroutine check_editor_commands
+
+    integer function table_first_para(k, t) result(p)
+        !! The paragraph of table t's first cell.
+        use fortdoc, only: BLOCK_PARA
+        type(docx_kind_t), intent(in) :: k
+        integer, intent(in) :: t
+        integer :: j
+        p = 0
+        associate (cell => k%doc%tables(t)%rows(1)%cells(1))
+            do j = 1, size(cell%blocks)
+                if (k%doc%blocks(cell%blocks(j))%kind /= BLOCK_PARA) cycle
+                p = k%doc%blocks(cell%blocks(j))%index
+                return
+            end do
+        end associate
+    end function table_first_para
 
     subroutine check_spelling()
         !! Where English and German Hunspell dictionaries are installed: "Thsi"

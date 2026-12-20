@@ -58,8 +58,8 @@ module office_layout
         real :: line_w = 0.0
         ! the fill's opacity (rectangles and paths; 1 opaque)
         real :: opacity = 1.0
-        ! text turned a quarter clockwise (90) or counterclockwise (270)
-        ! about its start
+        ! turned clockwise by this many degrees: text about its start, a
+        ! picture about its centre
         integer :: turn = 0
     end type item_t
 
@@ -2265,7 +2265,7 @@ contains
         type(flow_t) :: cf
         type(border_t) :: edge
         type(shape_t) :: framed
-        real :: x, y, w, h, top, used, room, dy, tb(4), cw, gap, shift, deepest, fx0, fy0, fw, fh, u, v
+        real :: x, y, w, h, top, used, room, dy, tb(4), cw, gap, shift, deepest, fx0, fy0, fw, fh, u, v, ca, sa
         integer :: first, j, drawn, quarter, l0, kk, col, i1
         drawn = L%n_items + 1
         call draw()
@@ -2307,6 +2307,8 @@ contains
                         picture_fx(s, quarter), 0, 0)
                 else if (s%kind == SHAPE_PICTURE) then
                     call add_image(L, f%page, x, y, w, h, s%image // picture_fx(s, quarter), 0, 0)
+                    ! a picture turned by other than quarters turns as a whole
+                    if (quarter == 0) L%items(L%n_items)%turn = nint(s%rotation)
                     ! its reflection below it: upside down, fading out
                     if (s%reflect_end > 0.0 .and. quarter == 0) call add_image(L, f%page, x, &
                         y + h + s%reflect_dist, w, h, s%image // reflected_fx(s), 0, 0)
@@ -2479,6 +2481,20 @@ contains
                 y = fy0
                 w = fw
                 h = fh
+            end if
+            ! a turned shape's text turns with it about the frame's centre
+            if (abs(s%rotation) > 0.5 .and. abs(s%rotation - 360.0) > 0.5) then
+                ca = cos(s%rotation * acos(-1.0) / 180.0)
+                sa = sin(s%rotation * acos(-1.0) / 180.0)
+                do j = first, L%n_items
+                    associate (it => L%items(j))
+                        u = it%x - (x + 0.5 * w)
+                        v = it%y - (y + 0.5 * h)
+                        it%x = x + 0.5 * w + ca * u - sa * v
+                        it%y = y + 0.5 * h + sa * u + ca * v
+                        if (it%kind == ITEM_TEXT) it%turn = modulo(it%turn + nint(s%rotation), 360)
+                    end associate
+                end do
             end if
         end associate
     end subroutine draw

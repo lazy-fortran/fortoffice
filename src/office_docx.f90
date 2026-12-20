@@ -19,7 +19,7 @@ module office_docx
     use office_picture, only: picture_decode, picture_part, picture_effects
     use office_layout, only: picture_size
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
-        page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_path, canvas_keys, ui_rgba, ui_clipboard_set, &
+        page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_texture, canvas_sprites, canvas_path, canvas_keys, ui_rgba, ui_clipboard_set, &
         ui_clipboard_text, ui_clipboard_html, ui_time, ui_request_frame, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
@@ -303,7 +303,12 @@ contains
                 crop = it%crop + [share(1) * (box(1) - it%x) / it%w, share(2) * (box(2) - it%y) / it%h, &
                     share(1) * (it%x + it%w - box(3)) / it%w, share(2) * (it%y + it%h - box(4)) / it%h]
             end if
-            if (self%pictures(it%image)%ok) then
+            if (self%pictures(it%image)%ok .and. it%turn /= 0) then
+                ! a turned picture: its texture on a quad turned about its centre
+                call canvas_texture(key, 1, self%pictures(it%image)%rgba)
+                call canvas_sprites(key // "-turned", key, turned_quad(x0 + it%x, y0 + it%y, it%w, it%h, &
+                    real(it%turn)), reshape([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], [2, 4, 1]))
+            else if (self%pictures(it%image)%ok) then
                 if (any(crop > 0.0)) then
                     call canvas_image(key, 1, cropped(self%pictures(it%image)%rgba, crop), x0 + box(1), &
                         y0 + box(2), box(3) - box(1), box(4) - box(2))
@@ -315,6 +320,21 @@ contains
             end if
         end select
     end subroutine draw_item
+
+    function turned_quad(x, y, w, h, degrees) result(q)
+        !! The corners of the box (x, y, w, h) turned clockwise about its
+        !! centre, clockwise from the top left, as one sprite's.
+        real, intent(in) :: x, y, w, h, degrees
+        real :: q(2, 4, 1), c, s, dx(4), dy(4)
+        integer :: k
+        c = cos(degrees * acos(-1.0) / 180.0)
+        s = sin(degrees * acos(-1.0) / 180.0)
+        dx = [-0.5, 0.5, 0.5, -0.5] * w
+        dy = [-0.5, -0.5, 0.5, 0.5] * h
+        do k = 1, 4
+            q(:, k, 1) = [x + 0.5 * w + c * dx(k) - s * dy(k), y + 0.5 * h + s * dx(k) + c * dy(k)]
+        end do
+    end function turned_quad
 
     subroutine draw_path(it, x0, y0)
         !! A path item: its subpaths filled together (even-odd, each joined

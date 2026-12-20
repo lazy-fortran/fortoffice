@@ -122,6 +122,7 @@ program test_office
     call check_slide_gradients()
     call check_slide_table_rows()
     call check_slide_typing()
+    call check_typing_undo()
     call check_slide_equation_lines()
     call check_stand_in_width()
     call check_media_player()
@@ -1648,6 +1649,9 @@ contains
         !! the typing undone (the first keystroke on a slide crashed).
         use fortui, only: ui_init, ui_shutdown
         use fortui_backend_headless, only: headless_backend_t
+        use office_tools, only: tool_run
+        character(len=:), allocatable :: out
+        logical :: is_error, edited
         type(docx_kind_t) :: k
         integer :: stat, para, j
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
@@ -1696,6 +1700,9 @@ contains
         end do
         call check(para > 0, "the cell's paragraph")
         if (para == 0) return
+        call tool_run(k, "office_read", '{}', "", out, is_error, edited)
+        call check(index(out, "p" // itoa(para) // " [row 2, cell 1]: b") > 0, &
+            "the tools read a slide table cell by cell: " // out)
         call docx_kind_caret(k, para, 1)
         call docx_kind_edit(k, "type", "X")
         call view_frames(k)
@@ -1717,6 +1724,33 @@ contains
             call ui_present()
         end do
     end subroutine view_frames
+
+    subroutine check_typing_undo()
+        !! Characters typed one after another are one undo step, a word with
+        !! its space; a click elsewhere starts the next.
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        call write_file(dir // "/typing.docx", docx(para("x"), "Liberation Serif"), st)
+        call k%open(dir // "/typing.docx", st)
+        if (.not. st%ok()) return
+        call docx_kind_caret(k, 1, 1)
+        call docx_kind_edit(k, "type", "a")
+        call docx_kind_edit(k, "type", "b")
+        call docx_kind_edit(k, "type", " ")
+        call docx_kind_edit(k, "type", "c")
+        call docx_kind_edit(k, "type", "d")
+        call check(doc_para_text(k%doc, 1) == "xab cd", "typed: " // doc_para_text(k%doc, 1))
+        call k%run("edit.undo", st)
+        call check(doc_para_text(k%doc, 1) == "xab ", "undo takes back the last word typed")
+        call k%run("edit.undo", st)
+        call check(doc_para_text(k%doc, 1) == "x", "and the word before with its space")
+        call docx_kind_caret(k, 1, 1)
+        call docx_kind_edit(k, "type", "e")
+        call docx_kind_caret(k, 1, 0)
+        call docx_kind_edit(k, "type", "f")
+        call k%run("edit.undo", st)
+        call check(doc_para_text(k%doc, 1) == "xe", "typing elsewhere is a step of its own")
+    end subroutine check_typing_undo
 
     subroutine check_shadows()
         !! A white box casting a half-transparent black shadow 4 pt to the

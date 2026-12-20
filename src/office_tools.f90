@@ -124,8 +124,8 @@ contains
         props = ""
         req = ""
         if (with_file) then
-            props = '"file":{"type":"string","description":"Absolute path of a .docx, .odt, .pptx, .xlsx or ' // &
-                '.ods file"},'
+            props = '"file":{"type":"string","description":"Absolute path of a .docx, .odt, .pptx, .odp, ' // &
+                '.xlsx or .ods file"},'
             req = '"file"'
         end if
         select case (k)
@@ -315,7 +315,7 @@ contains
         character(len=:), allocatable :: out, what
         what = json_value(args, "what")
         if (len(what) == 0) what = "text"
-        if (d%slides) then
+        if (d%slides .or. d%odp) then
             out = read_slides(d, args, what)
         else if (d%book) then
             if (d%odf) then
@@ -454,14 +454,26 @@ contains
     end function describe
 
     function read_slides(d, args, what) result(out)
+        !! A deck's slides as office_read gives them, PowerPoint's or Impress's.
         type(docx_kind_t), intent(in) :: d
+        character(*), intent(in) :: args, what
+        character(len=:), allocatable :: out
+        if (d%odp) then
+            out = slides_read(d, d%doc, args, what)
+        else
+            out = slides_read(d, d%pptx, args, what)
+        end if
+    end function read_slides
+
+    function slides_read(d, p, args, what) result(out)
+        type(docx_kind_t), intent(in) :: d
+        class(document_t), intent(in) :: p
         character(*), intent(in) :: args, what
         character(len=:), allocatable :: out, title
         integer :: s, j, sh, b, q, steps
         logical :: detailed
         detailed = json_value(args, "detailed") == "true"
         out = ""
-        associate (p => d%pptx)
             if (.not. allocated(p%slides)) then
                 out = "No slides."
                 return
@@ -528,8 +540,7 @@ contains
                     end if
                 end do
             end select
-        end associate
-    end function read_slides
+    end function slides_read
 
     function find_in(d, args) result(out)
         type(docx_kind_t), intent(in) :: d
@@ -1821,7 +1832,7 @@ contains
         !! A shape as office_read lists it: id, name, kind, frame in points,
         !! fill and outline, its text's first words.
         use fortdoc, only: SHAPE_PICTURE, SHAPE_GROUP, SHAPE_TABLE, SHAPE_CHART, SHAPE_LINE
-        type(pptx_t), intent(in) :: p
+        class(document_t), intent(in) :: p
         integer, intent(in) :: sh
         character(len=:), allocatable :: s, sort, words
         character(len=80) :: frame

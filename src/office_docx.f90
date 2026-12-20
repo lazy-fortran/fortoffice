@@ -72,6 +72,8 @@ module office_docx
         ! the slide show: on, its pages (a slide per click of its builds)
         ! and the one shown
         logical :: showing = .false.
+        ! an Impress presentation, held in `doc` and laid out as slides
+        logical :: odp = .false.
         type(layout_t) :: show
         integer :: show_page = 1
         ! a workbook: the chosen cell (sheet, row, column; sheet 0 none), the
@@ -154,6 +156,8 @@ contains
         ! a deck or workbook has no text model; one of an earlier file goes
         if (allocated(self%doc)) deallocate (self%doc)
         self%slides = ends_with(path, ".pptx")
+        ! an Impress presentation: a text document laid out as slides
+        self%odp = ends_with(path, ".odp")
         self%book = ends_with(path, ".xlsx") .or. ends_with(path, ".ods")
         if (ends_with(path, ".ods")) then
             self%odf = .true.
@@ -174,7 +178,7 @@ contains
             self%words = 0
         else
             if (allocated(self%doc)) deallocate (self%doc)
-            if (ends_with(path, ".odt")) then
+            if (ends_with(path, ".odt") .or. self%odp) then
                 call odt_open_file(path, odt, st)
                 if (.not. st%ok()) return
                 allocate (self%doc, source=odt)
@@ -183,7 +187,11 @@ contains
                 if (.not. st%ok()) return
                 allocate (self%doc, source=word)
             end if
-            call layout_document(self%doc, m, self%lay)
+            if (self%odp) then
+                call layout_slides(self%doc, m, self%lay)
+            else
+                call layout_document(self%doc, m, self%lay)
+            end if
             self%words = word_count(self%doc)
         end if
         ! spelling is checked in texts only
@@ -994,14 +1002,14 @@ contains
         cmds(45:46)%enabled = self%focus_para > 0
         cmds(47) = command_t(id="insert.table", label="Table", icon="insert-table")
         cmds(48) = command_t(id="view.slideshow", label="Slide show", icon="media-playback-start", shortcut="F5")
-        cmds(48)%enabled = self%slides
+        cmds(48)%enabled = self%slides .or. self%odp
         cmds(49) = command_t(id="show.next", label="Next step")
         cmds(50) = command_t(id="show.previous", label="Previous step")
         cmds(51) = command_t(id="show.end", label="End show")
         cmds(52) = command_t(id="show.first", label="First slide")
         cmds(53) = command_t(id="show.last", label="Last slide")
         cmds(54) = command_t(id="view.slideshow_here", label="Slide show from this slide", shortcut="shift+F5")
-        cmds(54)%enabled = self%slides
+        cmds(54)%enabled = self%slides .or. self%odp
         cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0
@@ -1260,6 +1268,8 @@ contains
         type(ui_measurer_t) :: m
         if (self%slides) then
             call layout_slides(self%pptx, m, self%lay)
+        else if (self%odp) then
+            call layout_slides(self%doc, m, self%lay)
         else
             call layout_document(self%doc, m, self%lay, self%markup)
         end if
@@ -1271,7 +1281,7 @@ contains
         end if
         ! a deck's text is edited through the tools only, without a caret; a
         ! running show shows the edit at once
-        if (self%slides) then
+        if (self%slides .or. self%odp) then
             if (self%showing) then
                 self%show = layout_builds(self%lay)
                 self%show_page = min(self%show_page, size(self%show%pages) + 1)
@@ -1463,6 +1473,17 @@ contains
                 return
             end if
             call self%pptx%save(path, st)
+            if (.not. st%ok()) return
+            self%modified = .false.
+            self%path = path
+            return
+        end if
+        if (self%odp) then
+            if (.not. ends_with(path, ".odp")) then
+                st = status_fail(STD_ERR_FORMAT, "An Impress presentation is saved as .odp.")
+                return
+            end if
+            call self%doc%save(path, st)
             if (.not. st%ok()) return
             self%modified = .false.
             self%path = path

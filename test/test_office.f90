@@ -126,6 +126,7 @@ program test_office
     call check_render_dark()
     call check_slide_tools()
     call check_sheet_tools()
+    call check_impress()
     call check_graph()
     call check_render_ellipse()
     call check_picture_effects()
@@ -1769,6 +1770,52 @@ contains
             if (b%items(j)%text == text) n = n + 1
         end do
     end function count_on
+
+    subroutine check_impress()
+        !! An Impress file: a slide page of its master's size, its text read
+        !! by office_read under its slide, edited by office_edit, saved as
+        !! .odp and read back.
+        use office_tools, only: tool_run
+        character(*), parameter :: NSO = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" ' // &
+            'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" ' // &
+            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" ' // &
+            'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" ' // &
+            'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" ' // &
+            'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" ' // &
+            'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_kind_t) :: k, back
+        type(status_t) :: st
+        character(len=:), allocatable :: out
+        logical :: is_error, edited
+        call zip_add(z, "mimetype", str_to_bytes("application/vnd.oasis.opendocument.presentation"), 0)
+        call zip_add(z, "styles.xml", str_to_bytes('<office:document-styles ' // NSO // '><office:automatic-' // &
+            'styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:page-width="25.4cm" ' // &
+            'fo:page-height="19.05cm"/></style:page-layout></office:automatic-styles><office:master-styles>' // &
+            '<style:master-page style:name="Default" style:page-layout-name="PM1"/></office:master-styles>' // &
+            '</office:document-styles>'))
+        call zip_add(z, "content.xml", str_to_bytes('<office:document-content ' // NSO // '><office:body>' // &
+            '<office:presentation><draw:page draw:master-page-name="Default"><draw:frame svg:x="2cm" ' // &
+            'svg:y="2cm" svg:width="20cm" svg:height="3cm"><draw:text-box><text:p>Agenda</text:p></draw:text-box>' // &
+            '</draw:frame></draw:page></office:presentation></office:body></office:document-content>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/talk.odp", bytes, st)
+        call k%open(dir // "/talk.odp", st)
+        call check(st%ok(), "an Impress file opens")
+        if (.not. st%ok()) return
+        call check(size(k%lay%pages) == 1 .and. abs(k%lay%pages(1)%w - 720.0) < 0.5, "one slide of 10 inches")
+        call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(index(out, "Slide 1") > 0 .and. index(out, "Agenda") > 0, "its text under its slide")
+        call tool_run(k, "office_edit", '{"edits":[{"op":"set_text","at":"p1","text":"Plan"}]}', "", out, &
+            is_error, edited)
+        call check(.not. is_error .and. edited, "its text edited: " // out)
+        call k%save(dir // "/talk2.odp", st)
+        call check(st%ok(), "saved as .odp")
+        call back%open(dir // "/talk2.odp", st)
+        call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(st%ok() .and. index(out, "Plan") > 0 .and. index(out, "Agenda") == 0, "read back as edited")
+    end subroutine check_impress
 
     subroutine check_sheet_tools()
         !! A workbook edited through office_edit: a number and a formula set,

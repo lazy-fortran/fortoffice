@@ -46,7 +46,7 @@ on a file an open window holds goes to that window. Every call is logged in
 | Key | Action |
 |---|---|
 | F5, Shift+F5 | show from the first slide, from the slide in view |
-| Alt+F5 | presenter view: the slide, the next one, the notes and the time |
+| Alt+F5 | presenter view: the slide, the next one, the notes and the time; the audience's slide opens in a second window, which F puts over the screen it is on |
 | Click, Space, Enter, Right, Down, Page Down, N | next animation or slide |
 | Left, Up, Page Up, Backspace, P | back |
 | Home, End | first, last slide |

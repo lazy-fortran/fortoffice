@@ -3258,7 +3258,7 @@ contains
         !! second and faded out on the second, drawn in an offscreen show:
         !! hidden before its click, half shown half way, whole at the end,
         !! half faded half way out, then gone.
-        use fortui, only: ui_init, ui_shutdown, ui_time
+        use fortui, only: ui_init, ui_shutdown, ui_time, ui_frame_begin, ui_present
         use fortui_gui, only: gui_backend_t
         use fortui_testing, only: ui_node_rect, ui_node_text
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
@@ -3342,6 +3342,13 @@ contains
         call check(ui_node_rect("presenter/presenter-panes/slide-show", sx, sy, sw, sh), "the slide in the view")
         call check(sw < 800.0 .and. sx + sw <= x, "the slide left of the next page")
         call check(index(ui_node_text("presenter/presenter-panes/presenter-side/presenter-notes"), "Say it") > 0, "the slide's notes beside it")
+        ! the audience's window of the presenter's view: the slide alone
+        call ui_frame_begin()
+        call k%view("audience")
+        call ui_present()
+        call check(ui_node_rect("slide-show", sx, sy, sw, sh) .and. sw > 700.0 .and. &
+            .not. ui_node_rect("presenter/presenter-panes/presenter-side/presenter-next", x, y, cw, ch), &
+            "the audience sees the slide alone")
         call ui_shutdown()
     end subroutine check_show_effects
 

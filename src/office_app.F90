@@ -61,6 +61,10 @@ module office_app
         logical, allocatable :: outline_open(:)
         ! the window over the whole screen for a slide show
         logical :: full = .false.
+        ! the audience's window of a show in the presenter's view, to move
+        ! to the projector and put over its screen with F
+        type(ui_window_t) :: stage
+        logical :: staged = .false., stage_full = .false.
         integer :: outline_sel = 0
         ! Forty in the corner; what it last saw of the document (words, the
         ! word at the caret misspelled) and when it last looked for hints
@@ -816,6 +820,7 @@ contains
                         call ui_frame_begin()
                         call window_frame(wins(i)%w, open_new_path, want_new)
                         call ui_present()
+                        call stage_frame(wins(i)%w)
                         if (allocated(open_new_path)) then
                             call spawn_window(wins, n, open_new_path, st)
                             deallocate (open_new_path)
@@ -889,6 +894,59 @@ contains
         end subroutine spawn_window
     end subroutine office_run
 #endif
+
+    recursive subroutine stage_frame(w)
+        !! The audience's window of w's show in the presenter's view: opened
+        !! with the view, drawn after the presenter's frame, over its screen
+        !! with F, and closed when the show ends or when it is closed.
+        type(office_window_t), intent(inout) :: w
+        type(status_t) :: st
+        logical :: show, ready
+        integer :: err
+        show = .false.
+        if (allocated(w%doc)) then
+            select type (d => w%doc)
+            type is (docx_kind_t)
+                show = d%showing .and. d%presenting
+            end select
+        end if
+        if (.not. show) then
+            if (w%staged) then
+                call ui_window_close(w%stage)
+                w%staged = .false.
+                w%stage_full = .false.
+                call ui_window_use(w%ui)
+            end if
+            return
+        end if
+        if (.not. w%staged) then
+            call ui_window_open(w%stage, "gui", 1280, 720, "Slide show", stat=err)
+            w%staged = err == 0
+            call ui_window_use(w%ui)
+            if (.not. w%staged) return
+        end if
+        if (ui_window_should_close(w%stage)) then
+            select type (d => w%doc)
+            type is (docx_kind_t)
+                call d%run("show.end", st)
+            end select
+            call stage_frame(w)
+            return
+        end if
+        ready = ui_window_poll(w%stage, wait=.false.)
+        call ui_window_use(w%stage)
+        call ui_frame_begin()
+        if (ui_shortcut("f")) then
+            w%stage_full = .not. w%stage_full
+            call ui_set_fullscreen(w%stage_full)
+            call ui_set_window_margin(merge(0.0, -1.0, w%stage_full))
+        end if
+        call w%doc%view("audience")
+        call ui_present()
+        call ui_window_use(w%ui)
+        ! the presenter's window draws again with the audience's
+        call ui_request_frame()
+    end subroutine stage_frame
 
     logical function unsaved(w)
         type(office_window_t), intent(in) :: w

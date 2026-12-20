@@ -277,7 +277,7 @@ contains
             call insert_picture(self)
         end if
         if (self%showing) then
-            call show_view(self)
+            call show_view(self, id == "audience")
             return
         end if
         if (self%book) call cell_bar(self)
@@ -775,7 +775,7 @@ contains
         end do
     end subroutine draw_path
 
-    subroutine show_view(self)
+    subroutine show_view(self, stage)
         !! The slide show over the whole view, each page on black as large as
         !! it fits, as in PowerPoint: a click, Space, Enter, N, Right, Down,
         !! Page Down or the wheel shows the next, P, Left, Up, Page Up,
@@ -783,6 +783,8 @@ contains
         !! the last, Escape ends. After the last a black page says so, and
         !! the next step ends the show.
         class(docx_kind_t), intent(inout) :: self
+        ! the audience's window of the presenter's view: the slide alone
+        logical, intent(in) :: stage
         type(canvas_view_t) :: view
         type(canvas_events_t) :: ev
         real :: aw, ah, pw, ph
@@ -816,7 +818,7 @@ contains
         n = size(self%show%pages)
         pw = self%show%pages(min(self%show_page, n))%w
         ph = self%show%pages(min(self%show_page, n))%h
-        if (self%presenting) then
+        if (self%presenting .and. .not. stage) then
             call presenter()
         else
             call audience()

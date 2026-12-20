@@ -87,6 +87,7 @@ program test_office
     call check_grid_and_layers()
     call check_right_to_left()
     call check_chart()
+    call check_chart_axis()
     call check_diagram()
     call check_leaders()
     call check_form_blanks()
@@ -1860,6 +1861,32 @@ contains
         call check(iand(int(img%pixels(1, cx, cy)), 255) > 200 .and. iand(int(img%pixels(2, cx, cy)), 255) < 60 &
             .and. iand(int(img%pixels(4, 2, 2)), 255) == 0, "its ellipse in red, the corners empty")
     end subroutine check_diagram
+
+    subroutine check_chart_axis()
+        !! A bar chart of 72000, 96000 and 192000 drawn 300 by 120 points: its
+        !! value axis in steps of 50000 up to 250000, a twentieth of the range
+        !! above the largest bar, since steps of 20000 would crowd the labels.
+        use office_chart, only: chart_emf
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: xml, text
+        integer :: i
+        xml = '<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/' // &
+            '2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>' // &
+            '<c:autoTitleDeleted val="1"/><c:plotArea><c:barChart><c:barDir val="bar"/><c:ser><c:idx val="0"/>' // &
+            '<c:cat><c:strRef><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>a</c:v></c:pt><c:pt idx="1">' // &
+            '<c:v>b</c:v></c:pt><c:pt idx="2"><c:v>c</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val>' // &
+            '<c:numRef><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>72000</c:v></c:pt><c:pt idx="1">' // &
+            '<c:v>96000</c:v></c:pt><c:pt idx="2"><c:v>192000</c:v></c:pt></c:numCache></c:numRef></c:val>' // &
+            '</c:ser></c:barChart><c:catAx/><c:valAx/></c:plotArea></c:chart></c:chartSpace>'
+        call chart_emf(xml, [(0, i = 1, 12)], 300.0, 120.0, bytes)
+        ! the labels' UTF-16 text with its zero bytes dropped
+        text = ""
+        do i = 1, size(bytes)
+            if (bytes(i) /= 0_int8) text = text // achar(iand(int(bytes(i)), 255))
+        end do
+        call check(index(text, "250000") > 0 .and. index(text, "150000") > 0 .and. index(text, "40000") == 0, &
+            "a crowded value axis in coarser steps, with headroom above the largest value")
+    end subroutine check_chart_axis
 
     subroutine check_chart()
         !! A line chart of one red series rising over two points, drawn 200

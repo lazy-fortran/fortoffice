@@ -267,6 +267,18 @@ contains
         end if
         bottom = bottom - cat_h
         top = top + TEXT_PT * 0.6
+        ! room for the half of the last value label past the axis's end
+        if (c%horizontal .and. .not. c%val_deleted) right = right - 0.5 * label_w
+        ! coarser steps where the labels would crowd the axis
+        if (c%horizontal) then
+            k = int((right - left) / (label_w + 10.0)) - 1
+        else
+            k = int((bottom - top) / (TEXT_PT * 1.6)) - 1
+        end if
+        if (nticks > k) then
+            call value_range(c, lo, hi, step, k)
+            nticks = nint((hi - lo) / step)
+        end if
         if (len(c%val_title) > 0) call text(e, c%val_title, pad, 0.5 * (top + bottom), TEXT_PT, .true., 900, 6, 0)
         ! gridlines and value labels
         do k = 0, nticks
@@ -382,11 +394,14 @@ contains
         end if
     end function stacked_value
 
-    subroutine value_range(c, lo, hi, step)
+    subroutine value_range(c, lo, hi, step, most)
         !! Excel's automatic axis: from 0 unless the data stay far from it,
-        !! to a round number above the largest value, in 5 to 10 round steps.
+        !! to a round number at least a twentieth of the range above the
+        !! largest value, in 5 to 10 round steps, or fewer and coarser ones
+        !! when only `most` labels fit along the axis.
         type(chart_t), intent(in) :: c
         real, intent(out) :: lo, hi, step
+        integer, intent(in), optional :: most
         real :: dmin, dmax, mag, r
         integer :: s, i
         dmin = huge(1.0)
@@ -420,11 +435,25 @@ contains
         if (r / step > 10.0) step = 2.0 * mag
         if (r / step > 10.0) step = 5.0 * mag
         if (r / step > 10.0) step = 10.0 * mag
-        lo = dmin
-        if (.not. c%have_min) lo = step * floor(dmin / step)
-        hi = step * ceiling(dmax / step - 1.0e-6)
-        if (c%have_max) hi = dmax
-        if (hi <= lo) hi = lo + step
+        do
+            lo = dmin
+            if (.not. c%have_min) lo = step * floor(dmin / step)
+            hi = step * ceiling(dmax / step - 1.0e-6)
+            if (.not. c%have_max .and. hi - dmax < 0.05 * r) hi = hi + step
+            if (c%have_max) hi = dmax
+            if (hi <= lo) hi = lo + step
+            if (.not. present(most)) exit
+            if (nint((hi - lo) / step) <= max(1, most)) exit
+            ! the next round step: 1, 2, 5, 10, ...
+            mag = 10.0 ** floor(log10(step) + 1.0e-6)
+            if (step < 1.5 * mag) then
+                step = 2.0 * mag
+            else if (step < 3.5 * mag) then
+                step = 5.0 * mag
+            else
+                step = 10.0 * mag
+            end if
+        end do
     end subroutine value_range
 
     subroutine legend_right(c, e, x, top, bottom)

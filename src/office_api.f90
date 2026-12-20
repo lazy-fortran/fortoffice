@@ -2,14 +2,17 @@ module office_api
     !! fortoffice's local API, for outside agents (MCP, scripts, C): HTTP on
     !! 127.0.0.1 at a free port, only with the token that the file `api` in
     !! the settings folder holds next to the port (readable by the user
-    !! alone). The window serves it while the setting `api` is `on`.
+    !! alone). The window serves it while the setting `api` is `on`. Every
+    !! window also leaves its port and token in `windows/PORT`, so an agent
+    !! finds the window that holds a given file among several.
     use iso_c_binding, only: c_int, c_long, c_char
     use fortstd, only: read_file, status_t
     use office_prefs, only: settings_dir
+    use fortui_files, only: file_entry_t, file_list
     implicit none
     private
 
-    public :: api_open, api_take, api_answer, api_address
+    public :: api_open, api_take, api_answer, api_address, api_windows, api_forget
 
     type, public :: api_request_t
         character(len=:), allocatable :: method, path, query, body
@@ -72,7 +75,45 @@ contains
             write (u, '(i0,1x,a)') port, token
             close (u)
         end if
+        call execute_command_line("umask 077 && mkdir -p '" // settings_dir() // "/windows' && : > '" // &
+            settings_dir() // "/windows/" // itoa(int(port)) // "'", exitstat=ios)
+        open (newunit=u, file=settings_dir() // "/windows/" // itoa(int(port)), status="replace", action="write", &
+            iostat=ios)
+        if (ios == 0) then
+            write (u, '(i0,1x,a)') port, token
+            close (u)
+        end if
     end function api_open
+
+    subroutine api_windows(urls, keys, files)
+        !! The API address and token of every window that left them (some
+        !! may be gone), and the files they are in.
+        character(len=64), allocatable, intent(out) :: urls(:), keys(:)
+        character(len=512), allocatable, intent(out) :: files(:)
+        type(file_entry_t), allocatable :: entries(:)
+        character(len=:), allocatable :: message, url, key
+        logical :: ok
+        integer :: k
+        call file_list(settings_dir() // "/windows", entries, message, hidden=.false.)
+        allocate (urls(0), keys(0), files(0))
+        if (.not. allocated(entries)) return
+        do k = 1, size(entries)
+            if (entries(k)%directory) cycle
+            call address_in(settings_dir() // "/windows/" // entries(k)%name, url, key, ok)
+            if (.not. ok) cycle
+            urls = [character(len=64) :: urls, url]
+            keys = [character(len=64) :: keys, key]
+            files = [character(len=512) :: files, settings_dir() // "/windows/" // entries(k)%name]
+        end do
+    end subroutine api_windows
+
+    subroutine api_forget(file)
+        !! The address file of a window that is gone, removed.
+        character(*), intent(in) :: file
+        integer :: u, ios
+        open (newunit=u, file=file, status="old", iostat=ios)
+        if (ios == 0) close (u, status="delete")
+    end subroutine api_forget
 
     logical function api_take(req, now) result(ready)
         !! A request that has arrived whole, if there is one: its method, path,
@@ -167,6 +208,14 @@ contains
         !! The running window's API and token, from the `api` file.
         character(len=:), allocatable, intent(out) :: url, key
         logical, intent(out) :: ok
+        call address_in(settings_dir() // "/api", url, key, ok)
+    end subroutine api_address
+
+    subroutine address_in(file, url, key, ok)
+        !! A window's API and token, from an address file.
+        character(*), intent(in) :: file
+        character(len=:), allocatable, intent(out) :: url, key
+        logical, intent(out) :: ok
         integer(kind=1), allocatable :: bytes(:)
         type(status_t) :: st
         character(len=:), allocatable :: text
@@ -174,7 +223,7 @@ contains
         url = ""
         key = ""
         ok = .false.
-        call read_file(settings_dir() // "/api", bytes, st)
+        call read_file(file, bytes, st)
         if (.not. st%ok()) return
         text = transfer(bytes, repeat(" ", size(bytes)))
         sp = index(text, " ")
@@ -188,7 +237,7 @@ contains
             key = key(1:len(key) - 1)
         end do
         ok = len(key) > 0
-    end subroutine api_address
+    end subroutine address_in
 
     pure function itoa(v) result(s)
         integer, intent(in) :: v

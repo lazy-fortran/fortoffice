@@ -15,7 +15,7 @@ module office_tools
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
         CHANGE_INSERT, CHANGE_DELETE
-    use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell, sheet_insert, &
+    use office_docx, only: docx_kind_t, docx_kind_show_status, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell, sheet_insert, &
         sheet_sort, sheet_filter, sheet_freeze
     use forty_brain, only: json_value, brain_images
     use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET, pptx_slide_new, pptx_slide_duplicate, pptx_slide_delete, &
@@ -34,7 +34,7 @@ module office_tools
     ! window's own frame cannot also draw offscreen
     logical, public, save :: tools_in_window = .false.
 
-    integer, parameter :: N_TOOLS = 5
+    integer, parameter :: N_TOOLS = 6
     character(len=*), parameter :: NL = achar(10)
 
 contains
@@ -49,6 +49,7 @@ contains
         case (2); s = "office_find"
         case (3); s = "office_edit"
         case (4); s = "office_render"
+        case (6); s = "office_present"
         case default; s = "office_export"
         end select
     end function tool_name
@@ -116,6 +117,12 @@ contains
                 "appearance: layout, fonts, overflowing or overlapping text, pictures, colours. Use it after " // &
                 "formatting or layout edits and when asked how something looks. pages is a range like 2-3 " // &
                 "(default the first three); dpi 72 to 150 (default 96)."
+        case (6)
+            s = "Present a deck that is open in a fortoffice window, live: action start (from the first " // &
+                "slide), here (from the slide in view), presenter (the presenter's view), next and previous " // &
+                "(a click: the next build or slide), go (`slide`), first, last, end, or status. Every answer " // &
+                "says which slide and click the audience sees. office_edit on the same file changes the " // &
+                "running show at once."
         case default
             s = "Export a document as PDF to `out` (default next to the file). builds=true prints a slide " // &
                 "with builds as one page per click."
@@ -185,6 +192,10 @@ contains
         case (4)
             props = props // '"pages":{"type":"string","description":"Pages or slides, as 1-3"},' // &
                 '"dpi":{"type":"number","description":"Resolution; default 96"}'
+        case (6)
+            props = props // '"action":{"type":"string","enum":["start","here","presenter","next","previous",' // &
+                '"go","first","last","end","status"]},"slide":{"type":"integer","description":"go: the slide"}'
+            req = join(req, '"action"')
         case default
             props = props // '"to":{"type":"string","enum":["pdf"]},"out":{"type":"string"},' // &
                 '"builds":{"type":"boolean","description":"A page per click of a slide'' builds"}'
@@ -213,6 +224,8 @@ contains
         select case (k)
         case (1, 2, 4)
             s = '{"readOnlyHint":true,"openWorldHint":false}'
+        case (6)
+            s = '{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}'
         case (3)
             s = '{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}'
         case default
@@ -273,9 +286,11 @@ contains
             out = render(d, args, is_error)
         case ("office_export")
             out = export(d, args, is_error)
+        case ("office_present")
+            out = present(d, args, is_error)
         case default
-            out = "No tool " // name // "; the tools are office_read, office_find, office_edit, office_render " // &
-                "and office_export."
+            out = "No tool " // name // "; the tools are office_read, office_find, office_edit, office_render, " // &
+                "office_export and office_present."
             is_error = .true.
         end select
     end subroutine tool_run
@@ -296,6 +311,11 @@ contains
             out = "Missing argument file: the absolute path of the document."
             return
         end if
+        if (name == "office_present") then
+            out = "No fortoffice window has " // path // " open; open it there (fortoffice " // path // &
+                ") to present it."
+            return
+        end if
         call d%open(path, st)
         if (.not. st%ok()) then
             out = "Cannot open " // path // ": " // st%message
@@ -314,6 +334,58 @@ contains
             is_error = .true.
         end if
     end subroutine tool_run_file
+
+    ! --- presenting ---------------------------------------------------------------------------
+
+    function present(d, args, is_error) result(out)
+        !! A slide show driven from outside: started, stepped, moved and ended
+        !! as its keys do, and where it stands.
+        type(docx_kind_t), intent(inout) :: d
+        character(*), intent(in) :: args
+        logical, intent(out) :: is_error
+        character(len=:), allocatable :: out, action, number
+        type(status_t) :: st
+        integer :: slide, ios
+        is_error = .false.
+        if (.not. (d%slides .or. d%odp)) then
+            out = "Not a presentation."
+            is_error = .true.
+            return
+        end if
+        action = json_value(args, "action")
+        select case (action)
+        case ("start"); call d%run("view.slideshow", st)
+        case ("here"); call d%run("view.slideshow_here", st)
+        case ("presenter"); call d%run("view.presenter", st)
+        case ("next", "previous", "first", "last", "end")
+            if (.not. d%showing) then
+                out = "No show is running; start one with action start."
+                is_error = .true.
+                return
+            end if
+            call d%run("show." // action, st)
+        case ("go")
+            number = json_value(args, "slide")
+            read (number, *, iostat=ios) slide
+            if (ios /= 0) then
+                out = "go needs `slide`, a number."
+                is_error = .true.
+                return
+            end if
+            call d%run("show.goto:" // itoa(slide), st)
+        case ("status", "")
+        case default
+            out = "Unknown action " // action // "."
+            is_error = .true.
+            return
+        end select
+        if (.not. st%ok()) then
+            out = st%message
+            is_error = .true.
+            return
+        end if
+        out = docx_kind_show_status(d)
+    end function present
 
     ! --- reading ------------------------------------------------------------------------------
 

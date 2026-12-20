@@ -10,9 +10,9 @@ module office_app
 #ifndef __EMSCRIPTEN__
     use fortui_backends, only: ui_window_open
 #endif
-    use fortui_files, only: file_name, file_parent
+    use fortui_files, only: file_name, file_parent, file_absolute
     use fortui_layout, only: layout_available
-    use office_docx, only: docx_kind_sheet_status, make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_styles, docx_kind_suggestions, &
+    use office_docx, only: docx_kind_sheet_status, make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_styles, docx_kind_show_status, docx_kind_suggestions, &
         docx_kind_headings, docx_kind_go_para, docx_kind_edit, docx_kind_selection, docx_kind_undo_group, &
         docx_kind_caret
     use fortooxml, only: rprops_t, docx_font, docx_t
@@ -84,6 +84,13 @@ module office_app
     end type office_window_t
 
     type(office_window_t), save :: default_win
+    ! the API request waiting for the window that holds its document
+    type(api_request_t), save :: held
+    logical, save :: holding = .false.
+    double precision, save :: held_since = 0.0d0
+    ! the documents the windows have open, as JSON, and when each last looked
+    character(len=1024), allocatable, save :: open_docs(:)
+    double precision, allocatable, save :: open_seen(:)
     logical, save :: kinds_ready = .false.
     real, parameter :: STATUS_H = 26.0
     ! the highest a floating panel over the pages may reach: below the toolbar
@@ -290,21 +297,41 @@ contains
         integer :: k
         call ui_wake_after(0.25)
         if (.not. api_open()) return
-        if (.not. api_take(req, ui_time())) return
+        ! the documents open in this program's windows, as each window last said
+        call note_open(doc_path(w), w)
+        ! one request at a time for all windows of this process: it waits
+        ! until the window with its document looks
+        if (.not. holding) then
+            if (.not. api_take(req, ui_time())) return
+            held = req
+            holding = .true.
+            held_since = ui_time()
+        end if
+        req = held
         if (.not. req%authorised) then
+            holding = .false.
             call api_answer(req, 401, '{"error":"the token from the api file is missing"}')
             return
         end if
-        want = query_value(req%query, "path")
-        if (len(want) > 0 .and. want /= doc_path(w)) then
-            call api_answer(req, 409, '{"error":"that document is not in this window"}')
+        if (req%method == "GET" .and. req%path == "/documents") then
+            holding = .false.
+            call api_answer(req, 200, '{"documents":[' // open_list() // ']}')
             return
         end if
+        want = query_value(req%query, "path")
+        if (len(want) > 0 .and. want /= doc_path(w) .and. want /= file_absolute(doc_path(w))) then
+            if (ui_time() - held_since > 1.5d0) then
+                holding = .false.
+                call api_answer(req, 409, '{"error":"that document is not open in this program"}')
+            end if
+            return
+        end if
+        holding = .false.
         select type (d => w%doc)
         type is (docx_kind_t)
             if (req%method == "GET" .and. req%path == "/commands") then
                 cmds = w%doc%commands()
-                out = '{"path":' // json_text(doc_path(w)) // ',"commands":['
+                out = '{"path":' // json_text(file_absolute(doc_path(w))) // ',"commands":['
                 do k = 1, size(cmds)
                     if (k > 1) out = out // ","
                     out = out // json_text(trim(cmds(k)%id))
@@ -314,6 +341,7 @@ contains
                 call api_answer(req, 200, '{"text":' // json_text(read_part(d, "text")) // '}')
             else if (req%method == "POST" .and. req%path == "/tool") then
                 out = run_tool(w, d, query_value(req%query, "name"), req%body, "api")
+                call note_open(doc_path(w), w)
                 call api_answer(req, 200, '{"result":' // json_text(out) // '}')
                 call ui_request_frame()
             else
@@ -323,6 +351,49 @@ contains
             call api_answer(req, 409, '{"error":"no document"}')
         end select
     end subroutine api_serve
+
+    subroutine note_open(path, w)
+        !! A window's document noted as open now, with whether it shows a slide show.
+        character(*), intent(in) :: path
+        type(office_window_t), intent(in) :: w
+        integer :: k, slot
+        character(len=:), allocatable :: kind, state
+        if (len(path) == 0) return
+        if (.not. allocated(open_docs)) allocate (open_docs(0), open_seen(0))
+        kind = "document"
+        state = ""
+        select type (d => w%doc)
+        type is (docx_kind_t)
+            if (d%slides .or. d%odp) kind = "presentation"
+            if (d%book) kind = "workbook"
+            if (d%slides .or. d%odp) state = docx_kind_show_status(d)
+            if (d%modified) state = trim(state // " Not saved.")
+        end select
+        slot = 0
+        do k = 1, size(open_docs)
+            if (index(open_docs(k), '"file":' // json_text(file_absolute(path)) // ',') > 0) slot = k
+        end do
+        if (slot == 0) then
+            open_docs = [character(len=1024) :: open_docs, ""]
+            open_seen = [open_seen, 0.0d0]
+            slot = size(open_docs)
+        end if
+        open_docs(slot) = '{"file":' // json_text(file_absolute(path)) // ',"kind":"' // kind // '","state":' // &
+            json_text(adjustl(state)) // '}'
+        open_seen(slot) = ui_time()
+    end subroutine note_open
+
+    function open_list() result(s)
+        !! The documents of windows that looked in the last five seconds.
+        character(len=:), allocatable :: s
+        integer :: k
+        s = ""
+        do k = 1, size(open_docs)
+            if (ui_time() - open_seen(k) > 5.0d0) cycle
+            if (len(s) > 0) s = s // ","
+            s = s // trim(open_docs(k))
+        end do
+    end function open_list
 
     function query_value(query, name) result(v)
         !! The decoded value of `name` in a query string ("" without it).
@@ -500,7 +571,7 @@ contains
             call run_command(w, id, st)
             out = "done"
             if (.not. st%ok()) out = "failed: " // st%message
-        case ("office_read", "office_find", "office_edit", "office_render", "office_export")
+        case ("office_read", "office_find", "office_edit", "office_render", "office_export", "office_present")
             ! an agent's edits are tracked under its name unless it asks
             ! otherwise; Forty's always are
             author = "Agent"
@@ -756,8 +827,8 @@ contains
             call assistant_corner(w)
             if (w%api) call api_serve(w)
         else
-            call text("Open a Word document with Open or " // mod_key() // &
-                "+O, or start fortoffice FILE.docx.")
+            call text("Open a document, presentation or workbook with Open or " // mod_key() // &
+                "+O, or drop it here.")
         end if
     end subroutine window_frame
 

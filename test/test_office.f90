@@ -4431,7 +4431,30 @@ contains
         call check(all(img%pixels(1:3, 360, 30) == -1_int8) .and. all(img%pixels(1:3, 360, 100) == 0_int8), &
             "the part of the picture on its slide")
         call check_show(dir // "/dark.pptx")
+        call check_present(dir // "/dark.pptx")
     end subroutine check_render_dark
+
+    subroutine check_present(path)
+        !! A show driven as an agent drives it (office_present): started, at
+        !! slide 2, then ended; outside a window the tool says where to open
+        !! the deck instead.
+        use office_tools, only: tool_run, tool_run_file
+        character(*), intent(in) :: path
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        character(len=:), allocatable :: out
+        logical :: failed, edited
+        call k%open(path, st)
+        if (.not. st%ok()) return
+        call tool_run(k, "office_present", '{"action":"start"}', "Agent", out, failed, edited)
+        call check(.not. failed .and. out == "Showing slide 1 of 2, click 0.", "a show started: " // out)
+        call tool_run(k, "office_present", '{"action":"go","slide":2}', "Agent", out, failed, edited)
+        call check(out == "Showing slide 2 of 2, click 0.", "and at slide 2: " // out)
+        call tool_run(k, "office_present", '{"action":"end"}', "Agent", out, failed, edited)
+        call check(.not. k%showing, "and ended")
+        call tool_run_file("office_present", '{"file":"' // path // '","action":"start"}', out, failed)
+        call check(failed .and. index(out, "open it there") > 0, "a deck not in a window is not presented")
+    end subroutine check_present
 
     subroutine check_legacy_files()
         !! Office 97-2003 files (fortmsbin's test files) opened as their Office

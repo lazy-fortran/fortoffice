@@ -200,7 +200,7 @@ module office_docx
     end type docx_kind_t
 
     public :: docx_kind_sheet_status, sheet_set_cell, sheet_insert, sheet_sort, sheet_filter, sheet_freeze, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
-        docx_kind_rp, docx_kind_styles, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
+        docx_kind_rp, docx_kind_styles, docx_kind_show_status, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
         docx_kind_selection, docx_kind_undo_group, docx_kind_begin, docx_kind_commit
 
 contains
@@ -2501,7 +2501,7 @@ contains
         type(status_t), intent(out) :: st
         type(rprops_t) :: rp
         character(len=:), allocatable :: out
-        integer :: k
+        integer :: k, i, j, ios
         select case (id)
         case ("view.zoom_in")
             call page_view_zoom(self%pv, min(8.0, self%pv%zoom * 1.25))
@@ -2736,6 +2736,18 @@ contains
                         call format(self, "style", "")
                     else
                         call format(self, "style", id(k + 1:))
+                    end if
+                case ("show.goto")
+                    ! the show at the first click of a slide
+                    read (id(k + 1:), *, iostat=ios) j
+                    if (ios == 0 .and. self%showing) then
+                        do i = 1, size(self%show%pages)
+                            if (self%show%pages(i)%slide /= j) cycle
+                            self%show_from = self%show_page
+                            self%show_since = ui_time()
+                            self%show_page = i
+                            exit
+                        end do
                     end if
                 case ("spell.replace")
                     call replace_caret_word(self, id(k + 1:))
@@ -5546,6 +5558,31 @@ contains
         self%modified = .true.
         call book_laid_out(self)
     end subroutine sheet_set_range
+
+    function docx_kind_show_status(self) result(s)
+        !! Where a deck's show stands: the slide and click the audience sees.
+        type(docx_kind_t), intent(in) :: self
+        character(len=:), allocatable :: s
+        integer :: n, slide, first, k
+        n = 0
+        if (allocated(self%doc)) n = size(self%doc%slides)
+        if (.not. self%showing) then
+            s = "No show is running (" // itoa(n) // " slides)."
+            return
+        end if
+        if (self%show_page > size(self%show%pages)) then
+            s = "The show is at its black end page (" // itoa(n) // " slides)."
+            return
+        end if
+        slide = self%show%pages(self%show_page)%slide
+        first = self%show_page
+        do k = self%show_page, 1, -1
+            if (self%show%pages(k)%slide /= slide) exit
+            first = k
+        end do
+        s = "Showing slide " // itoa(slide) // " of " // itoa(n) // ", click " // itoa(self%show_page - first) // &
+            "."
+    end function docx_kind_show_status
 
     subroutine docx_kind_styles(self, names, current)
         !! The paragraph styles to choose from by the names Word shows: Normal,

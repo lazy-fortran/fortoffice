@@ -11,7 +11,7 @@ module office_docx
     use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell, ods_insert
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save, &
         xlsx_insert, xlsx_filter, xlsx_freeze, pptx_slide_new, pptx_slide_duplicate, pptx_slide_delete, pptx_slide_move
-    use fortooxml, only: pptx_table_add, pptx_picture_add, docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
+    use fortooxml, only: shape_spec_t, pptx_table_add, pptx_picture_add, docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
         doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
         PROP_FONT, P_ALIGN => PARA_ALIGN, P_INDENT_LEFT => PARA_INDENT_LEFT, document_t
@@ -38,7 +38,7 @@ module office_docx
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
     use office_calc, only: calculate_xlsx, calculate_ods
-    use fortdoc, only: sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, offset_formula
+    use fortdoc, only: BLOCK_PARA, BLOCK_TABLE, sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, offset_formula
     use fortsheet, only: value_t, empty_value, number_value, bool_value, text_value, criterion_meets
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
     use office_spell, only: spell_ok, spell_suggest
@@ -122,6 +122,12 @@ module office_docx
         ! moves the focus, a double click selects a word, a third a paragraph.
         type(place_t) :: anchor, focus
         logical :: dragging = .false.
+        ! a shape chosen on a slide (its index, 0 none) and its slide; the
+        ! grip held (-1 none, 0 the shape to move, 1 to 8 a handle from the
+        ! top left clockwise), where it was taken, and the frame (x, y, w, h
+        ! in points) before and during the drag
+        integer :: shape_sel = 0, shape_slide = 0, shape_grip = -1
+        real :: grip_x = 0.0, grip_y = 0.0, frame(4) = 0.0, frame0(4) = 0.0
         real :: double_time = -10.0
         type(ui_measurer_t) :: m
         logical :: markup = .false.     ! tracked changes and comments shown
@@ -320,6 +326,7 @@ contains
                     ui_rgba(51, 136, 255, 90))
             end do
             call draw_caret(self, p, x0, y0)
+            if (self%shape_sel > 0 .and. self%shape_slide == p) call draw_shape_frame(self, x0, y0)
         end do
         call page_view_end(self%pv)
         call page_menu(self)
@@ -1966,6 +1973,14 @@ contains
         type(place_t) :: at
         associate (ev => self%pv%events)
             if (self%pv%pointer_page == 0) return
+            ! a slide's shapes: chosen, moved and resized with the pointer
+            if (self%slides .and. self%shape_grip >= 0 .and. (ev%dragging .or. ev%released)) then
+                call shape_drag(self, ev%released)
+                return
+            end if
+            if (self%slides .and. ev%pressed .and. .not. ev%double_clicked) then
+                if (shape_press(self)) return
+            end if
             if (.not. (ev%pressed .or. ev%double_clicked .or. (self%dragging .and. &
                 (ev%dragging .or. ev%released)))) return
             at = hit_place(self%lay, self%m, self%pv%pointer_page, self%pv%pointer_x, &
@@ -2558,6 +2573,9 @@ contains
             deallocate (self%pictures)
             allocate (self%pictures(self%lay%n_images))
         end if
+        ! a chosen shape's frame is the old layout's: chosen anew where needed
+        self%shape_sel = 0
+        self%shape_grip = -1
         ! a running show shows the edit at once
         if ((self%slides .or. self%odp) .and. self%showing) then
             self%show = layout_builds(self%lay, leaving=.true.)
@@ -2813,6 +2831,10 @@ contains
         integer :: n, k
         logical :: shift, word_mod
         call canvas_keys(presses, n)
+        if (self%shape_sel > 0) then
+            call shape_keys(self, presses, n)
+            return
+        end if
         do k = 1, n
             associate (p => presses(k))
                 shift = iand(p%mods, MOD_SHIFT) /= 0
@@ -4305,5 +4327,270 @@ contains
         self%modified = .true.
         call relayout(self)
     end subroutine slide_insert
+
+    logical function shape_press(self) result(taken)
+        !! A press on a slide: on a handle or the inside of the chosen shape
+        !! it takes that grip; on a shape without text, or on the edge of one
+        !! with text, it chooses that shape (the topmost); elsewhere it lets
+        !! the text take the press and nothing is chosen.
+        class(docx_kind_t), intent(inout) :: self
+        real :: x, y, tol
+        integer :: k, g
+        logical :: texty, edge
+        taken = .false.
+        x = self%pv%pointer_x
+        y = self%pv%pointer_y
+        tol = 4.0 / max(0.1, self%pv%zoom)
+        if (self%shape_sel > 0 .and. self%shape_slide == self%pv%pointer_page) then
+            g = grip_at(self%frame, x, y, tol)
+            if (g >= 0) then
+                call take_grip(g)
+                taken = .true.
+                return
+            end if
+        end if
+        self%shape_sel = 0
+        k = shape_at(self, self%pv%pointer_page, x, y, tol)
+        if (k == 0) return
+        texty = shape_has_text(self, k)
+        edge = near_edge(frame_of(self, k), x, y, tol)
+        if (texty .and. .not. edge) return
+        self%shape_sel = k
+        self%shape_slide = self%pv%pointer_page
+        self%frame = frame_of(self, k)
+        self%frame0 = self%frame
+        ! no text caret while a shape is chosen
+        self%anchor = place_t()
+        self%focus = place_t()
+        call sync(self)
+        call take_grip(0)
+        taken = .true.
+    contains
+        subroutine take_grip(grip)
+            integer, intent(in) :: grip
+            self%shape_grip = grip
+            self%grip_x = x
+            self%grip_y = y
+            self%frame0 = self%frame
+        end subroutine take_grip
+    end function shape_press
+
+    subroutine shape_drag(self, released)
+        !! The chosen shape moved or resized with the pointer; on release the
+        !! new frame is kept, as one undo step.
+        class(docx_kind_t), intent(inout) :: self
+        logical, intent(in) :: released
+        real :: dx, dy, f(4), minimum
+        dx = self%pv%pointer_x - self%grip_x
+        dy = self%pv%pointer_y - self%grip_y
+        f = self%frame0
+        minimum = 2.0
+        select case (self%shape_grip)
+        case (0)
+            f(1) = f(1) + dx
+            f(2) = f(2) + dy
+        case default
+            ! the handle's sides follow the pointer: left 1 7 8, top 1 2 3,
+            ! right 3 4 5, bottom 5 6 7
+            if (any(self%shape_grip == [1, 7, 8])) then
+                f(1) = min(f(1) + dx, f(1) + f(3) - minimum)
+                f(3) = self%frame0(1) + self%frame0(3) - f(1)
+            end if
+            if (any(self%shape_grip == [1, 2, 3])) then
+                f(2) = min(f(2) + dy, f(2) + f(4) - minimum)
+                f(4) = self%frame0(2) + self%frame0(4) - f(2)
+            end if
+            if (any(self%shape_grip == [3, 4, 5])) f(3) = max(minimum, f(3) + dx)
+            if (any(self%shape_grip == [5, 6, 7])) f(4) = max(minimum, f(4) + dy)
+        end select
+        self%frame = f
+        if (.not. released) return
+        self%shape_grip = -1
+        if (maxval(abs(self%frame - self%frame0)) > 0.1) call shape_commit(self)
+    end subroutine shape_drag
+
+    subroutine shape_keys(self, presses, n)
+        !! Keys while a shape is chosen: Delete or Backspace deletes it, the
+        !! arrows move it (6 pt, 1 pt with Ctrl or Alt), Escape lets it go.
+        class(docx_kind_t), intent(inout) :: self
+        type(key_press_t), intent(in) :: presses(:)
+        integer, intent(in) :: n
+        type(status_t) :: st
+        character(len=:), allocatable :: before
+        integer :: k, part, id
+        real :: step
+        do k = 1, n
+            step = 6.0
+            if (iand(presses(k)%mods, MOD_CTRL + MOD_ALT) /= 0) step = 1.0
+            select case (presses(k)%key)
+            case (KEY_ESCAPE)
+                self%shape_sel = 0
+            case (KEY_DELETE, KEY_BACKSPACE)
+                select type (deck => self%doc)
+                type is (pptx_t)
+                    part = deck%slide_part(self%shape_slide)
+                    before = part_xml(self, part)
+                    id = deck%shapes(self%shape_sel)%id
+                    call deck%shape_delete(self%shape_slide, id, st)
+                end select
+                self%shape_sel = 0
+                if (.not. st%ok()) then
+                    self%message = st%message
+                    return
+                end if
+                call push_undo(self%undo, self%n_undo, part_name(self, part), before, 0, 0)
+                self%n_redo = 0
+                self%modified = .true.
+                call relayout(self)
+                return
+            case (KEY_ARROW_LEFT)
+                self%frame(1) = self%frame(1) - step
+            case (KEY_ARROW_RIGHT)
+                self%frame(1) = self%frame(1) + step
+            case (KEY_ARROW_UP)
+                self%frame(2) = self%frame(2) - step
+            case (KEY_ARROW_DOWN)
+                self%frame(2) = self%frame(2) + step
+            case default
+                cycle
+            end select
+            if (self%shape_sel == 0) return
+            if (maxval(abs(self%frame - self%frame0)) > 0.1) call shape_commit(self)
+        end do
+    end subroutine shape_keys
+
+    subroutine shape_commit(self)
+        !! The chosen shape's frame written to its slide, as one undo step;
+        !! the shape stays chosen.
+        class(docx_kind_t), intent(inout) :: self
+        type(shape_spec_t) :: spec
+        type(status_t) :: st
+        character(len=:), allocatable :: before
+        integer :: part, id, j, slide
+        slide = self%shape_slide
+        select type (deck => self%doc)
+        type is (pptx_t)
+            part = deck%slide_part(slide)
+            before = part_xml(self, part)
+            id = deck%shapes(self%shape_sel)%id
+            spec = shape_spec_t()
+            spec%x = nint(self%frame(1) * 12700.0, int64)
+            spec%y = nint(self%frame(2) * 12700.0, int64)
+            spec%cx = nint(self%frame(3) * 12700.0, int64)
+            spec%cy = nint(self%frame(4) * 12700.0, int64)
+            call deck%shape_set(slide, id, spec, st)
+            if (.not. st%ok()) then
+                self%message = st%message
+                self%frame = self%frame0
+                return
+            end if
+            call push_undo(self%undo, self%n_undo, part_name(self, part), before, 0, 0)
+            self%n_redo = 0
+            self%modified = .true.
+            call relayout(self)
+            ! the deck read again: the same shape by its id
+            self%shape_sel = 0
+            do j = 1, size(deck%slides(slide)%shapes)
+                if (deck%shapes(deck%slides(slide)%shapes(j))%id == id) self%shape_sel = deck%slides(slide)%shapes(j)
+            end do
+            self%shape_slide = slide
+            if (self%shape_sel > 0) self%frame = frame_of(self, self%shape_sel)
+            self%frame0 = self%frame
+        end select
+    end subroutine shape_commit
+
+    integer function shape_at(self, slide, x, y, tol) result(k)
+        !! The topmost shape of `slide` whose frame holds (x, y) within tol.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: slide
+        real, intent(in) :: x, y, tol
+        integer :: j
+        real :: f(4)
+        k = 0
+        if (slide < 1 .or. slide > size(self%doc%slides)) return
+        do j = size(self%doc%slides(slide)%shapes), 1, -1
+            f = frame_of(self, self%doc%slides(slide)%shapes(j))
+            if (f(3) <= 0.0 .and. f(4) <= 0.0) cycle
+            if (x >= f(1) - tol .and. x <= f(1) + f(3) + tol .and. y >= f(2) - tol .and. y <= f(2) + f(4) + tol) then
+                k = self%doc%slides(slide)%shapes(j)
+                return
+            end if
+        end do
+    end function shape_at
+
+    function frame_of(self, k) result(f)
+        !! Shape k's frame in points: x, y, width, height.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: k
+        real :: f(4)
+        associate (sh => self%doc%shapes(k))
+            f = [real(sh%x), real(sh%y), real(sh%cx), real(sh%cy)] / 12700.0
+        end associate
+    end function frame_of
+
+    logical function shape_has_text(self, k) result(yes)
+        !! Whether shape k holds paragraphs or a table to type in.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: k
+        integer :: b
+        yes = .false.
+        associate (sh => self%doc%shapes(k))
+            if (.not. allocated(sh%blocks)) return
+            do b = 1, size(sh%blocks)
+                if (self%doc%blocks(sh%blocks(b))%kind == BLOCK_TABLE) yes = .true.
+                if (self%doc%blocks(sh%blocks(b))%kind == BLOCK_PARA) then
+                    if (len(doc_para_text(self%doc, self%doc%blocks(sh%blocks(b))%index)) > 0) yes = .true.
+                end if
+            end do
+        end associate
+    end function shape_has_text
+
+    pure logical function near_edge(f, x, y, tol) result(yes)
+        real, intent(in) :: f(4), x, y, tol
+        yes = abs(x - f(1)) <= tol .or. abs(x - f(1) - f(3)) <= tol .or. abs(y - f(2)) <= tol .or. &
+            abs(y - f(2) - f(4)) <= tol
+    end function near_edge
+
+    pure integer function grip_at(f, x, y, tol) result(g)
+        !! The handle of frame f at (x, y): 1 to 8 from the top left
+        !! clockwise, 0 inside the frame, -1 outside.
+        real, intent(in) :: f(4), x, y, tol
+        real :: hx(8), hy(8)
+        integer :: j
+        hx = [f(1), f(1) + f(3) / 2, f(1) + f(3), f(1) + f(3), f(1) + f(3), f(1) + f(3) / 2, f(1), f(1)]
+        hy = [f(2), f(2), f(2), f(2) + f(4) / 2, f(2) + f(4), f(2) + f(4), f(2) + f(4), f(2) + f(4) / 2]
+        do j = 1, 8
+            if (abs(x - hx(j)) <= 1.5 * tol .and. abs(y - hy(j)) <= 1.5 * tol) then
+                g = j
+                return
+            end if
+        end do
+        g = -1
+        if (x >= f(1) .and. x <= f(1) + f(3) .and. y >= f(2) .and. y <= f(2) + f(4)) g = 0
+    end function grip_at
+
+    subroutine draw_shape_frame(self, x0, y0)
+        !! The chosen shape's frame and its eight handles.
+        class(docx_kind_t), intent(in) :: self
+        real, intent(in) :: x0, y0
+        real :: f(4), w, h, line
+        integer :: j
+        real :: hx(8), hy(8)
+        f = self%frame
+        line = 1.0 / max(0.1, self%pv%zoom)
+        h = 3.0 / max(0.1, self%pv%zoom)
+        call canvas_rect(x0 + f(1), y0 + f(2), f(3), line, ui_rgba(0, 120, 212, 255))
+        call canvas_rect(x0 + f(1), y0 + f(2) + f(4) - line, f(3), line, ui_rgba(0, 120, 212, 255))
+        call canvas_rect(x0 + f(1), y0 + f(2), line, f(4), ui_rgba(0, 120, 212, 255))
+        call canvas_rect(x0 + f(1) + f(3) - line, y0 + f(2), line, f(4), ui_rgba(0, 120, 212, 255))
+        hx = [f(1), f(1) + f(3) / 2, f(1) + f(3), f(1) + f(3), f(1) + f(3), f(1) + f(3) / 2, f(1), f(1)]
+        hy = [f(2), f(2), f(2), f(2) + f(4) / 2, f(2) + f(4), f(2) + f(4), f(2) + f(4), f(2) + f(4) / 2]
+        w = 2.0 * h
+        do j = 1, 8
+            call canvas_rect(x0 + hx(j) - h, y0 + hy(j) - h, w, w, ui_rgba(0, 120, 212, 255))
+            call canvas_rect(x0 + hx(j) - h + line, y0 + hy(j) - h + line, w - 2 * line, w - 2 * line, &
+                ui_rgba(255, 255, 255, 255))
+        end do
+    end subroutine draw_shape_frame
 
 end module office_docx

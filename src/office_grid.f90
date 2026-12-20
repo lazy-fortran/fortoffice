@@ -17,10 +17,16 @@ module office_grid
     private
 
     public :: grid_t, grid_view, grid_cell_text, grid_range
-    public :: GRID_NONE, GRID_COMMIT, GRID_CLEAR
+    public :: GRID_NONE, GRID_COMMIT, GRID_CLEAR, GRID_FILTER
 
-    ! what the owner is asked to do after a frame
-    integer, parameter :: GRID_NONE = 0, GRID_COMMIT = 1, GRID_CLEAR = 2
+    ! what the owner is asked to do after a frame: write `text` into the cell
+    ! edited, clear the range, or filter column drop_col of the filter range
+    ! to the rows showing `text` (all rows for "")
+    integer, parameter :: GRID_NONE = 0, GRID_COMMIT = 1, GRID_CLEAR = 2, GRID_FILTER = 3
+    ! the filter list's first entry, which shows every row
+    character(*), parameter :: SHOW_ALL = "(Show all)"
+    ! a filter button's side, and the height of a filter list's entry, in points
+    real, parameter :: BUTTON = 11.0, ENTRY = 15.0
 
     ! the headers' size and the zoom of 100 % (a point as 96/72 pixels), in
     ! points
@@ -43,6 +49,13 @@ module office_grid
         ! rows and columns that fit, from the last frame
         integer :: rows_shown = 20, cols_shown = 8
         type(canvas_view_t) :: view
+        ! a filter range switched on but not yet filtering (the sheet keeps
+        ! only a filter that hides rows): first row, column, last row, column
+        integer :: filter(4) = 0
+        ! the open filter list: its column (0 none), entries and place
+        integer :: drop_col = 0
+        character(len=64), allocatable :: drop_items(:)
+        real :: drop_x = 0.0, drop_y = 0.0, drop_w = 0.0
     end type grid_t
 
 contains
@@ -71,6 +84,8 @@ contains
         w = ev%width / ZOOM
         h = ev%height / ZOOM
         associate (s => d%sheets(g%sheet))
+            g%freeze_rows = s%freeze_rows
+            g%freeze_cols = s%freeze_cols
             call pointer(s)
             call keys(s)
             call draw(s)
@@ -90,7 +105,17 @@ contains
             if (ev%wheel_x /= 0.0) g%left = max(1, g%left + nint(sign(1.0, ev%wheel_x)))
             if (.not. (ev%pressed .or. ev%double_clicked .or. (g%selecting .and. (ev%dragging .or. ev%released)))) &
                 return
+            ! an open filter list takes the press: an entry filters, elsewhere closes it
+            ! (a quick second press comes as a double click)
+            if (g%drop_col > 0 .and. (ev%pressed .or. ev%double_clicked)) then
+                call drop_press(ev%local_x / ZOOM, ev%local_y / ZOOM)
+                return
+            end if
             call cell_at(s, ev%local_x / ZOOM, ev%local_y / ZOOM, r, c)
+            if ((ev%pressed .or. ev%double_clicked) .and. on_button(s, r, c, ev%local_x / ZOOM)) then
+                call open_drop(s, c)
+                return
+            end if
             if (r == 0 .or. c == 0) then
                 if (ev%released) g%selecting = .false.
                 return
@@ -317,6 +342,8 @@ contains
             if (g%freeze_cols > 0) call paint(s, g%top, 1, HEAD_W, fy, fx, h)
             if (g%freeze_rows > 0 .and. g%freeze_cols > 0) call paint(s, 1, 1, HEAD_W, HEAD_H, fx, fy)
             call headers(s, fx, fy)
+            call buttons(s, fx, fy)
+            if (g%drop_col > 0) call draw_drop()
             if (g%freeze_rows > 0) call canvas_rect(0.0, fy - 0.75, w, 1.5, ui_rgba(140, 140, 140, 255))
             if (g%freeze_cols > 0) call canvas_rect(fx - 0.75, 0.0, 1.5, h, ui_rgba(140, 140, 140, 255))
             call count_shown(s, fx, fy)
@@ -428,6 +455,133 @@ contains
             call canvas_unclip()
         end subroutine draw_cell
 
+        function filter_range(s) result(f)
+            !! The sheet's filter range, else the one switched on in the grid.
+            type(sheet_t), intent(in) :: s
+            integer :: f(4)
+            f = s%filter
+            if (f(1) == 0) f = g%filter
+        end function filter_range
+
+        logical function on_button(s, r, c, x) result(yes)
+            !! Whether x lies on the filter button of cell (r, c).
+            type(sheet_t), intent(in) :: s
+            integer, intent(in) :: r, c
+            real, intent(in) :: x
+            integer :: f(4)
+            real :: right
+            yes = .false.
+            f = filter_range(s)
+            if (f(1) == 0 .or. r /= f(1) .or. c < f(2) .or. c > f(4)) return
+            right = cell_left(s, c) + col_w(s, c)
+            yes = x >= right - BUTTON - 1.0 .and. x <= right
+        end function on_button
+
+        real function cell_left(s, c) result(x)
+            !! Column c's left edge in the canvas, in points.
+            type(sheet_t), intent(in) :: s
+            integer, intent(in) :: c
+            if (c <= g%freeze_cols) then
+                x = HEAD_W + span_w(s, 1, c - 1)
+            else
+                x = HEAD_W + span_w(s, 1, g%freeze_cols) + span_w(s, g%left, c - 1)
+            end if
+        end function cell_left
+
+        real function cell_top(s, r) result(y)
+            !! Row r's top edge in the canvas, in points.
+            type(sheet_t), intent(in) :: s
+            integer, intent(in) :: r
+            if (r <= g%freeze_rows) then
+                y = HEAD_H + span_h(s, 1, r - 1)
+            else
+                y = HEAD_H + span_h(s, 1, g%freeze_rows) + span_h(s, g%top, r - 1)
+            end if
+        end function cell_top
+
+        subroutine buttons(s, fx, fy)
+            !! A filter button at the right of each cell of the filter range's
+            !! first row that shows.
+            type(sheet_t), intent(in) :: s
+            real, intent(in) :: fx, fy
+            integer :: f(4), c
+            real :: x, y
+            f = filter_range(s)
+            if (f(1) == 0) return
+            if (f(1) > g%freeze_rows .and. f(1) < g%top) return
+            y = cell_top(s, f(1))
+            if (y > h) return
+            do c = f(2), f(4)
+                if (c > g%freeze_cols .and. c < g%left) cycle
+                x = cell_left(s, c) + col_w(s, c) - BUTTON - 1.0
+                if (x > w .or. x < HEAD_W) cycle
+                if (c > g%freeze_cols .and. x < fx) cycle
+                if (f(1) > g%freeze_rows .and. y < fy) cycle
+                call canvas_rect(x, y + (row_h(s, f(1)) - BUTTON) / 2, BUTTON, BUTTON, ui_rgba(160, 160, 160, 255))
+                call canvas_rect(x + 0.75, y + (row_h(s, f(1)) - BUTTON) / 2 + 0.75, BUTTON - 1.5, BUTTON - 1.5, &
+                    ui_rgba(245, 245, 245, 255))
+                call canvas_run(x + 2.0, y + (row_h(s, f(1)) + BUTTON) / 2 - 2.5, achar(226) // achar(150) // &
+                    achar(190), 8.0, "DejaVu Sans", rgba=ui_rgba(60, 60, 60, 255))
+            end do
+        end subroutine buttons
+
+        subroutine open_drop(s, c)
+            !! Column c's filter list: "(Show all)" and the column's values
+            !! below the range's first row, each once, in order.
+            type(sheet_t), intent(in) :: s
+            integer, intent(in) :: c
+            integer :: f(4), j, n
+            character(len=64), allocatable :: items(:)
+            f = filter_range(s)
+            allocate (items(1))
+            items(1) = SHOW_ALL
+            n = 1
+            do j = 1, s%n_cells
+                associate (cell => s%cells(j))
+                    if (cell%col /= c .or. cell%row <= f(1) .or. cell%row > f(3)) cycle
+                    if (.not. allocated(cell%text)) cycle
+                    if (len(cell%text) == 0) cycle
+                    if (any(items(1:n) == cell%text)) cycle
+                    items = [character(len=64) :: items, cell%text]
+                    n = n + 1
+                end associate
+            end do
+            call sort_items(items(2:n))
+            call move_alloc(items, g%drop_items)
+            g%drop_col = c
+            g%drop_x = cell_left(s, c)
+            g%drop_y = cell_top(s, f(1)) + row_h(s, f(1))
+            g%drop_w = max(col_w(s, c), 90.0)
+        end subroutine open_drop
+
+        subroutine drop_press(x, y)
+            !! A press with the filter list open: an entry filters its column.
+            real, intent(in) :: x, y
+            integer :: k
+            k = 0
+            if (x >= g%drop_x .and. x <= g%drop_x + g%drop_w .and. y >= g%drop_y) &
+                k = int((y - g%drop_y) / ENTRY) + 1
+            if (k >= 1 .and. k <= size(g%drop_items)) then
+                action = GRID_FILTER
+                text = trim(g%drop_items(k))
+                if (k == 1) text = ""
+            end if
+            if (action /= GRID_FILTER) g%drop_col = 0
+        end subroutine drop_press
+
+        subroutine draw_drop()
+            !! The open filter list, over the cells.
+            integer :: k
+            real :: lh
+            lh = ENTRY * size(g%drop_items)
+            call canvas_rect(g%drop_x - 0.5, g%drop_y - 0.5, g%drop_w + 1.0, lh + 1.0, ui_rgba(120, 120, 120, 255))
+            call canvas_rect(g%drop_x, g%drop_y, g%drop_w, lh, ui_rgba(255, 255, 255, 255))
+            do k = 1, size(g%drop_items)
+                call canvas_run(g%drop_x + 4.0, g%drop_y + ENTRY * k - 4.0, trim(g%drop_items(k)), 10.0, "Calibri", &
+                    rgba=ui_rgba(0, 0, 0, 255))
+            end do
+        end subroutine draw_drop
+
         subroutine headers(s, fx, fy)
             !! Column letters and row numbers, the active ones shaded.
             type(sheet_t), intent(in) :: s
@@ -536,6 +690,38 @@ contains
             call canvas_rect(x + fw - t / 2, y - t / 2, t, fh + t, colour)
         end subroutine frame
     end subroutine grid_view
+
+    subroutine sort_items(a)
+        !! Texts in order, numbers by value before other texts.
+        character(len=64), intent(inout) :: a(:)
+        character(len=64) :: t
+        integer :: i, j
+        do i = 2, size(a)
+            t = a(i)
+            j = i - 1
+            do while (j >= 1)
+                if (.not. before(t, a(j))) exit
+                a(j + 1) = a(j)
+                j = j - 1
+            end do
+            a(j + 1) = t
+        end do
+    contains
+        logical function before(x, y)
+            character(*), intent(in) :: x, y
+            real(8) :: vx, vy
+            integer :: ex, ey
+            read (x, *, iostat=ex) vx
+            read (y, *, iostat=ey) vy
+            if (ex == 0 .and. ey == 0) then
+                before = vx < vy
+            else if (ex == 0 .neqv. ey == 0) then
+                before = ex == 0
+            else
+                before = llt(x, y)
+            end if
+        end function before
+    end subroutine sort_items
 
     function grid_cell_text(s, r, c) result(t)
         !! Cell (r, c) as typed: its formula with "=", else its text.

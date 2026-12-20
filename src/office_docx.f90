@@ -11,7 +11,7 @@ module office_docx
     use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell, ods_insert
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save, &
         xlsx_insert, xlsx_filter, xlsx_freeze, pptx_slide_new, pptx_slide_duplicate, pptx_slide_delete, pptx_slide_move
-    use fortooxml, only: docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
+    use fortooxml, only: pptx_table_add, pptx_picture_add, docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
         doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
         PROP_FONT, P_ALIGN => PARA_ALIGN, P_INDENT_LEFT => PARA_INDENT_LEFT, document_t
@@ -2111,7 +2111,8 @@ contains
         cmds(28) = command_t(id="table.delete_row", label="Delete row")
         cmds(26:28)%enabled = in_table(self)
         cmds(29) = command_t(id="insert.picture", label="Insert picture", icon="insert-image")
-        cmds(29)%enabled = self%focus_para > 0
+        ! on a slide a picture or table goes on the slide in view, caret or not
+        cmds(29)%enabled = self%focus_para > 0 .or. self%slides
         cmds(30) = command_t(id="file.export_pdf", label="Export PDF", icon="document-export")
         cmds(31) = command_t(id="edit.cut", label="Cut", icon="edit-cut", shortcut="mod+x")
         cmds(31)%enabled = cmds(7)%enabled
@@ -2169,7 +2170,7 @@ contains
         cmds(66) = command_t(id="edit.slide_down", label="Move slide down")
         cmds(62:66)%enabled = self%slides .and. .not. self%showing
         cmds(49:53)%enabled = self%showing
-        cmds(47)%enabled = self%focus_para > 0
+        cmds(47)%enabled = self%focus_para > 0 .or. self%slides
         cmds(32:37)%enabled = self%focus_para > 0
         cmds(40)%enabled = self%focus_para > 0
         cmds(14:16)%enabled = self%anchor_para /= self%focus_para .or. self%anchor_index /= self%focus_index
@@ -2268,6 +2269,13 @@ contains
             self%show_start = -1.0d0
         case ("show.end")
             self%showing = .false.
+            ! the editor at the slide the show ended on, as PowerPoint
+            if (allocated(self%show%pages)) then
+                if (self%show_page >= 1 .and. self%show_page <= size(self%show%pages)) then
+                    if (self%show%pages(self%show_page)%slide > 0) &
+                        call page_view_go(self%pv, self%show%pages(self%show_page)%slide)
+                end if
+            end if
         case ("view.actual_size")
             ! Word's 100 %: a point as 96/72 pixels
             call page_view_zoom(self%pv, 96.0 / 72.0)
@@ -2302,7 +2310,12 @@ contains
         case ("format.numbering")
             call format(self, "list", merge("      ", "number", list_kind(self) == 2))
         case ("insert.table")
-            call format(self, "table", "3x3")
+            call sync(self)
+            if (self%slides .and. self%focus_para == 0) then
+                call slide_insert(self, "table")
+            else
+                call format(self, "table", "3x3")
+            end if
         case ("edit.copy")
             call ui_clipboard_set(selection_text(self%doc, self%lay, self%anchor, self%focus), &
                 html=selection_html(self%doc, self%lay, self%anchor, self%focus))
@@ -4195,7 +4208,7 @@ contains
         integer(int64) :: cx, cy, room
         character(len=:), allocatable :: before, ext
         call sync(self)
-        if (self%focus_para == 0) return
+        if (self%focus_para == 0 .and. .not. self%slides) return
         if (allocated(self%picker%bytes)) then
             bytes = self%picker%bytes
         else
@@ -4224,6 +4237,11 @@ contains
                 cx = room
             end if
         end if
+        ! on a slide without a caret: a shape on the slide in view
+        if (self%focus_para == 0) then
+            call slide_insert(self, "picture", bytes, ext, cx, cy)
+            return
+        end if
         para = self%focus_para
         offset = self%focus_index
         part = self%doc%paras(para)%part
@@ -4237,7 +4255,12 @@ contains
         self%n_redo = 0
         self%modified = .true.
         call relayout(self)
-        call set_caret(self, para, offset + 1)
+        ! a slide's picture is a shape of its own: the caret stays
+        if (self%slides) then
+            call set_caret(self, para, offset)
+        else
+            call set_caret(self, para, offset + 1)
+        end if
     contains
         pure function lower(t) result(u)
             character(*), intent(in) :: t
@@ -4249,5 +4272,38 @@ contains
             end do
         end function lower
     end subroutine insert_picture
+
+    subroutine slide_insert(self, what, bytes, ext, cx, cy)
+        !! A 3 by 3 table or a picture on the slide in view, as one undo step.
+        class(docx_kind_t), intent(inout) :: self
+        character(*), intent(in) :: what
+        integer(int8), intent(in), optional :: bytes(:)
+        character(*), intent(in), optional :: ext
+        integer(int64), intent(in), optional :: cx, cy
+        type(status_t) :: st
+        character(len=:), allocatable :: before
+        integer :: slide, part, id
+        select type (deck => self%doc)
+        type is (pptx_t)
+            slide = max(1, min(size(deck%slides), self%pv%page))
+            part = deck%slide_part(slide)
+            before = part_xml(self, part)
+            if (what == "table") then
+                call pptx_table_add(deck, slide, 3, 3, id, st)
+            else
+                call pptx_picture_add(deck, slide, bytes, ext, cx, cy, id, st)
+            end if
+        class default
+            return
+        end select
+        if (.not. st%ok()) then
+            self%message = st%message
+            return
+        end if
+        call push_undo(self%undo, self%n_undo, part_name(self, part), before, 0, 0)
+        self%n_redo = 0
+        self%modified = .true.
+        call relayout(self)
+    end subroutine slide_insert
 
 end module office_docx

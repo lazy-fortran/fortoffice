@@ -97,6 +97,7 @@ program test_office
     call check_slides()
     call check_slide_gradients()
     call check_slide_table_rows()
+    call check_slide_justify()
     call check_shadows()
     call check_hidden_slide()
     call check_unwrapped()
@@ -1447,6 +1448,39 @@ contains
         if (text > 0) call check(lay%items(text)%turn == 90 .and. lay%items(text)%x > 108.0 .and. &
             lay%items(text)%x <= 144.0 .and. lay%items(text)%y < 90.0, "turned text along the box's right edge, from its top")
     end subroutine check_shadows
+
+    subroutine check_slide_justify()
+        !! A justified paragraph 3 pt too wide for its slide box breaks, as in
+        !! PowerPoint, instead of squeezing its spaces as Word does.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, SHAPE_RECT, BLOCK_PARA, ALIGN_BOTH, doc_add_shape, doc_add_para, doc_add_run, &
+            doc_add_block, pprops_t, rprops_t
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: sh, p, r, i
+        real :: y0
+        logical :: broken
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        d%compat = 15
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=0_8, y=0_8, cx=92_8 * 12700, cy=914400_8, insets=0_8))
+        p = doc_add_para(d, pprops_t(align=ALIGN_BOTH, space_before=0, space_after=0), rprops_t(size=20))
+        r = doc_add_run(d, RUN_TEXT, "aaaa bbbb cccc dddd", rprops_t(size=20))
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        allocate (d%slides(1), d%sections(0), d%body(0))
+        d%slides(1)%shapes = [sh]
+        call layout_slides(d, m, lay)
+        y0 = -1.0
+        broken = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT) cycle
+            if (y0 < 0.0) y0 = lay%items(i)%y
+            if (abs(lay%items(i)%y - y0) > 1.0) broken = .true.
+        end do
+        call check(broken, "a slide's justified line keeps its spaces and breaks")
+    end subroutine check_slide_justify
 
     subroutine check_slide_gradients()
         !! A 720 by 540 pt slide whose background runs from red at the top to

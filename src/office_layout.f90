@@ -2819,7 +2819,8 @@ contains
         call alloc_lines(ln, 2 * n + 4)
         hyphenate = d%auto_hyphens .and. d%paras(k)%pp%no_hyphens /= 1
         shrink = 0.0
-        if (d%paras(k)%pp%align == ALIGN_BOTH .and. d%compat >= 15) shrink = 0.2
+        ! Word 2013 and later squeeze a justified line's spaces; PowerPoint never does
+        if (d%paras(k)%pp%align == ALIGN_BOTH .and. d%compat >= 15 .and. .not. on_slides(d)) shrink = 0.2
         full = f%width - right
         wrapping = .false.
         if (present(wrap)) wrapping = wrap .and. f%paging .and. any(wrap_page(1:n_wraps) == f%page)

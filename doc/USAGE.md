@@ -52,7 +52,9 @@ on a file an open window holds goes to that window. Every call is logged in
 | Home, End | first, last slide |
 | a number, then Enter | that slide |
 | B or `.`, W or `,` | black or white screen, again to go back |
-| Escape | end the show |
+| Ctrl+P, Ctrl+L, Ctrl+A | pen, laser pointer, arrow (Ctrl held on the slide: laser) |
+| E | erase the pen's strokes on the slide |
+| Escape | put the pen or laser away, then end the show |
 
 ## Settings
 

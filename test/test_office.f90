@@ -97,6 +97,7 @@ program test_office
     call check_slides()
     call check_bevel()
     call check_anchor_space_after()
+    call check_underlined_spaces()
     call check_slide_gradients()
     call check_slide_table_rows()
     call check_media_player()
@@ -1222,6 +1223,46 @@ contains
         call check(lay%items(k)%text == shaped .and. abs(lay%items(k)%x + lay%items(k)%w - 540.0) < 1.0e-3 &
             .and. item_x(lay, "abc") < lay%items(k)%x, "Arabic shaped, right to left, at the right margin")
     end subroutine check_right_to_left
+
+    subroutine check_underlined_spaces()
+        !! Two underlined words: the space between them underlined too.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, SHAPE_RECT, BLOCK_PARA, doc_add_shape, doc_add_para, doc_add_run, &
+            doc_add_block, pprops_t, rprops_t
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        integer :: sh, p, r, i, gaps
+        real :: x_ab, w_ab, x_cd
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=914400_8, y=914400_8, cx=4572000_8, cy=914400_8, insets=0_8))
+        p = doc_add_para(d, pprops_t(space_before=0, space_after=0, line=240, line_rule=0), rprops_t(size=20))
+        r = doc_add_run(d, RUN_TEXT, "ab cd", rprops_t(size=20, underline=1, color=0))
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        allocate (d%slides(1))
+        d%slides(1)%shapes = [sh]
+        allocate (d%sections(0), d%body(0))
+        call layout_slides(d, m, lay)
+        x_ab = -1.0
+        x_cd = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT) cycle
+            if (index(lay%items(i)%text, "ab") == 1) then
+                x_ab = lay%items(i)%x
+                w_ab = lay%items(i)%w
+            end if
+            if (lay%items(i)%text == "cd") x_cd = lay%items(i)%x
+        end do
+        gaps = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_RECT) cycle
+            if (abs(lay%items(i)%x - (x_ab + w_ab)) < 0.5 .and. abs(lay%items(i)%x + lay%items(i)%w - x_cd) < 0.5) &
+                gaps = gaps + 1
+        end do
+        call check(gaps == 1, "the space between underlined words underlined")
+    end subroutine check_underlined_spaces
 
     subroutine check_anchor_space_after()
         !! A paragraph centred in a box sits where it sits without its space

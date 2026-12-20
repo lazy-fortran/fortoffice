@@ -157,6 +157,7 @@ program test_office
     call check_window()
     call check_render_dark()
     call check_render_blank()
+    call check_legacy_files()
     call check_show_effects()
     call check_show_morph()
     call check_slide_ops()
@@ -4431,6 +4432,36 @@ contains
             "the part of the picture on its slide")
         call check_show(dir // "/dark.pptx")
     end subroutine check_render_dark
+
+    subroutine check_legacy_files()
+        !! Office 97-2003 files (fortmsbin's test files) opened as their Office
+        !! Open XML counterparts, which saving would write next to them; a
+        !! workbook renders as its printed pages.
+        use office_render, only: render_pages
+        character(*), parameter :: DATA = "build/dependencies/fortmsbin/test/data/"
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        integer :: n, ios
+        call k%open(DATA // "legacy.doc", st)
+        call check(st%ok(), "a Word 97-2003 document opens")
+        if (st%ok()) then
+            call check(doc_para_text(k%doc, 1) == "Legacy test document" .and. k%doc%n_tables == 1, &
+                "its text and table")
+            call check(ends_with_text(k%path, "legacy.docx") .and. k%modified, "saved as legacy.docx")
+        end if
+        call k%open(DATA // "legacy.ppt", st)
+        call check(st%ok() .and. k%slides, "a PowerPoint 97-2003 deck opens as slides")
+        if (st%ok()) call check(size(k%doc%slides) == 2, "with its two slides")
+        call execute_command_line("mkdir -p " // dir // "/legacy_xls", exitstat=ios)
+        call render_pages(DATA // "legacy.xls", dir // "/legacy_xls", 72.0, n, st)
+        call check(st%ok() .and. n >= 1, "an Excel 97-2003 workbook renders its printed pages")
+    end subroutine check_legacy_files
+
+    logical function ends_with_text(s, tail)
+        character(*), intent(in) :: s, tail
+        ends_with_text = len(s) >= len(tail)
+        if (ends_with_text) ends_with_text = s(len(s) - len(tail) + 1:) == tail
+    end function ends_with_text
 
     subroutine check_render_blank()
         !! A document of one empty paragraph rendered to PNG: a white page,

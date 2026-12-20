@@ -114,6 +114,10 @@ contains
             call kind_register("odp", make_docx_kind)
             call kind_register("xlsx", make_docx_kind)
             call kind_register("ods", make_docx_kind)
+            ! Office 97-2003 files, opened as their Office Open XML counterparts
+            call kind_register("doc", make_docx_kind)
+            call kind_register("ppt", make_docx_kind)
+            call kind_register("xls", make_docx_kind)
             kinds_ready = .true.
         end if
         if (allocated(default_win%doc)) deallocate (default_win%doc)
@@ -169,7 +173,7 @@ contains
         character(*), intent(in) :: path
         type(status_t) :: st
         if (.not. kind_handles(path)) then
-            w%message = "fortoffice opens .docx, .odt, .pptx, .odp, .xlsx and .ods files: " // path
+            w%message = "fortoffice opens .docx, .odt, .pptx, .odp, .xlsx and .ods files, and .doc, .ppt and .xls: " // path
             return
         end if
         call kind_open(path, w%doc, st)
@@ -1014,7 +1018,7 @@ contains
                     if (present(want_new)) want_new = .true.
                 end if
                 if (menu_item("&Open...", shortcut="mod+o", icon="document-open")) &
-                    call file_dialog_open(w%chooser, "Open document", extensions=".docx,.odt,.pptx,.odp,.xlsx,.ods")
+                    call file_dialog_open(w%chooser, "Open document", extensions=".docx,.odt,.pptx,.odp,.xlsx,.ods,.doc,.ppt,.xls")
                 if (doc) then
                     if (menu_item("Save &as...", shortcut="mod+shift+s")) call start_save_as(w)
                     if (menu_item("&Print...", shortcut="mod+p")) call start_print(w)
@@ -1195,7 +1199,7 @@ contains
         used = .false.
         call row_begin(id="toolbar", wrap=.true.)
         if (button("open", "", icon="document-open", tooltip="Open (" // shortcut_text("mod+o") // ")")) &
-            call file_dialog_open(w%chooser, "Open document", extensions=".docx,.odt,.pptx,.odp,.xlsx,.ods")
+            call file_dialog_open(w%chooser, "Open document", extensions=".docx,.odt,.pptx,.odp,.xlsx,.ods,.doc,.ppt,.xls")
         if (allocated(w%doc)) then
             cmds = w%doc%commands()
             do t = 1, size(TOOLS)

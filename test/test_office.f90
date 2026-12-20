@@ -1900,6 +1900,14 @@ contains
         call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(index(out, "5") > 0 .and. index(out, "B1*2") > 0, "the number and the formula read")
         call check(cell_shown(k, 1, 3) == "10", "the formula calculated: " // cell_shown(k, 1, 3))
+        ! a row inserted above and deleted again: the formula moves with its cells
+        call tool_run(k, "office_edit", '{"edits":[{"op":"insert_rows","row":"1","count":"2"}]}', "", out, &
+            is_error, edited)
+        call check(.not. is_error .and. cell_shown(k, 3, 3) == "10" .and. index(read_formulas(k), "B3*2") > 0, &
+            "two rows inserted, the formula moved and still 10: " // out)
+        call tool_run(k, "office_edit", '{"edits":[{"op":"delete_rows","row":"1","count":"2"}]}', "", out, &
+            is_error, edited)
+        call check(cell_shown(k, 1, 3) == "10" .and. index(read_formulas(k), "B1*2") > 0, "and deleted again")
         call tool_run(k, "office_edit", '{"edits":[{"op":"set_cell","cell":"B1","text":"7"}]}', "", out, is_error, &
             edited)
         call check(cell_shown(k, 1, 3) == "14", "and again after the cell it uses changed: " // cell_shown(k, 1, 3))
@@ -1913,6 +1921,17 @@ contains
         call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(st%ok() .and. index(out, "Price") > 0 .and. index(out, "5") > 0, "opened again with its number")
     end subroutine check_sheet_tools
+
+    function read_formulas(k) result(t)
+        !! The formulas of the first sheet of k's workbook, one after another.
+        type(docx_kind_t), intent(in) :: k
+        character(len=:), allocatable :: t
+        integer :: j
+        t = ""
+        do j = 1, k%xlsx%sheets(1)%n_cells
+            if (allocated(k%xlsx%sheets(1)%cells(j)%formula)) t = t // k%xlsx%sheets(1)%cells(j)%formula // ";"
+        end do
+    end function read_formulas
 
     function cell_shown(k, row, col) result(t)
         !! The text the first sheet of k's workbook shows in cell (row, col).

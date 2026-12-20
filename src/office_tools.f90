@@ -15,7 +15,7 @@ module office_tools
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
         CHANGE_INSERT, CHANGE_DELETE
-    use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell
+    use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell, sheet_insert
     use forty_brain, only: json_value, brain_images
     use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET
     use office_graph, only: graph_t, graph_parse, graph_layout
@@ -605,9 +605,9 @@ contains
         character(*), intent(in) :: args
         character(len=:), allocatable, intent(out) :: out
         logical, intent(out) :: is_error, edited
-        character(len=:), allocatable :: pre, ref, sheet
+        character(len=:), allocatable :: pre, ref, sheet, op, word
         type(status_t) :: st
-        integer :: j, n, row, col, sh, k
+        integer :: j, n, row, col, sh, k, count, at
         out = ""
         is_error = .false.
         edited = .false.
@@ -623,12 +623,15 @@ contains
         end if
         do j = 0, n - 1
             pre = "edits." // itoa(j) // "."
-            if (json_value(args, pre // "op") /= "set_cell") then
-                out = out // itoa(j + 1) // ". " // json_value(args, pre // "op") // &
-                    ": a workbook takes only set_cell" // NL
+            op = json_value(args, pre // "op")
+            select case (op)
+            case ("set_cell", "insert_rows", "delete_rows", "insert_columns", "delete_columns")
+            case default
+                out = out // itoa(j + 1) // ". " // op // ": a workbook takes set_cell, insert_rows, " // &
+                    "delete_rows, insert_columns and delete_columns" // NL
                 is_error = .true.
                 exit
-            end if
+            end select
             ref = json_value(args, pre // "cell")
             call parse_ref(ref, row, col)
             ! the sheet by number or name, the first by default
@@ -645,6 +648,31 @@ contains
                         end do
                     end associate
                 end if
+            end if
+            if (op /= "set_cell") then
+                ! rows and columns: where (a cell, or row / column) and how many
+                count = 1
+                word = json_value(args, pre // "count")
+                if (len(word) > 0) read (word, *, iostat=k) count
+                word = json_value(args, pre // "row")
+                if (len(word) > 0) read (word, *, iostat=k) row
+                if (len(json_value(args, pre // "column")) > 0) call parse_ref(json_value(args, pre // "column") // "1", &
+                    k, col)
+                at = merge(row, col, index(op, "rows") > 0)
+                if (at < 1 .or. sh == 0 .or. count < 1) then
+                    out = out // itoa(j + 1) // ". " // op // ": give a cell, row or column and a count of 1 or more" // NL
+                    is_error = .true.
+                    exit
+                end if
+                call sheet_insert(d, sh, index(op, "rows") > 0, at, merge(count, -count, op(1:6) == "insert"), st)
+                if (.not. st%ok()) then
+                    out = out // itoa(j + 1) // ". " // op // ": " // st%message // NL
+                    is_error = .true.
+                    exit
+                end if
+                edited = .true.
+                out = out // itoa(j + 1) // ". " // op // ": " // itoa(count) // " at " // itoa(at) // NL
+                cycle
             end if
             if (row == 0 .or. sh == 0) then
                 out = out // itoa(j + 1) // ". set_cell: no cell " // ref // " on sheet " // sheet // NL

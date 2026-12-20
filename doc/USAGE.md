@@ -41,6 +41,17 @@ token from the `api` file) with the same tools and rules as Forty: a tool call
 on a file an open window holds goes to that window. Every call is logged in
 `actions.log`.
 
+In a workbook, `office_edit` takes these edits (sheet by number or name, the
+first by default):
+
+| op | arguments | does |
+|---|---|---|
+| `set_cell` | `cell`, `text` | sets a number, a text or `=formula` |
+| `insert_rows`, `delete_rows` | `row` or `cell`, `count` | inserts rows before it, or deletes them from it |
+| `insert_columns`, `delete_columns` | `column` (letters) or `cell`, `count` | the same for columns |
+
+Formulas follow inserted and deleted cells and are calculated again.
+
 ## Slide shows
 
 | Key | Action |

@@ -9,7 +9,8 @@ module office_docx
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
     use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell
-    use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save
+    use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save, &
+        xlsx_insert
     use fortooxml, only: docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
         doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
@@ -158,7 +159,7 @@ module office_docx
         procedure :: save => docx_kind_save
     end type docx_kind_t
 
-    public :: sheet_set_cell, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
+    public :: sheet_set_cell, sheet_insert, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
         docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
         docx_kind_selection, docx_kind_undo_group, docx_kind_begin, docx_kind_commit
 
@@ -432,6 +433,29 @@ contains
         self%modified = .true.
         call book_laid_out(self)
     end subroutine sheet_set_cell
+
+    subroutine sheet_insert(self, sheet, rows, at, n, st)
+        !! n rows (rows true) or columns inserted before row or column `at`
+        !! of sheet `sheet` (n < 0: -n of them deleted from `at` on) as one
+        !! undo step; formulas follow and are calculated again.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: sheet, at, n
+        logical, intent(in) :: rows
+        type(status_t), intent(out) :: st
+        type(ui_measurer_t) :: m
+        if (self%odf) then
+            st = status_fail(STD_ERR_FORMAT, "rows and columns of OpenDocument spreadsheets cannot be inserted " // &
+                "or deleted yet")
+            return
+        end if
+        call push_xlsx(self%book_undo, self%xlsx)
+        call xlsx_insert(self%xlsx, sheet, rows, at, n, st)
+        if (st%ok()) call calculate_xlsx(self%xlsx, st)
+        if (allocated(self%book_redo)) deallocate (self%book_redo)
+        call layout_sheets(self%xlsx, m, self%lay)
+        self%modified = .true.
+        call book_laid_out(self)
+    end subroutine sheet_insert
 
     subroutine book_undo_step(self, back)
         !! The workbook as before its last edit (back) or after its last undo.
@@ -1779,7 +1803,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(55))
+        allocate (cmds(59))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -1864,6 +1888,11 @@ contains
         cmds(54)%enabled = self%slides .or. self%odp
         cmds(55) = command_t(id="view.presenter", label="Presenter view", shortcut="alt+F5")
         cmds(55)%enabled = self%slides .or. self%odp
+        cmds(56) = command_t(id="insert.row_above", label="Row above")
+        cmds(57) = command_t(id="insert.column_left", label="Column to the left")
+        cmds(58) = command_t(id="edit.delete_row", label="Delete row")
+        cmds(59) = command_t(id="edit.delete_column", label="Delete column")
+        cmds(56:59)%enabled = self%book .and. self%cell(1) > 0 .and. .not. self%odf
         cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0
@@ -1900,6 +1929,16 @@ contains
             call page_view_go(self%pv, 1)
         case ("go.last_page")
             call page_view_go(self%pv, self%pv%count)
+        case ("insert.row_above", "insert.column_left", "edit.delete_row", "edit.delete_column")
+            ! rows and columns at the chosen cell
+            if (self%book .and. self%cell(1) > 0) then
+                select case (id)
+                case ("insert.row_above"); call sheet_insert(self, self%cell(1), .true., self%cell(2), 1, st)
+                case ("insert.column_left"); call sheet_insert(self, self%cell(1), .false., self%cell(3), 1, st)
+                case ("edit.delete_row"); call sheet_insert(self, self%cell(1), .true., self%cell(2), -1, st)
+                case default; call sheet_insert(self, self%cell(1), .false., self%cell(3), -1, st)
+                end select
+            end if
         case ("view.slideshow", "view.slideshow_here", "view.presenter")
             ! from the first slide or the one in view, each click of its
             ! builds a page; the presenter's view from the slide in view

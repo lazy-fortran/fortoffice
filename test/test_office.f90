@@ -1397,11 +1397,12 @@ contains
         type(layout_t) :: lay
         type(fixed_t) :: m
         type(rprops_t) :: rp
-        integer :: sh, p, r, i, box_shadow, box, text_shadow, text
+        integer :: sh, p, r, i, box_shadow, box, text_shadow, text, glow
         d%slide_w = 9144000
         d%slide_h = 6858000
         sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=914400_8, y=914400_8, cx=914400_8, cy=914400_8, &
-            fill=int(z'FFFFFF'), insets=0_8, shadow=shadow_t(color=0, alpha=50000, dist=4.0, dir=0.0)))
+            fill=int(z'FFFFFF'), insets=0_8, shadow=shadow_t(color=0, alpha=50000, dist=4.0, dir=0.0), &
+            glow=int(z'00FF00'), glow_radius=3.0))
         rp = rprops_t(size=20)
         rp%shadow = int(z'FF0000')
         rp%shadow_dy = 200
@@ -1414,17 +1415,21 @@ contains
         call layout_slides(d, m, lay)
         box_shadow = 0
         box = 0
+        glow = 0
         text_shadow = 0
         text = 0
         do i = 1, lay%n_items
             associate (it => lay%items(i))
                 if (it%kind == ITEM_RECT .and. it%color == 0 .and. abs(it%x - 76.0) < 0.01) box_shadow = i
+                if (it%kind == ITEM_RECT .and. it%color == int(z'00FF00') .and. it%x < 72.0 .and. &
+                    it%x + it%w > 144.0 .and. glow == 0) glow = i
                 if (it%kind == ITEM_RECT .and. it%color == int(z'FFFFFF') .and. abs(it%x - 72.0) < 0.01) box = i
                 if (it%kind == ITEM_TEXT .and. it%text == "lit" .and. it%color == int(z'FF0000')) text_shadow = i
                 if (it%kind == ITEM_TEXT .and. it%text == "lit" .and. it%color == 0) text = i
             end associate
         end do
         call check(box_shadow > 0 .and. box > box_shadow, "a box's shadow 4 pt to its right, drawn before it")
+        call check(glow > 0 .and. box > glow, "a green glow round the box, behind it")
         if (box_shadow > 0) call check(abs(lay%items(box_shadow)%opacity - 0.5) < 1.0e-3, "the shadow's opacity")
         call check(text_shadow > 0 .and. text > text_shadow, "a text's shadow drawn before it")
         if (text_shadow > 0 .and. text > 0) call check(abs(lay%items(text_shadow)%y - lay%items(text)%y - 2.0) &
@@ -2745,6 +2750,16 @@ contains
             "a colour changed to transparent cut out, the others kept")
         call check(iand(int(img%pixels(3, 2, 1)), 255) == 128 .and. img%pixels(1, 2, 1) == 0_int8, &
             "black takes a duotone's dark colour")
+        ! a reflection's fade: opaque at the top, none below half the height
+        img%width = 1
+        img%height = 4
+        img%channels = 3
+        deallocate (img%pixels)
+        allocate (img%pixels(3, 1, 4))
+        img%pixels = 0_int8
+        call picture_effects(img, "ppt/media/a.png#m=1,0,0.5;")
+        call check(iand(int(img%pixels(4, 1, 1)), 255) > 150 .and. img%pixels(4, 1, 3) == 0_int8 .and. &
+            img%pixels(4, 1, 4) == 0_int8, "a reflection fades out at its end")
     end subroutine check_picture_effects
 
     subroutine check_show(path)

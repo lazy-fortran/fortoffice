@@ -2840,6 +2840,8 @@ contains
                     else
                         call move_caret(self, line_place(self, self%focus, 1), shift)
                     end if
+                case (KEY_PAGE_UP, KEY_PAGE_DOWN)
+                    call page_step(self, merge(1, -1, p%key == KEY_PAGE_DOWN), shift)
                 case (KEY_HOME)
                     if (iand(p%mods, MOD_CTRL + MOD_META) /= 0) then
                         call doc_end(self, -1, shift)
@@ -3286,6 +3288,41 @@ contains
         end associate
         if (to%item == 0) to = at
     end function line_place
+
+    subroutine page_step(self, dir, shift)
+        !! Page Down (dir 1) or Page Up (-1): the caret at the same place on
+        !! the next or previous page (a deck's slide), else at that page's
+        !! first text, and the view at that page.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: dir
+        logical, intent(in) :: shift
+        type(place_t) :: to
+        integer :: page, target, i
+        real :: x, y
+        page = self%pv%page
+        x = 0.0
+        y = 0.0
+        if (self%focus%item > 0) then
+            associate (it => self%lay%items(self%focus%item))
+                page = it%page
+                x = it%x + caret_dx(self, self%focus)
+                y = it%y - 0.35 * it%size
+            end associate
+        end if
+        target = max(1, min(size(self%lay%pages), page + dir))
+        call page_view_go(self%pv, target)
+        if (target == page .or. self%focus%item == 0) return
+        to = hit_place(self%lay, self%m, target, x, y)
+        if (to%item == 0) then
+            do i = 1, self%lay%n_items
+                if (self%lay%items(i)%page == target .and. holds_caret(self%lay, i)) then
+                    to = place_t(i, 0)
+                    exit
+                end if
+            end do
+        end if
+        if (to%item > 0) call move_caret(self, to, shift)
+    end subroutine page_step
 
     type(place_t) function line_end(self, at, dir) result(to)
         !! The start (dir -1) or end (+1) of the line of a place.
@@ -4037,8 +4074,8 @@ contains
     end function in_table
 
     logical function to_cell(self, dir) result(moved)
-        !! Tab in a table: the caret to the next (dir 1) or previous (-1)
-        !! cell; Tab in the last cell adds a row, as in Word.
+        !! Tab in a table: the next (dir 1) or previous (-1) cell's text
+        !! selected; Tab in the last cell adds a row, as in Word.
         class(docx_kind_t), intent(inout) :: self
         integer, intent(in) :: dir
         integer :: k
@@ -4051,7 +4088,12 @@ contains
             call table_edit(self, "table.insert_row_below")
             k = doc_next_cell(self%doc, self%focus_para, dir)
         end if
-        if (k > 0) call set_caret(self, k, 0)
+        ! the cell's text selected, so that typing replaces it (Word and
+        ! PowerPoint)
+        if (k > 0) then
+            call set_caret(self, k, 0)
+            call move_to(self, k, para_length(self, k), .true.)
+        end if
     end function to_cell
 
     subroutine table_edit(self, id)

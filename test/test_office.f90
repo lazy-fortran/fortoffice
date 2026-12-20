@@ -158,6 +158,7 @@ program test_office
     call check_render_dark()
     call check_render_blank()
     call check_legacy_files()
+    call check_edits_keep_format()
     call check_show_effects()
     call check_show_morph()
     call check_slide_ops()
@@ -4492,6 +4493,66 @@ contains
         call render_pages(DATA // "legacy.xls", dir // "/legacy_xls", 72.0, n, st)
         call check(st%ok() .and. n >= 1, "an Excel 97-2003 workbook renders its printed pages")
     end subroutine check_legacy_files
+
+    subroutine check_edits_keep_format()
+        !! Text set, replaced and inserted through office_edit keeps the
+        !! formatting of the text it replaces: red bold 14 pt in a Word
+        !! document, 44 pt in a deck's title.
+        use office_tools, only: tool_run
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        character(len=:), allocatable :: out
+        logical :: failed, edited
+        integer :: size0
+        call write_file(dir // "/formatted.docx", docx('<w:p><w:r><w:rPr><w:b/><w:color w:val="FF0000"/>' // &
+            '<w:sz w:val="28"/></w:rPr><w:t>Old words here</w:t></w:r></w:p>', "Mono"), st)
+        call k%open(dir // "/formatted.docx", st)
+        if (.not. st%ok()) return
+        call tool_run(k, "office_edit", '{"edits":[{"op":"set_text","at":"p1","text":"New text"}]}', "", out, &
+            failed, edited)
+        call check(doc_para_text(k%doc, 1) == "New text" .and. styled(k, 1, "New"), &
+            "set_text keeps red, bold, 14 pt: " // out)
+        call tool_run(k, "office_edit", '{"edits":[{"op":"replace","find":"text","replace":"words"}]}', "", out, &
+            failed, edited)
+        call check(doc_para_text(k%doc, 1) == "New words" .and. styled(k, 1, "words"), "replace keeps them: " // out)
+        call tool_run(k, "office_edit", '{"edits":[{"op":"insert","at":"p1","text":" more"}]}', "", out, &
+            failed, edited)
+        call check(index(doc_para_text(k%doc, 1), "more") > 0 .and. styled(k, 1, "more"), "insert keeps them: " // out)
+        ! a deck's title (fortmsbin's test deck, 44 pt): its size kept
+        call k%open("build/dependencies/fortmsbin/test/data/legacy.ppt", st)
+        if (.not. st%ok()) return
+        size0 = k%doc%runs(k%doc%paras(1)%first_run)%rp%size
+        call tool_run(k, "office_edit", '{"edits":[{"op":"set_text","at":"p1","text":"Renamed deck"}]}', "", out, &
+            failed, edited)
+        call check(doc_para_text(k%doc, 1) == "Renamed deck" .and. sized(k, 1, "Renamed", size0), &
+            "a slide title keeps its size: " // out)
+    end subroutine check_edits_keep_format
+
+    logical function styled(kk, para, word)
+        type(docx_kind_t), intent(in) :: kk
+        integer, intent(in) :: para
+        character(*), intent(in) :: word
+        integer :: j
+        styled = .false.
+        do j = kk%doc%paras(para)%first_run, kk%doc%paras(para)%first_run + kk%doc%paras(para)%n_runs - 1
+            if (.not. allocated(kk%doc%runs(j)%text)) cycle
+            if (index(kk%doc%runs(j)%text, word) == 0) cycle
+            styled = kk%doc%runs(j)%rp%bold == 1 .and. kk%doc%runs(j)%rp%size == 28 .and. &
+                kk%doc%runs(j)%rp%color == int(z'FF0000')
+        end do
+    end function styled
+
+    logical function sized(kk, para, word, half_points)
+        type(docx_kind_t), intent(in) :: kk
+        integer, intent(in) :: para, half_points
+        character(*), intent(in) :: word
+        integer :: j
+        sized = .false.
+        do j = kk%doc%paras(para)%first_run, kk%doc%paras(para)%first_run + kk%doc%paras(para)%n_runs - 1
+            if (.not. allocated(kk%doc%runs(j)%text)) cycle
+            if (index(kk%doc%runs(j)%text, word) > 0) sized = kk%doc%runs(j)%rp%size == half_points
+        end do
+    end function sized
 
     logical function ends_with_text(s, tail)
         character(*), intent(in) :: s, tail

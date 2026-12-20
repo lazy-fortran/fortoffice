@@ -195,6 +195,9 @@ contains
         else
             advance = ui_text_advance("Calibri", bold, .false., size, s)
         end if
+        ! without any font installed: half an em a character, as wide as
+        ! digits in most faces
+        if (advance <= 0.0 .and. len_trim(s) > 0) advance = 0.5 * size * len_trim(s)
     end function advance
 
     subroutine rec(e, kind, body)

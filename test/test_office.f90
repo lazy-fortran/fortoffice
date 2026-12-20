@@ -2139,6 +2139,21 @@ contains
             .and. iand(int(img%pixels(4, 2, 2)), 255) == 0, "its ellipse in red, the corners empty")
     end subroutine check_diagram
 
+    function labels(text) result(digits)
+        !! The digits and spaces of text, for a failure's message.
+        character(*), intent(in) :: text
+        character(len=:), allocatable :: digits
+        integer :: i
+        digits = ""
+        do i = 1, len(text)
+            if (index("0123456789", text(i:i)) > 0) then
+                digits = digits // text(i:i)
+            else if (len(digits) > 0) then
+                if (digits(len(digits):) /= " ") digits = digits // " "
+            end if
+        end do
+    end function labels
+
     subroutine check_chart_axis()
         !! A bar chart of 72000, 96000 and 192000 drawn 300 by 120 points: its
         !! value axis in steps of 50000 up to 250000, a twentieth of the range
@@ -2162,7 +2177,7 @@ contains
             if (bytes(i) /= 0_int8) text = text // achar(iand(int(bytes(i)), 255))
         end do
         call check(index(text, "250000") > 0 .and. index(text, "150000") > 0 .and. index(text, "40000") == 0, &
-            "a crowded value axis in coarser steps, with headroom above the largest value")
+            "a crowded value axis in coarser steps, with headroom above the largest value: " // labels(text))
         ! a pie of 1 and 3 labelled with their shares
         xml = '<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/' // &
             '2006/chart"><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:pieChart><c:varyColors val="1"/>' // &

@@ -12,7 +12,7 @@ module office_app
 #endif
     use fortui_files, only: file_name, file_parent
     use fortui_layout, only: layout_available
-    use office_docx, only: docx_kind_sheet_status, make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_suggestions, &
+    use office_docx, only: docx_kind_sheet_status, make_docx_kind, docx_kind_t, docx_kind_rp, docx_kind_styles, docx_kind_suggestions, &
         docx_kind_headings, docx_kind_go_para, docx_kind_edit, docx_kind_selection, docx_kind_undo_group, &
         docx_kind_caret
     use fortooxml, only: rprops_t, docx_font, docx_t
@@ -1189,8 +1189,9 @@ contains
         type(status_t) :: st
         integer :: k, t, style
         logical :: used, picked
-        character(len=12), parameter :: STYLES(4) = [character(len=12) :: "Normal", "Heading 1", &
+        character(len=12), parameter :: STYLES4(4) = [character(len=12) :: "Normal", "Heading 1", &
             "Heading 2", "Heading 3"]
+        character(len=40), allocatable :: styles(:)
         used = .false.
         call row_begin(id="toolbar", wrap=.true.)
         if (button("open", "", icon="document-open", tooltip="Open (" // shortcut_text("mod+o") // ")")) &
@@ -1208,9 +1209,15 @@ contains
                     end if
                 end do
                 if (trim(TOOLS(t)) == "edit.paste") then
-                    style = current_style(cmds)
-                    if (dropdown("style", STYLES, style, width=110.0)) then
-                        call run_command(w, trim(style_command(style)), st)
+                    select type (d => w%doc)
+                    type is (docx_kind_t)
+                        call docx_kind_styles(d, styles, style)
+                    class default
+                        styles = [character(len=40) :: STYLES4]
+                        style = current_style(cmds)
+                    end select
+                    if (dropdown("style", styles, style, width=110.0)) then
+                        if (style > 0) call run_command(w, "format.style:" // trim(styles(style)), st)
                         used = .true.
                     end if
                     call font_pickers(w, picked)
@@ -1487,21 +1494,6 @@ contains
             if (trim(cmds(j)%id) == "format.style.heading3") k = 4
         end do
     end function current_style
-
-    function style_command(k) result(id)
-        integer, intent(in) :: k
-        character(len=:), allocatable :: id
-        select case (k)
-        case (2)
-            id = "format.style.heading1"
-        case (3)
-            id = "format.style.heading2"
-        case (4)
-            id = "format.style.heading3"
-        case default
-            id = "format.style.normal"
-        end select
-    end function style_command
 
     function tip(c) result(s)
         !! A command's label with its shortcut.

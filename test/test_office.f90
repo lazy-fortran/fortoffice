@@ -159,6 +159,7 @@ program test_office
     call check_render_blank()
     call check_legacy_files()
     call check_edits_keep_format()
+    call check_condition_looks()
     call check_show_effects()
     call check_show_morph()
     call check_slide_ops()
@@ -4493,6 +4494,62 @@ contains
         call render_pages(DATA // "legacy.xls", dir // "/legacy_xls", 72.0, n, st)
         call check(st%ok() .and. n >= 1, "an Excel 97-2003 workbook renders its printed pages")
     end subroutine check_legacy_files
+
+    subroutine check_condition_looks()
+        !! Conditional formats worked out from the cells: a red-to-green
+        !! scale over A1:A3 (1, 2, 3: red, the blend halfway, green), and an
+        !! expression $A1>1 over B1:B3 that makes B2 and B3 bold on yellow,
+        !! empty as they are; the page draws B3's yellow.
+        use fortooxml, only: xlsx_t
+        use fortdoc, only: sheet_cell_t, sheet_add_cell, cond_format_t, cell_look_t, CELL_NUMBER, CELL_STRING, &
+            COND_SCALE, COND_EXPRESSION
+        use office_looks, only: condition_looks, cell_look
+        type(xlsx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        type(cell_look_t) :: lk
+        integer :: r, i
+        logical :: yellow
+        allocate (d%sheets(1), d%cell_styles(1), d%sections(0), d%body(0))
+        d%sheets(1)%name = "S"
+        allocate (d%sheets(1)%col_width(2), d%sheets(1)%row_height(3), d%sheets(1)%col_hidden(2), &
+            d%sheets(1)%row_hidden(3), d%sheets(1)%merges(4, 0))
+        d%sheets(1)%col_width = 0
+        d%sheets(1)%row_height = 0
+        d%sheets(1)%col_hidden = .false.
+        d%sheets(1)%row_hidden = .false.
+        do r = 1, 3
+            call sheet_add_cell(d%sheets(1), sheet_cell_t(row=r, col=1, kind=CELL_NUMBER, style=1, value=real(r, 8), &
+                text=achar(48 + r)))
+        end do
+        ! B1 holds a text, so column B is printed
+        call sheet_add_cell(d%sheets(1), sheet_cell_t(row=1, col=2, kind=CELL_STRING, style=1, text="x"))
+        allocate (d%sheets(1)%conds(2))
+        d%sheets(1)%conds(1) = cond_format_t(kind=COND_SCALE, priority=1, n_points=2)
+        d%sheets(1)%conds(1)%ranges = reshape([1, 1, 3, 1], [4, 1])
+        d%sheets(1)%conds(1)%point_kind(1:2) = ["min", "max"]
+        d%sheets(1)%conds(1)%point_colour(1:2) = [int(z'FF0000'), int(z'00FF00')]
+        d%sheets(1)%conds(2) = cond_format_t(kind=COND_EXPRESSION, priority=2, fill=int(z'FFFF00'), bold=1)
+        d%sheets(1)%conds(2)%ranges = reshape([1, 2, 3, 2], [4, 1])
+        d%sheets(1)%conds(2)%formula = "$A1>1"
+        call condition_looks(d)
+        lk = cell_look(d%sheets(1), 1, 1)
+        yellow = lk%fill == int(z'FF0000')
+        lk = cell_look(d%sheets(1), 2, 1)
+        yellow = yellow .and. lk%fill == int(z'808000')
+        lk = cell_look(d%sheets(1), 3, 1)
+        call check(yellow .and. lk%fill == int(z'00FF00'), "a colour scale from red through the halfway blend to green")
+        lk = cell_look(d%sheets(1), 1, 2)
+        call check(lk%fill < 0 .and. lk%bold < 0, "an expression false: no look")
+        lk = cell_look(d%sheets(1), 3, 2)
+        call check(lk%fill == int(z'FFFF00') .and. lk%bold == 1, "an expression true: yellow and bold")
+        call layout_sheets(d, m, lay)
+        yellow = .false.
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_RECT .and. lay%items(i)%color == int(z'FFFF00')) yellow = .true.
+        end do
+        call check(yellow, "the page draws a conditional fill on an empty cell")
+    end subroutine check_condition_looks
 
     subroutine check_edits_keep_format()
         !! Text set, replaced and inserted through office_edit keeps the

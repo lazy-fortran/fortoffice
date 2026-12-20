@@ -8,7 +8,8 @@ module office_layout
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortdoc, only: PATH_MOVE, PATH_LINE, PATH_CUBIC, PATH_CLOSE, PATH_FILL_NONE, PATH_FILL_DARKEN, &
         PATH_FILL_DARKEN_LESS, PATH_FILL_LIGHTEN, PATH_FILL_LIGHTEN_LESS
-    use fortdoc, only: effect_t
+    use fortdoc, only: effect_t, cell_look_t
+    use office_looks, only: cell_look
     use fortdoc, only: shape_t, gradient_t, slide_t, PATH_FILL_NORM, SHAPE_PICTURE, SHAPE_RECT, SHAPE_CHART, SHAPE_LINE, SHAPE_TABLE, SHAPE_GROUP, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
         HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
@@ -2029,9 +2030,10 @@ contains
         type(sheet_t), intent(in) :: sh
         integer, intent(in) :: page, at(:, :), owner(:, :), r0, c0, rr0, rr1, cr0, cr1
         real, intent(in) :: cx(:), ry(:), scale
-        integer :: r, c, j, mg, re, ce, st
+        integer :: r, c, j, mg, re, ce, st, fill
         real :: x, y, w, h
         type(border_t) :: grid
+        type(cell_look_t) :: look
         integer :: q
         ! every cell's area, to point at it
         do r = rr0, rr1
@@ -2041,16 +2043,21 @@ contains
                     h=ry(r + 1) - ry(r), run=r0 + r - 1, offset=c0 + c - 1)
             end do
         end do
-        ! fills first, then borders, then text
+        ! fills first, then borders, then text; a conditional format's fill
+        ! over the style's, also on empty cells
         do r = rr0, rr1
             do c = cr0, cr1
                 j = at(r, c)
-                if (j == 0) cycle
-                st = sh%cells(j)%style
-                if (st < 1 .or. st > size(d%cell_styles)) cycle
-                if (d%cell_styles(st)%fill >= 0 .and. d%cell_styles(st)%fill /= int(z'FFFFFF')) then
+                fill = -1
+                if (j > 0) then
+                    st = sh%cells(j)%style
+                    if (st >= 1 .and. st <= size(d%cell_styles)) fill = d%cell_styles(st)%fill
+                end if
+                look = cell_look(sh, r0 + r - 1, c0 + c - 1)
+                if (look%fill >= 0) fill = look%fill
+                if (fill >= 0 .and. fill /= int(z'FFFFFF')) then
                     call extent(r, c, x, y, w, h)
-                    call add_rect(L, page, x, y, w, h, d%cell_styles(st)%fill)
+                    call add_rect(L, page, x, y, w, h, fill)
                 end if
             end do
         end do
@@ -2142,11 +2149,16 @@ contains
         subroutine cell_text(j, r, c)
             integer, intent(in) :: j, r, c
             type(rprops_t) :: rp
+            type(cell_look_t) :: look
             character(len=:), allocatable :: family, text
             real :: size, tw_, asc, desc, lh, base, x, y, w, h, room, pad
             integer :: align, cc, st2
             st2 = sh%cells(j)%style
             rp = d%cell_styles(st2)%font
+            look = cell_look(sh, sh%cells(j)%row, sh%cells(j)%col)
+            if (look%colour >= 0) rp%color = look%colour
+            if (look%bold >= 0) rp%bold = look%bold
+            if (look%italic >= 0) rp%italic = look%italic
             if (rp%size == UNSET .or. rp%size <= 0) rp%size = 22
             if (len_trim(rp%font) == 0) rp%font = "Calibri"
             size = rp%size / 2.0 * scale
@@ -3460,8 +3472,8 @@ contains
                 do while (len_trim(b) > 1 .and. b(len_trim(b):len_trim(b)) == "0")
                     b(len_trim(b):len_trim(b)) = " "
                 end do
-                if (b(len_trim(b):len_trim(b)) == ".") b(len_trim(b):len_trim(b)) = " "
             end if
+            if (b(len_trim(b):len_trim(b)) == ".") b(len_trim(b):len_trim(b)) = " "
             if (b(1:1) == ".") b = "0" // b
             if (b(1:2) == "-.") b = "-0" // b(2:)
             if (fits(trim(b))) then

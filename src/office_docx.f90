@@ -8,7 +8,7 @@ module office_docx
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
-    use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell
+    use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell, ods_insert
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save, &
         xlsx_insert
     use fortooxml, only: docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
@@ -444,8 +444,13 @@ contains
         type(status_t), intent(out) :: st
         type(ui_measurer_t) :: m
         if (self%odf) then
-            st = status_fail(STD_ERR_FORMAT, "rows and columns of OpenDocument spreadsheets cannot be inserted " // &
-                "or deleted yet")
+            call push_book(self%sheet_undo, self%odt)
+            call ods_insert(self%odt, sheet, rows, at, n, st)
+            if (st%ok()) call calculate_ods(self%odt, st)
+            if (allocated(self%sheet_redo)) deallocate (self%sheet_redo)
+            call layout_sheets(self%odt, m, self%lay)
+            self%modified = .true.
+            call book_laid_out(self)
             return
         end if
         call push_xlsx(self%book_undo, self%xlsx)
@@ -1892,7 +1897,7 @@ contains
         cmds(57) = command_t(id="insert.column_left", label="Column to the left")
         cmds(58) = command_t(id="edit.delete_row", label="Delete row")
         cmds(59) = command_t(id="edit.delete_column", label="Delete column")
-        cmds(56:59)%enabled = self%book .and. self%cell(1) > 0 .and. .not. self%odf
+        cmds(56:59)%enabled = self%book .and. self%cell(1) > 0
         cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0

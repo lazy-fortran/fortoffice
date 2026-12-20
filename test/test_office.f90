@@ -1920,6 +1920,17 @@ contains
         call back%open(dir // "/book2.xlsx", st)
         call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(st%ok() .and. index(out, "Price") > 0 .and. index(out, "5") > 0, "opened again with its number")
+        ! rows sorted by a column: their formulas move with them
+        call tool_run(back, "office_edit", '{"edits":[{"op":"set_cell","cell":"A2","text":"b"},' // &
+            '{"op":"set_cell","cell":"B2","text":"2"},{"op":"set_cell","cell":"C2","text":"=B2*10"},' // &
+            '{"op":"set_cell","cell":"A3","text":"a"},{"op":"set_cell","cell":"B3","text":"3"},' // &
+            '{"op":"set_cell","cell":"C3","text":"=B3*10"},{"op":"set_cell","cell":"A4","text":"c"},' // &
+            '{"op":"set_cell","cell":"B4","text":"1"},{"op":"set_cell","cell":"C4","text":"=B4*10"},' // &
+            '{"op":"sort","range":"A2:C4","by":"B"}]}', "", out, is_error, edited)
+        call check(.not. is_error .and. cell_shown(back, 2, 1) == "c" .and. cell_shown(back, 3, 1) == "b" .and. &
+            cell_shown(back, 4, 1) == "a", "rows sorted by their scores: " // out)
+        call check(cell_shown(back, 2, 3) == "10" .and. cell_shown(back, 4, 3) == "30" .and. &
+            index(read_formulas(back), "B2*10") > 0, "the formulas moved with their rows and still read their row")
     end subroutine check_sheet_tools
 
     function read_formulas(k) result(t)

@@ -38,6 +38,7 @@ module office_docx
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
     use office_calc, only: calculate_xlsx, calculate_ods
+    use fortdoc, only: sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, offset_formula
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
     use office_spell, only: spell_ok, spell_suggest
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
@@ -159,7 +160,7 @@ module office_docx
         procedure :: save => docx_kind_save
     end type docx_kind_t
 
-    public :: sheet_set_cell, sheet_insert, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
+    public :: sheet_set_cell, sheet_insert, sheet_sort, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
         docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
         docx_kind_selection, docx_kind_undo_group, docx_kind_begin, docx_kind_commit
 
@@ -433,6 +434,199 @@ contains
         self%modified = .true.
         call book_laid_out(self)
     end subroutine sheet_set_cell
+
+    subroutine sheet_sort(self, sheet, r1, c1, r2, c2, key, descending, st)
+        !! The rows r1..r2 of columns c1..c2 of sheet `sheet` sorted by
+        !! column `key`, as one undo step: numbers before texts, texts
+        !! without regard to case, empty cells last; rows with equal keys
+        !! keep their order. Formulas move with their rows, their relative
+        !! references with them, and are calculated again.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: sheet, r1, c1, r2, c2, key
+        logical, intent(in) :: descending
+        type(status_t), intent(out) :: st
+        type(ui_measurer_t) :: m
+        integer, allocatable :: order(:)
+        character(len=:), allocatable :: entry
+        integer :: i, j, r, c, t
+        st = status_t()
+        if (r2 <= r1 .or. c2 < c1 .or. key < c1 .or. key > c2) return
+        ! the new order of the rows
+        order = [(r, r = r1, r2)]
+        do i = 2, size(order)
+            t = order(i)
+            j = i - 1
+            do while (j >= 1)
+                if (.not. before(t, order(j))) exit
+                order(j + 1) = order(j)
+                j = j - 1
+            end do
+            order(j + 1) = t
+        end do
+        if (all(order == [(r, r = r1, r2)])) return
+        if (self%odf) then
+            call push_book(self%sheet_undo, self%odt)
+        else
+            call push_xlsx(self%book_undo, self%xlsx)
+        end if
+        ! every cell of a moved row, from the rows as they were
+        block
+            character(len=1024), allocatable :: entries(:, :)
+            allocate (entries(r2 - r1 + 1, c2 - c1 + 1))
+            do i = 1, size(order)
+                do c = c1, c2
+                    entries(i, c - c1 + 1) = entry_of(order(i), c, r1 + i - 1 - order(i))
+                end do
+            end do
+            do i = 1, size(order)
+                if (order(i) == r1 + i - 1) cycle
+                do c = c1, c2
+                    entry = trim(entries(i, c - c1 + 1))
+                    if (self%odf) then
+                        call ods_set_cell(self%odt, sheet, r1 + i - 1, c, entry, st)
+                    else
+                        call xlsx_set_cell(self%xlsx, sheet, r1 + i - 1, c, entry, st)
+                    end if
+                    if (.not. st%ok()) exit
+                end do
+                if (.not. st%ok()) exit
+            end do
+        end block
+        if (self%odf) then
+            if (st%ok()) call calculate_ods(self%odt, st)
+            if (allocated(self%sheet_redo)) deallocate (self%sheet_redo)
+            call layout_sheets(self%odt, m, self%lay)
+        else
+            if (st%ok()) call calculate_xlsx(self%xlsx, st)
+            if (allocated(self%book_redo)) deallocate (self%book_redo)
+            call layout_sheets(self%xlsx, m, self%lay)
+        end if
+        self%modified = .true.
+        call book_laid_out(self)
+    contains
+        logical function before(a, b)
+            !! Whether row a's key comes before row b's.
+            integer, intent(in) :: a, b
+            integer :: ka, kb, cmp
+            real(8) :: va, vb
+            character(len=:), allocatable :: ta, tb
+            call key_of(a, ka, va, ta)
+            call key_of(b, kb, vb, tb)
+            before = .false.
+            ! empty cells last, whichever way
+            if (ka == 0 .or. kb == 0) then
+                before = ka /= 0 .and. kb == 0
+                return
+            end if
+            if (ka /= kb) then
+                cmp = merge(-1, 1, ka < kb)
+            else if (ka == 1) then
+                cmp = 0
+                if (va < vb) cmp = -1
+                if (va > vb) cmp = 1
+            else
+                cmp = 0
+                if (folded(ta) < folded(tb)) cmp = -1
+                if (folded(ta) > folded(tb)) cmp = 1
+            end if
+            before = merge(cmp > 0, cmp < 0, descending)
+        end function before
+
+        subroutine key_of(r, kind, v, txt)
+            !! Row r's key: 0 empty, 1 a number (v), 2 a text (txt).
+            integer, intent(in) :: r
+            integer, intent(out) :: kind
+            real(8), intent(out) :: v
+            character(len=:), allocatable, intent(out) :: txt
+            integer :: q
+            kind = 0
+            v = 0
+            txt = ""
+            q = cell_at(r, key)
+            if (q == 0) return
+            associate (cl => sheets_of(q))
+                select case (cl%kind)
+                case (CELL_NUMBER, CELL_BOOL)
+                    kind = 1
+                    v = cl%value
+                case (CELL_STRING, CELL_ERROR)
+                    kind = 2
+                    if (allocated(cl%text)) txt = cl%text
+                    if (len(txt) == 0) kind = 0
+                end select
+            end associate
+        end subroutine key_of
+
+        function sheets_of(q) result(cl)
+            integer, intent(in) :: q
+            type(sheet_cell_t) :: cl
+            if (self%odf) then
+                cl = self%odt%sheets(sheet)%cells(q)
+            else
+                cl = self%xlsx%sheets(sheet)%cells(q)
+            end if
+        end function sheets_of
+
+        integer function cell_at(r, c) result(q)
+            integer, intent(in) :: r, c
+            integer :: j0, n0
+            q = 0
+            if (self%odf) then
+                n0 = self%odt%sheets(sheet)%n_cells
+            else
+                n0 = self%xlsx%sheets(sheet)%n_cells
+            end if
+            do j0 = 1, n0
+                associate (cl => sheets_of(j0))
+                    if (cl%row == r .and. cl%col == c) then
+                        q = j0
+                        return
+                    end if
+                end associate
+            end do
+        end function cell_at
+
+        function entry_of(r, c, dr) result(e)
+            !! Cell (r, c) as typed, a formula moved dr rows.
+            integer, intent(in) :: r, c, dr
+            character(len=:), allocatable :: e
+            character(len=40) :: num
+            integer :: q
+            e = ""
+            q = cell_at(r, c)
+            if (q == 0) return
+            associate (cl => sheets_of(q))
+                if (allocated(cl%formula)) then
+                    if (len(cl%formula) > 0) then
+                        e = "=" // offset_formula(cl%formula, dr, 0)
+                        return
+                    end if
+                end if
+                select case (cl%kind)
+                case (CELL_NUMBER)
+                    write (num, '(es24.16e3)') cl%value
+                    if (cl%value == aint(cl%value) .and. abs(cl%value) < 1d15) write (num, '(i0)') nint(cl%value, 8)
+                    e = trim(adjustl(num))
+                case (CELL_BOOL)
+                    e = merge("TRUE ", "FALSE", cl%value /= 0)
+                    e = trim(e)
+                case default
+                    if (allocated(cl%text)) e = cl%text
+                end select
+            end associate
+        end function entry_of
+    end subroutine sheet_sort
+
+    pure function folded(t) result(u)
+        !! t in lower case (ASCII), to compare without regard to case.
+        character(*), intent(in) :: t
+        character(len=len(t)) :: u
+        integer :: k
+        u = t
+        do k = 1, len(t)
+            if (t(k:k) >= "A" .and. t(k:k) <= "Z") u(k:k) = achar(iachar(t(k:k)) + 32)
+        end do
+    end function folded
 
     subroutine sheet_insert(self, sheet, rows, at, n, st)
         !! n rows (rows true) or columns inserted before row or column `at`
@@ -1808,7 +2002,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(59))
+        allocate (cmds(61))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -1898,6 +2092,9 @@ contains
         cmds(58) = command_t(id="edit.delete_row", label="Delete row")
         cmds(59) = command_t(id="edit.delete_column", label="Delete column")
         cmds(56:59)%enabled = self%book .and. self%cell(1) > 0
+        cmds(60) = command_t(id="edit.sort_ascending", label="Sort ascending")
+        cmds(61) = command_t(id="edit.sort_descending", label="Sort descending")
+        cmds(60:61)%enabled = self%book .and. self%cell(1) > 0
         cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0
@@ -1934,6 +2131,9 @@ contains
             call page_view_go(self%pv, 1)
         case ("go.last_page")
             call page_view_go(self%pv, self%pv%count)
+        case ("edit.sort_ascending", "edit.sort_descending")
+            ! the sheet's rows by the chosen cell's column, a header kept
+            if (self%book .and. self%cell(1) > 0) call sort_used(id == "edit.sort_descending")
         case ("insert.row_above", "insert.column_left", "edit.delete_row", "edit.delete_column")
             ! rows and columns at the chosen cell
             if (self%book .and. self%cell(1) > 0) then
@@ -2110,6 +2310,39 @@ contains
                 st = status_fail(STD_ERR_FORMAT, "unknown command " // id)
             end if
         end select
+    contains
+        subroutine sort_used(descending)
+            !! The chosen sheet's used rows sorted by the chosen column; a
+            !! first row of texts above numbers in that column stays on top.
+            logical, intent(in) :: descending
+            integer :: sh, j, rows, cols, top
+            logical :: header, numbers_below
+            type(sheet_cell_t), allocatable :: cells(:)
+            sh = self%cell(1)
+            rows = 0
+            cols = 0
+            header = .true.
+            numbers_below = .false.
+            cells = sheet_cells()
+            do j = 1, size(cells)
+                rows = max(rows, cells(j)%row)
+                cols = max(cols, cells(j)%col)
+                if (cells(j)%row == 1 .and. cells(j)%kind /= CELL_STRING) header = .false.
+                if (cells(j)%row > 1 .and. cells(j)%col == self%cell(3) .and. cells(j)%kind == CELL_NUMBER) &
+                    numbers_below = .true.
+            end do
+            top = merge(2, 1, header .and. numbers_below)
+            call sheet_sort(self, sh, top, 1, rows, cols, self%cell(3), descending, st)
+        end subroutine sort_used
+
+        function sheet_cells() result(cells)
+            type(sheet_cell_t), allocatable :: cells(:)
+            if (self%odf) then
+                cells = self%odt%sheets(self%cell(1))%cells(:self%odt%sheets(self%cell(1))%n_cells)
+            else
+                cells = self%xlsx%sheets(self%cell(1))%cells(:self%xlsx%sheets(self%cell(1))%n_cells)
+            end if
+        end function sheet_cells
     end subroutine docx_kind_run
 
     subroutine docx_kind_suggestions(self, out, n)

@@ -2622,6 +2622,19 @@ contains
         end do
         call check(abs(xt - (50.4 + 2.25)) < 1.0e-3, "text at its cell's left")
         call check(abs(xn + wn - (50.4 + 96.0 - 2.25)) < 1.0e-3, "a number ends at its cell's right")
+        ! a General number too long for its 43.5 pt (8 characters of 5 pt):
+        ! fewer decimals, as Excel shows it, not ###
+        d%sheets(1)%cells(2)%value = 2153.2142857d0
+        d%sheets(1)%cells(2)%text = "2153.2142857"
+        call layout_sheets(d, m, lay)
+        xt = -1.0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind /= ITEM_TEXT) cycle
+            if (lay%items(i)%text == "2153.214") xt = 1.0
+        end do
+        call check(xt > 0, "a long General number rounded to fit its cell")
+        d%sheets(1)%cells(2)%value = 7d0
+        d%sheets(1)%cells(2)%text = "7"
         ! a chart from 10 pt into B3 (x 58 pt, y 30 pt), 100 by 60 pt: on the
         ! page at the margins plus its offset; the used range grows to hold it
         allocate (d%shapes(0), d%sheets(1)%shapes(0))

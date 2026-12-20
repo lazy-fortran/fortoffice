@@ -39,6 +39,8 @@ contains
         doc%pages = .true.
         doc%printing = .true.
         if (.not. st%ok()) return
+        ! an empty workbook prints nothing, as Excel says when asked to
+        if (doc%book .and. doc%lay%n_items == 0) return
         zoom = dpi / 72.0
         pw = ceiling(maxval(doc%lay%pages(:)%w) * zoom)
         ph = ceiling(maxval(doc%lay%pages(:)%h) * zoom)

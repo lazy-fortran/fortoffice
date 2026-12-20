@@ -2156,8 +2156,9 @@ contains
 
     subroutine check_chart_axis()
         !! A bar chart of 72000, 96000 and 192000 drawn 300 by 120 points: its
-        !! value axis in steps of 50000 up to 250000, a twentieth of the range
-        !! above the largest bar, since steps of 20000 would crowd the labels.
+        !! value axis in coarser steps than 20000, which would crowd the
+        !! labels, up to at least a twentieth of the range above the largest
+        !! bar.
         use office_chart, only: chart_emf
         integer(int8), allocatable :: bytes(:)
         character(len=:), allocatable :: xml, text
@@ -2176,8 +2177,11 @@ contains
         do i = 1, size(bytes)
             if (bytes(i) /= 0_int8) text = text // achar(iand(int(bytes(i)), 255))
         end do
-        call check(index(text, "250000") > 0 .and. index(text, "150000") > 0 .and. index(text, "40000") == 0, &
-            "a crowded value axis in coarser steps, with headroom above the largest value: " // labels(text))
+        ! steps of 50000 with Carlito, of 100000 with wider fonts: either
+        ! way coarser than 20000 and with room above 192000
+        call check((index(text, "250000") > 0 .or. index(text, "300000") > 0) .and. index(text, "40000") == 0 .and. &
+            index(text, "220000") == 0, "a crowded value axis in coarser steps, with headroom above the largest " // &
+            "value: " // labels(text))
         ! a pie of 1 and 3 labelled with their shares
         xml = '<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/' // &
             '2006/chart"><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:pieChart><c:varyColors val="1"/>' // &

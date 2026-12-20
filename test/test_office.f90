@@ -97,6 +97,7 @@ program test_office
     call check_slides()
     call check_slide_gradients()
     call check_slide_table_rows()
+    call check_shadows()
     call check_hidden_slide()
     call check_unwrapped()
     call check_long_word()
@@ -1384,6 +1385,51 @@ contains
         end do
         call check(abs(third - 144.0) < 0.01, "a slide table's rows at their heights, the lines between taking no room")
     end subroutine check_slide_table_rows
+
+    subroutine check_shadows()
+        !! A white box casting a half-transparent black shadow 4 pt to the
+        !! right, and its text casting a red one 2 pt down: each shadow drawn
+        !! before what casts it, moved by its offset.
+        use fortooxml, only: pptx_t
+        use fortdoc, only: shape_t, shadow_t, SHAPE_RECT, BLOCK_PARA, doc_add_shape, doc_add_para, doc_add_run, &
+            doc_add_block, pprops_t, rprops_t
+        type(pptx_t) :: d
+        type(layout_t) :: lay
+        type(fixed_t) :: m
+        type(rprops_t) :: rp
+        integer :: sh, p, r, i, box_shadow, box, text_shadow, text
+        d%slide_w = 9144000
+        d%slide_h = 6858000
+        sh = doc_add_shape(d, shape_t(kind=SHAPE_RECT, x=914400_8, y=914400_8, cx=914400_8, cy=914400_8, &
+            fill=int(z'FFFFFF'), insets=0_8, shadow=shadow_t(color=0, alpha=50000, dist=4.0, dir=0.0)))
+        rp = rprops_t(size=20)
+        rp%shadow = int(z'FF0000')
+        rp%shadow_dy = 200
+        p = doc_add_para(d, pprops_t(space_before=0, space_after=0), rp)
+        r = doc_add_run(d, RUN_TEXT, "lit", rp)
+        d%paras(p)%n_runs = 1
+        call doc_add_block(d, BLOCK_PARA, p, d%shapes(sh)%blocks)
+        allocate (d%slides(1), d%sections(0), d%body(0))
+        d%slides(1)%shapes = [sh]
+        call layout_slides(d, m, lay)
+        box_shadow = 0
+        box = 0
+        text_shadow = 0
+        text = 0
+        do i = 1, lay%n_items
+            associate (it => lay%items(i))
+                if (it%kind == ITEM_RECT .and. it%color == 0 .and. abs(it%x - 76.0) < 0.01) box_shadow = i
+                if (it%kind == ITEM_RECT .and. it%color == int(z'FFFFFF') .and. abs(it%x - 72.0) < 0.01) box = i
+                if (it%kind == ITEM_TEXT .and. it%text == "lit" .and. it%color == int(z'FF0000')) text_shadow = i
+                if (it%kind == ITEM_TEXT .and. it%text == "lit" .and. it%color == 0) text = i
+            end associate
+        end do
+        call check(box_shadow > 0 .and. box > box_shadow, "a box's shadow 4 pt to its right, drawn before it")
+        if (box_shadow > 0) call check(abs(lay%items(box_shadow)%opacity - 0.5) < 1.0e-3, "the shadow's opacity")
+        call check(text_shadow > 0 .and. text > text_shadow, "a text's shadow drawn before it")
+        if (text_shadow > 0 .and. text > 0) call check(abs(lay%items(text_shadow)%y - lay%items(text)%y - 2.0) &
+            < 1.0e-3 .and. lay%items(text_shadow)%run == 0, "2 pt below it and no run of its own")
+    end subroutine check_shadows
 
     subroutine check_slide_gradients()
         !! A 720 by 540 pt slide whose background runs from red at the top to

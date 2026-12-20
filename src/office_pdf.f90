@@ -59,7 +59,12 @@ contains
             do while (i > 0)
                 select case (L%items(i)%kind)
                 case (ITEM_TEXT)
+                    if (L%items(i)%opacity < 1.0) then
+                        call pdf_save(pdf)
+                        call pdf_opacity(pdf, L%items(i)%opacity)
+                    end if
                     call text_item(i)
+                    if (L%items(i)%opacity < 1.0) call pdf_restore(pdf)
                 case (ITEM_RECT)
                     if (L%items(i)%opacity < 1.0) then
                         call pdf_save(pdf)

@@ -8,7 +8,7 @@ module office_layout
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortdoc, only: PATH_MOVE, PATH_LINE, PATH_CUBIC, PATH_CLOSE, PATH_FILL_NONE, PATH_FILL_DARKEN, &
         PATH_FILL_DARKEN_LESS, PATH_FILL_LIGHTEN, PATH_FILL_LIGHTEN_LESS
-    use fortdoc, only: shape_t, gradient_t, slide_t, PATH_FILL_NORM, SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
+    use fortdoc, only: shape_t, gradient_t, slide_t, PATH_FILL_NORM, SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, SHAPE_TABLE, SHAPE_GROUP, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
         HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
         RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, CHANGE_INSERT, &
@@ -1280,6 +1280,9 @@ contains
                     font_size(lr), " ")
             case ("nothing")
                 text_x = end_x
+            case ("margin")
+                ! a slide's: at the left margin, or right after a label reaching past it
+                text_x = max(end_x, tw(d%paras(k)%pp%ind_left))
             case default
                 if (end_x < tw(d%paras(k)%pp%ind_left) - 0.01) then
                     text_x = tw(d%paras(k)%pp%ind_left)
@@ -2274,6 +2277,7 @@ contains
             y = real(s%y) / 12700.0
             w = real(s%cx) / 12700.0
             h = real(s%cy) / 12700.0
+            if (s%shadow%color >= 0) call draw_shadow(s)
             if (s%kind == SHAPE_PICTURE .or. s%kind == SHAPE_CHART) then
                 ! a quarter turn shows the frame turned about its centre
                 quarter = modulo(nint(s%rotation / 90.0), 4)
@@ -2392,6 +2396,52 @@ contains
             if (dy /= 0.0 .and. L%n_items >= first) call move_items(L, first, 0.0, dy, f%page)
         end associate
     end subroutine draw
+
+    subroutine draw_shadow(s)
+        !! The shadow s casts: its outline (or frame) in the shadow's colour,
+        !! moved by the shadow's distance in its direction and sized by its
+        !! scale; a blurred one as layers from blur/2 inside to blur/2 outside
+        !! the outline, which together reach the shadow's opacity.
+        type(shape_t), intent(in) :: s
+        type(shape_t) :: ghost
+        integer :: n, i, j0, j
+        real :: dx, dy, g, sw, sh, a
+        logical :: pictured
+        pictured = .false.
+        if (allocated(s%image)) pictured = len_trim(s%image) > 0
+        if (s%fill < 0 .and. s%line < 0 .and. .not. pictured) return
+        if (s%kind == SHAPE_LINE .or. s%kind == SHAPE_TABLE .or. s%kind == SHAPE_GROUP) return
+        dx = s%shadow%dist * cos(s%shadow%dir * acos(-1.0) / 180.0)
+        dy = s%shadow%dist * sin(s%shadow%dir * acos(-1.0) / 180.0)
+        sw = w * s%shadow%sx
+        sh = h * s%shadow%sy
+        n = merge(4, 1, s%shadow%blur > 0.5)
+        a = 1.0 - (1.0 - s%shadow%alpha / 100000.0) ** (1.0 / n)
+        ghost = s
+        ghost%gradient = gradient_t()
+        ghost%fill = s%shadow%color
+        ghost%line = -1
+        ! an outline without a fill casts the outline's shadow
+        if (s%fill < 0 .and. .not. pictured) then
+            ghost%fill = -1
+            ghost%line = s%shadow%color
+        end if
+        do i = 1, n
+            g = 0.0
+            if (n > 1) g = s%shadow%blur * ((i - 0.5) / n - 0.5)
+            j0 = L%n_items + 1
+            if (allocated(s%paths) .and. s%kind /= SHAPE_PICTURE) then
+                call add_geometry(L, f%page, ghost, x + dx + (w - sw) / 2 - g, y + dy + (h - sh) / 2 - g, &
+                    sw + 2 * g, sh + 2 * g)
+            else
+                call add_rect(L, f%page, x + dx + (w - sw) / 2 - g, y + dy + (h - sh) / 2 - g, sw + 2 * g, &
+                    sh + 2 * g, s%shadow%color)
+            end if
+            do j = j0, L%n_items
+                L%items(j)%opacity = a
+            end do
+        end do
+    end subroutine draw_shadow
     end subroutine draw_shape
 
     function picture_fx(s, quarter) result(fx)
@@ -4527,7 +4577,7 @@ contains
         if (rp%kern /= UNSET .and. rp%kern > 0) kerned = 2.0 * size >= real(rp%kern) - 0.01
     end function kerned
 
-    subroutine add_text(L, page, x, y, w, size, family, rp, text, para, run, offset, glyph)
+    recursive subroutine add_text(L, page, x, y, w, size, family, rp, text, para, run, offset, glyph)
         type(layout_t), intent(inout) :: L
         integer, intent(in) :: page, para, run, offset
         real, intent(in) :: x, y, w, size
@@ -4535,6 +4585,18 @@ contains
         type(rprops_t), intent(in) :: rp
         integer, intent(in), optional :: glyph
         integer :: i
+        type(rprops_t) :: shade
+        if (rp%shadow /= UNSET .and. rp%shadow >= 0) then
+            ! its shadow first, behind it: no run of its own, so never edited
+            shade = rp
+            shade%shadow = UNSET
+            shade%color = rp%shadow
+            shade%underline = 0
+            shade%strike = 0
+            call add_text(L, page, x + rp%shadow_dx / 100.0, y + rp%shadow_dy / 100.0, w, size, family, shade, &
+                text, para, 0, offset, glyph)
+            L%items(L%n_items)%opacity = rp%shadow_alpha / 100000.0
+        end if
         i = new_item(L)
         associate (it => L%items(i))
             it%kind = ITEM_TEXT

@@ -275,11 +275,11 @@ contains
         select case (it%kind)
         case (ITEM_TEXT)
             if (editing) then
-                call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color), &
+                call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color, it%opacity), &
                     bold=it%bold, italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, &
                     scale=it%scale, anchor=int(it%para, int64) * 1048576_int64 + it%run, glyph=it%glyph)
             else
-                call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color), &
+                call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color, it%opacity), &
                     bold=it%bold, italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, &
                     scale=it%scale, glyph=it%glyph)
             end if

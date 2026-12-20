@@ -24,7 +24,8 @@ module office_docx
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
         menu_separator, canvas_begin, canvas_end, canvas_view_t, canvas_events_t, ui_key_pressed, KEY_ESCAPE, &
-        KEY_PAGE_UP, KEY_PAGE_DOWN, ui_shortcut, row_begin, row_end, text_input, ui_text => text
+        KEY_PAGE_UP, KEY_PAGE_DOWN, ui_shortcut, row_begin, row_end, text_input, ui_text => text, &
+        column_begin, column_end, split_begin, split_next, split_end, scroll_text
     use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_layout, only: layout_available
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
@@ -92,6 +93,13 @@ module office_docx
         ! when the shown page's animation effects began (after its
         ! transition); negative: they show as they end
         double precision :: show_start = -1.0d0
+        ! the presenter's view (the slide, the next one, the notes, the
+        ! time), when the show began, a black (1) or white (2) screen
+        ! instead of the slide, and a slide number being typed
+        logical :: presenting = .false.
+        double precision :: show_began = 0.0d0
+        integer :: show_blank = 0
+        character(len=8) :: show_typed = ""
         type(picture_t), allocatable :: pictures(:)
         ! The selection from `anchor` to `focus`; a drag that started on a page
         ! moves the focus, a double click selects a word, a third a paragraph.
@@ -611,6 +619,21 @@ contains
         end do
     end function turned_quad
 
+    function notes_text(d, k) result(text)
+        !! The speaker's notes of slide k of d, a paragraph a line.
+        class(document_t), intent(in) :: d
+        integer, intent(in) :: k
+        character(len=:), allocatable :: text
+        integer :: b
+        text = ""
+        if (.not. allocated(d%slides)) return
+        if (k > size(d%slides)) return
+        if (.not. allocated(d%slides(k)%notes)) return
+        do b = 1, size(d%slides(k)%notes)
+            text = text // doc_para_text(d, d%blocks(d%slides(k)%notes(b))%index) // new_line("a")
+        end do
+    end function notes_text
+
     function page_item(look, it, c) result(r)
         !! Item it as `look` changes it: scaled and turned about c, then
         !! moved. A turned rectangle becomes a path.
@@ -731,6 +754,7 @@ contains
         character(len=32) :: key
         type(status_t) :: st
         if (ui_key_pressed(KEY_ESCAPE)) call self%run("show.end", st)
+        call screens()
         if (ui_key_pressed(KEY_SPACE) .or. ui_key_pressed(KEY_ENTER) .or. ui_key_pressed(KEY_ARROW_RIGHT) .or. &
             ui_key_pressed(KEY_ARROW_DOWN) .or. ui_key_pressed(KEY_PAGE_DOWN) .or. ui_shortcut("n")) &
             call self%run("show.next", st)
@@ -739,25 +763,14 @@ contains
         if (ui_key_pressed(KEY_HOME)) call self%run("show.first", st)
         if (ui_key_pressed(KEY_END)) call self%run("show.last", st)
         if (.not. self%showing) return
-        call layout_available(aw, ah)
-        aw = max(100.0, aw)
-        ah = max(100.0, ah)
         n = size(self%show%pages)
         pw = self%show%pages(min(self%show_page, n))%w
         ph = self%show%pages(min(self%show_page, n))%h
-        view%zoom = min(aw / pw, ah / ph)
-        view%pan_x = (aw - pw * view%zoom) / 2
-        view%pan_y = (ah - ph * view%zoom) / 2
-        call canvas_begin("slide-show", view, ev, width=aw, height=ah, keyboard=.true.)
-        call canvas_rect(-view%pan_x / view%zoom, -view%pan_y / view%zoom, aw / view%zoom, ah / view%zoom, &
-            ui_rgba(0, 0, 0))
-        if (self%show_page > n) then
-            call canvas_run(pw * 0.02, ph * 0.05, "End of slide show, click to exit.", ph * 0.035, "Calibri", &
-                rgba=ui_rgba(255, 255, 255))
+        if (self%presenting) then
+            call presenter()
         else
-            call draw_transition()
+            call audience()
         end if
-        call canvas_end(view)
         call advance()
         ! a click on a video or sound plays it; any other click goes on
         if (ev%clicked .and. self%show_page <= n) then
@@ -770,6 +783,126 @@ contains
         if (ev%wheel > 0.0) call self%run("show.previous", st)
         call follow_media()
     contains
+        subroutine audience()
+            !! The show as the audience sees it, as large as it fits: the
+            !! page, a black or white screen, or the end page.
+            real :: aw, ah
+            call layout_available(aw, ah)
+            aw = max(100.0, aw)
+            ah = max(100.0, ah)
+            view%zoom = min(aw / pw, ah / ph)
+            view%pan_x = (aw - pw * view%zoom) / 2
+            view%pan_y = (ah - ph * view%zoom) / 2
+            call canvas_begin("slide-show", view, ev, width=aw, height=ah, keyboard=.true.)
+            call typed()
+            call canvas_rect(-view%pan_x / view%zoom, -view%pan_y / view%zoom, aw / view%zoom, ah / view%zoom, &
+                ui_rgba(0, 0, 0))
+            if (self%show_page > n) then
+                call canvas_run(pw * 0.02, ph * 0.05, "End of slide show, click to exit.", ph * 0.035, "Calibri", &
+                    rgba=ui_rgba(255, 255, 255))
+            else if (self%show_blank == 2) then
+                call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(255, 255, 255))
+            else if (self%show_blank == 0) then
+                call draw_transition()
+            end if
+            call canvas_end(view)
+        end subroutine audience
+
+        subroutine presenter()
+            !! The presenter's view: the slide number and the time above,
+            !! the slide as the audience sees it, and beside it the next
+            !! page and the speaker's notes.
+            real :: aw, ah, w
+            type(canvas_view_t) :: next_view
+            type(canvas_events_t) :: next_ev
+            integer :: elapsed, clock(8)
+            character(len=80) :: line
+            call layout_available(aw, ah)
+            call column_begin(gap=8.0, id="presenter")
+            elapsed = int(ui_time() - self%show_began)
+            call date_and_time(values=clock)
+            if (self%show_page <= n) then
+                write (line, '("Slide ", i0, " of ", i0, "     ", i2.2, ":", i2.2, ":", i2.2, "     ", i2.2, ":", &
+                    &i2.2)') self%show%pages(self%show_page)%slide, maxval(self%show%pages(:)%slide), &
+                    elapsed / 3600, mod(elapsed / 60, 60), mod(elapsed, 60), clock(5), clock(6)
+            else
+                write (line, '("End of slide show     ", i2.2, ":", i2.2, ":", i2.2)') elapsed / 3600, &
+                    mod(elapsed / 60, 60), mod(elapsed, 60)
+            end if
+            call ui_text(trim(line))
+            w = max(200.0, 0.34 * aw)
+            call split_begin("presenter-panes", last=w, gap=12.0)
+            call audience()
+            call split_next()
+            call column_begin(gap=6.0, id="presenter-side")
+            call ui_text("Next")
+            next_view%zoom = w / pw
+            call canvas_begin("presenter-next", next_view, next_ev, width=w, height=w * ph / pw)
+            call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(0, 0, 0))
+            if (self%show_page + 1 <= n) then
+                call draw_page(self%show_page + 1, look_t())
+            else
+                call canvas_run(pw * 0.02, ph * 0.08, "End of slide show", ph * 0.06, "Calibri", &
+                    rgba=ui_rgba(255, 255, 255))
+            end if
+            call canvas_end(next_view)
+            call scroll_text("presenter-notes", notes_of_page(min(self%show_page, n)), size=18.0)
+            call column_end()
+            call split_end()
+            call column_end()
+            ! the time goes on by the second
+            call ui_request_frame()
+        end subroutine presenter
+
+        function notes_of_page(p) result(text)
+            !! The speaker's notes of show page p's slide, a paragraph a line.
+            integer, intent(in) :: p
+            character(len=:), allocatable :: text
+            integer :: k
+            text = ""
+            k = self%show%pages(p)%slide
+            if (k < 1) return
+            if (self%slides) then
+                text = notes_text(self%pptx, k)
+            else if (self%odp) then
+                text = notes_text(self%doc, k)
+            end if
+        end function notes_of_page
+
+        subroutine screens()
+            !! B or . a black screen, W or , a white one (again: back to
+            !! the slide); digits and Enter the slide of that number.
+            integer :: j, target
+            if (.not. self%showing) return
+            if (ui_shortcut("b") .or. ui_shortcut(".")) self%show_blank = merge(0, 1, self%show_blank == 1)
+            if (ui_shortcut("w") .or. ui_shortcut(",")) self%show_blank = merge(0, 2, self%show_blank == 2)
+            if (len_trim(self%show_typed) > 0 .and. ui_key_pressed(KEY_ENTER)) then
+                read (self%show_typed, *) target
+                self%show_typed = ""
+                do j = 1, size(self%show%pages)
+                    if (self%show%pages(j)%slide == target .and. self%show%pages(j)%step == 0) then
+                        ! the page before, so that Enter's step lands on it
+                        self%show_page = j - 1
+                        exit
+                    end if
+                end do
+            end if
+        end subroutine screens
+
+        subroutine typed()
+            !! Digits typed in the show, for a slide number and Enter.
+            type(key_press_t), allocatable :: presses(:)
+            integer :: m, j
+            call canvas_keys(presses, m)
+            do j = 1, m
+                if (presses(j)%code >= 48 .and. presses(j)%code <= 57 .and. len_trim(self%show_typed) < 4) then
+                    self%show_typed = trim(self%show_typed) // achar(presses(j)%code)
+                else if (presses(j)%key /= KEY_NONE .or. presses(j)%code > 0) then
+                    if (presses(j)%key /= KEY_ENTER) self%show_typed = ""
+                end if
+            end do
+        end subroutine typed
+
         subroutine advance()
             !! A slide timed to go on does so once its time has passed and
             !! its effects have ended; its earlier clicks go on as their
@@ -1291,7 +1424,7 @@ contains
         type(command_t), allocatable :: cmds(:)
         type(rprops_t) :: rp
         integer :: align
-        allocate (cmds(54))
+        allocate (cmds(55))
         cmds(1) = command_t(id="view.zoom_in", label="Zoom in", icon="zoom-in", shortcut="mod+=")
         cmds(2) = command_t(id="view.zoom_out", label="Zoom out", icon="zoom-out", shortcut="mod+-")
         cmds(3) = command_t(id="view.fit_width", label="Fit width", icon="zoom-fit-best", &
@@ -1374,6 +1507,8 @@ contains
         cmds(53) = command_t(id="show.last", label="Last slide")
         cmds(54) = command_t(id="view.slideshow_here", label="Slide show from this slide", shortcut="shift+F5")
         cmds(54)%enabled = self%slides .or. self%odp
+        cmds(55) = command_t(id="view.presenter", label="Presenter view", shortcut="alt+F5")
+        cmds(55)%enabled = self%slides .or. self%odp
         cmds(49:53)%enabled = self%showing
         cmds(47)%enabled = self%focus_para > 0
         cmds(32:37)%enabled = self%focus_para > 0
@@ -1410,15 +1545,19 @@ contains
             call page_view_go(self%pv, 1)
         case ("go.last_page")
             call page_view_go(self%pv, self%pv%count)
-        case ("view.slideshow", "view.slideshow_here")
+        case ("view.slideshow", "view.slideshow_here", "view.presenter")
             ! from the first slide or the one in view, each click of its
-            ! builds a page
+            ! builds a page; the presenter's view from the slide in view
+            self%presenting = id == "view.presenter"
+            self%show_blank = 0
+            self%show_typed = ""
+            self%show_began = ui_time()
             self%show = layout_builds(self%lay, leaving=.true.)
             self%show_from = 0
             self%show_since = ui_time()
             self%show_start = self%show_since
             self%show_page = 1
-            if (id == "view.slideshow_here") self%show_page = 1 + &
+            if (id /= "view.slideshow") self%show_page = 1 + &
                 sum(self%lay%pages(:min(self%pv%page, size(self%lay%pages)) - 1)%steps + 1, &
                 .not. self%lay%pages(:min(self%pv%page, size(self%lay%pages)) - 1)%hidden)
             self%showing = size(self%show%pages) > 0

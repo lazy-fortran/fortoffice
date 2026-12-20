@@ -41,6 +41,19 @@ token from the `api` file) with the same tools and rules as Forty: a tool call
 on a file an open window holds goes to that window. Every call is logged in
 `actions.log`.
 
+## Slide shows
+
+| Key | Action |
+|---|---|
+| F5, Shift+F5 | show from the first slide, from the slide in view |
+| Alt+F5 | presenter view: the slide, the next one, the notes and the time |
+| Click, Space, Enter, Right, Down, Page Down, N | next animation or slide |
+| Left, Up, Page Up, Backspace, P | back |
+| Home, End | first, last slide |
+| a number, then Enter | that slide |
+| B or `.`, W or `,` | black or white screen, again to go back |
+| Escape | end the show |
+
 ## Settings
 
 The settings live in `~/.config/fortoffice/settings` (macOS:

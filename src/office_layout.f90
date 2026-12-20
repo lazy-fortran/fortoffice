@@ -1075,6 +1075,13 @@ contains
                             cs_size = size
                             if (r%rp%size_cs /= UNSET .and. r%rp%size_cs > 0) cs_size = r%rp%size_cs / 2.0
                             call m%metrics(fam, r%rp%bold == 1, r%rp%italic == 1, cs_size, a2, d2, h2)
+                        else if (lone_sign(s(start:e))) then
+                            ! a sign its font lacks (a symbol font's arrow as
+                            ! Unicode) measured in the font that draws it
+                            if (.not. m%covers(fam, cp_at(s, start))) then
+                                fam = sign_family(m, cp_at(s, start), fam)
+                                pieces(n)%family = fam
+                            end if
                         end if
                         call set_size(pieces(n), r%rp, merge(cs_size, size, rtl), a2, h2)
                         pieces(n)%w = m%advance(fam, r%rp%bold == 1, r%rp%italic == 1, &
@@ -4701,6 +4708,33 @@ contains
         family = docx_font_ea(d, rp)
         if (.not. m%covers(family, cp)) family = docx_font_ea_default(d, rp)
     end function east_family
+
+    pure logical function lone_sign(s)
+        !! Whether s is one character from U+1F000 on, the supplementary
+        !! signs (Wingdings' arrows) that text fonts lack.
+        character(*), intent(in) :: s
+        lone_sign = len(s) == 4 .and. iachar(s(1:1)) >= 240
+        if (lone_sign) lone_sign = cp_at(s, 1) >= int(z'1F000')
+    end function lone_sign
+
+    function sign_family(m, cp, fam) result(family)
+        !! The first installed symbol font that has sign cp, else `fam`.
+        class(measurer_t), intent(inout) :: m
+        integer, intent(in) :: cp
+        character(*), intent(in) :: fam
+        character(len=:), allocatable :: family
+        character(*), parameter :: SIGNS(3) = [character(20) :: "Segoe UI Symbol", "Noto Sans Symbols 2", &
+            "DejaVu Sans"]
+        integer :: j
+        family = fam
+        do j = 1, size(SIGNS)
+            if (.not. m%installed(trim(SIGNS(j)))) cycle
+            if (m%covers(trim(SIGNS(j)), cp)) then
+                family = trim(SIGNS(j))
+                return
+            end if
+        end do
+    end function sign_family
 
     pure integer function cp_at(s, i) result(c)
         !! The code point of the UTF-8 character at byte i.

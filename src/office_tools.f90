@@ -15,7 +15,7 @@ module office_tools
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
         CHANGE_INSERT, CHANGE_DELETE
-    use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit
+    use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell
     use forty_brain, only: json_value, brain_images
     use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET
     use office_graph, only: graph_t, graph_parse, graph_layout
@@ -243,8 +243,12 @@ contains
         case ("office_find")
             out = find_in(d, args)
         case ("office_edit")
-            if (d%book .or. d%odf .or. .not. (d%slides .or. allocated(d%doc))) then
-                out = "Sheets cannot be edited yet: they are read, found, rendered and exported."
+            if (d%book) then
+                call sheet_edits(d, args, out, is_error, edited)
+                return
+            end if
+            if (d%odf .or. .not. (d%slides .or. allocated(d%doc))) then
+                out = "This document cannot be edited."
                 is_error = .true.
                 return
             end if
@@ -313,13 +317,58 @@ contains
         if (len(what) == 0) what = "text"
         if (d%slides) then
             out = read_slides(d, args, what)
-        else if (d%book .or. d%odf .or. .not. allocated(d%doc)) then
-            out = "A workbook of " // itoa(size(d%lay%pages)) // " printed pages; office_render and " // &
-                "office_export show it. Reading its cells comes with the sheet editor."
+        else if (d%book) then
+            if (d%odf) then
+                out = read_sheets(d%odt%sheets, what)
+            else
+                out = read_sheets(d%xlsx%sheets, what)
+            end if
+        else if (d%odf .or. .not. allocated(d%doc)) then
+            out = "Nothing to read."
         else
             out = read_text(d%doc, args, what, size(d%lay%pages))
         end if
     end function read_doc
+
+    function read_sheets(sheets, what) result(out)
+        !! A workbook's sheets: what=info their names and sizes; else every
+        !! cell with a value as its address, shown text and formula.
+        use fortdoc, only: sheet_t
+        type(sheet_t), intent(in) :: sheets(:)
+        character(*), intent(in) :: what
+        character(len=:), allocatable :: out
+        integer :: k, j
+        out = ""
+        do k = 1, size(sheets)
+            out = out // "Sheet " // itoa(k) // ' "' // sheets(k)%name // '": ' // itoa(sheets(k)%n_cells) // &
+                " cells" // NL
+            if (what == "info") cycle
+            do j = 1, sheets(k)%n_cells
+                associate (c => sheets(k)%cells(j))
+                    if (.not. allocated(c%text)) cycle
+                    if (len(c%text) == 0) cycle
+                    out = out // "  " // cell_address(c%row, c%col) // ": " // c%text
+                    if (allocated(c%formula)) then
+                        if (len(c%formula) > 0 .and. c%formula /= c%text) out = out // "  (formula " // c%formula // ")"
+                    end if
+                    out = out // NL
+                end associate
+            end do
+        end do
+    contains
+        function cell_address(row, col) result(a)
+            integer, intent(in) :: row, col
+            character(len=:), allocatable :: a
+            integer :: n
+            a = ""
+            n = col
+            do while (n > 0)
+                a = achar(iachar("A") + mod(n - 1, 26)) // a
+                n = (n - 1) / 26
+            end do
+            a = a // itoa(row)
+        end function cell_address
+    end function read_sheets
 
     function read_text(e, args, what, pages) result(out)
         class(editable_t), intent(in) :: e
@@ -537,6 +586,118 @@ contains
     end function matches
 
     ! --- editing ------------------------------------------------------------------------------
+
+    subroutine sheet_edits(d, args, out, is_error, edited)
+        !! A workbook's edits: set_cell ops, each one undo step; the first
+        !! that fails stops the rest.
+        type(docx_kind_t), intent(inout) :: d
+        character(*), intent(in) :: args
+        character(len=:), allocatable, intent(out) :: out
+        logical, intent(out) :: is_error, edited
+        character(len=:), allocatable :: pre, ref, sheet
+        type(status_t) :: st
+        integer :: j, n, row, col, sh, k
+        out = ""
+        is_error = .false.
+        edited = .false.
+        n = 0
+        do while (len(json_value(args, "edits." // itoa(n) // ".op")) > 0)
+            n = n + 1
+        end do
+        if (n == 0) then
+            out = "No edits: pass edits as a list of objects with an op, as " // &
+                '[{"op":"set_cell","sheet":"1","cell":"B2","text":"42"}].'
+            is_error = .true.
+            return
+        end if
+        do j = 0, n - 1
+            pre = "edits." // itoa(j) // "."
+            if (json_value(args, pre // "op") /= "set_cell") then
+                out = out // itoa(j + 1) // ". " // json_value(args, pre // "op") // &
+                    ": a workbook takes only set_cell" // NL
+                is_error = .true.
+                exit
+            end if
+            ref = json_value(args, pre // "cell")
+            call parse_ref(ref, row, col)
+            ! the sheet by number or name, the first by default
+            sheet = json_value(args, pre // "sheet")
+            sh = 1
+            if (len(sheet) > 0) then
+                if (verify(sheet, "0123456789") == 0) then
+                    read (sheet, *) sh
+                else
+                    sh = 0
+                    associate (names => sheet_names(d))
+                        do k = 1, size(names)
+                            if (trim(names(k)) == sheet) sh = k
+                        end do
+                    end associate
+                end if
+            end if
+            if (row == 0 .or. sh == 0) then
+                out = out // itoa(j + 1) // ". set_cell: no cell " // ref // " on sheet " // sheet // NL
+                is_error = .true.
+                exit
+            end if
+            call sheet_set_cell(d, sh, row, col, json_value(args, pre // "text"), st)
+            if (.not. st%ok()) then
+                out = out // itoa(j + 1) // ". set_cell: " // st%message // NL
+                is_error = .true.
+                exit
+            end if
+            edited = .true.
+            out = out // itoa(j + 1) // ". set_cell: " // ref // " set" // NL
+        end do
+    contains
+        subroutine parse_ref(r, row, col)
+            !! "AB12" as row 12, column 28; 0, 0 for none.
+            character(*), intent(in) :: r
+            integer, intent(out) :: row, col
+            integer :: i, ios
+            row = 0
+            col = 0
+            i = 1
+            do while (i <= len(r))
+                if (scan(r(i:i), "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == 0) exit
+                col = col * 26 + iachar(to_upper(r(i:i))) - iachar("A") + 1
+                i = i + 1
+            end do
+            if (i > len(r) .or. col == 0) then
+                col = 0
+                return
+            end if
+            read (r(i:), *, iostat=ios) row
+            if (ios /= 0 .or. row < 1) then
+                row = 0
+                col = 0
+            end if
+        end subroutine parse_ref
+
+        function to_upper(c) result(u)
+            character, intent(in) :: c
+            character :: u
+            u = c
+            if (c >= "a" .and. c <= "z") u = achar(iachar(c) - 32)
+        end function to_upper
+    end subroutine sheet_edits
+
+    function sheet_names(d) result(names)
+        type(docx_kind_t), intent(in) :: d
+        character(len=128), allocatable :: names(:)
+        integer :: k
+        if (d%odf) then
+            allocate (names(size(d%odt%sheets)))
+            do k = 1, size(names)
+                names(k) = d%odt%sheets(k)%name
+            end do
+        else
+            allocate (names(size(d%xlsx%sheets)))
+            do k = 1, size(names)
+                names(k) = d%xlsx%sheets(k)%name
+            end do
+        end if
+    end function sheet_names
 
     subroutine tool_edits(e, args, author, out, is_error, edited)
         !! The edits of `args` on e in order; the first that fails stops the

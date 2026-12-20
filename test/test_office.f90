@@ -125,6 +125,7 @@ program test_office
     call check_window()
     call check_render_dark()
     call check_slide_tools()
+    call check_sheet_tools()
     call check_graph()
     call check_render_ellipse()
     call check_picture_effects()
@@ -1768,6 +1769,61 @@ contains
             if (b%items(j)%text == text) n = n + 1
         end do
     end function count_on
+
+    subroutine check_sheet_tools()
+        !! A workbook edited through office_edit: a number and a formula set,
+        !! the cells' areas there to point at, one edit undone, and the
+        !! workbook saved and opened again with the other.
+        use office_tools, only: tool_run
+        use office_layout, only: ITEM_CELL
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: NSS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_kind_t) :: k, back
+        type(status_t) :: st
+        character(len=:), allocatable :: out
+        logical :: is_error, edited
+        integer :: i, cells
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<Relationships xmlns="http://schemas.openxmlformats.org/' // &
+            'package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // 'officeDocument" ' // &
+            'Target="xl/workbook.xml"/></Relationships>'))
+        call zip_add(z, "xl/_rels/workbook.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
+            'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // &
+            'worksheet" Target="worksheets/sheet1.xml"/></Relationships>'))
+        call zip_add(z, "xl/workbook.xml", str_to_bytes('<workbook ' // NSS // '><sheets><sheet name="Data" ' // &
+            'sheetId="1" r:id="rId1"/></sheets></workbook>'))
+        call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><sheetData><row r="1">' // &
+            '<c r="A1" t="inlineStr"><is><t>Price</t></is></c></row></sheetData></worksheet>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/book.xlsx", bytes, st)
+        call k%open(dir // "/book.xlsx", st)
+        call check(st%ok(), "a workbook opens for editing")
+        if (.not. st%ok()) return
+        cells = 0
+        do i = 1, k%lay%n_items
+            if (k%lay%items(i)%kind == ITEM_CELL) cells = cells + 1
+        end do
+        call check(cells > 0, "its cells' areas to point at")
+        call tool_run(k, "office_edit", '{"edits":[{"op":"set_cell","cell":"B1","text":"5"},' // &
+            '{"op":"set_cell","sheet":"Data","cell":"C1","text":"=B1*2"}]}', "", out, is_error, edited)
+        call check(.not. is_error .and. edited .and. k%modified, "two cells set: " // out)
+        call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(index(out, "5") > 0 .and. index(out, "B1*2") > 0, "the number and the formula read")
+        call k%run("edit.undo", st)
+        call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(index(out, "B1*2") == 0 .and. index(out, "Price") > 0, "the formula undone")
+        call k%save(dir // "/book2.xlsx", st)
+        call check(st%ok(), "the workbook saved")
+        call back%open(dir // "/book2.xlsx", st)
+        call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(st%ok() .and. index(out, "Price") > 0 .and. index(out, "5") > 0, "opened again with its number")
+    end subroutine check_sheet_tools
 
     subroutine check_sheets()
         !! A sheet of a text cell and a number cell in columns 48 pt wide on an

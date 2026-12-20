@@ -8,8 +8,8 @@ module office_docx
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file
-    use fortodf, only: odt_t, odt_open_file, odt_write
-    use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale
+    use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell
+    use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save
     use fortooxml, only: docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
         doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
@@ -24,12 +24,12 @@ module office_docx
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
         menu_separator, canvas_begin, canvas_end, canvas_view_t, canvas_events_t, ui_key_pressed, KEY_ESCAPE, &
-        KEY_PAGE_UP, KEY_PAGE_DOWN, ui_shortcut
+        KEY_PAGE_UP, KEY_PAGE_DOWN, ui_shortcut, row_begin, row_end, text_input, ui_text => text
     use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_layout, only: layout_available
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
         FILE_IDLE, FILE_ACCEPTED
-    use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, &
+    use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, ITEM_CELL, &
         ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
@@ -74,6 +74,12 @@ module office_docx
         logical :: showing = .false.
         type(layout_t) :: show
         integer :: show_page = 1
+        ! a workbook: the chosen cell (sheet, row, column; sheet 0 none), the
+        ! text being typed for it, and the workbooks before each edit
+        integer :: cell(3) = 0
+        character(len=:), allocatable :: cell_text
+        type(xlsx_t), allocatable :: book_undo(:), book_redo(:)
+        type(odt_t), allocatable :: sheet_undo(:), sheet_redo(:)
         ! the video or sound playing, and the show page it belongs to
         type(player_t) :: player
         integer :: player_page = 0
@@ -125,7 +131,7 @@ module office_docx
         procedure :: save => docx_kind_save
     end type docx_kind_t
 
-    public :: make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
+    public :: sheet_set_cell, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
         docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
         docx_kind_selection, docx_kind_undo_group, docx_kind_begin, docx_kind_commit
 
@@ -242,16 +248,22 @@ contains
             call show_view(self)
             return
         end if
+        if (self%book) call cell_bar(self)
         if (self%view_height > 0.0) then
             call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, &
                 height=self%view_height, keyboard=.true.)
         else
             call page_view_begin(id, self%pv, self%lay%pages(:)%w, self%lay%pages(:)%h, keyboard=.true.)
         end if
-        call track_pointer(self)
-        call take_keys(self)
+        if (self%book) then
+            call pick_cell(self)
+        else
+            call track_pointer(self)
+            call take_keys(self)
+        end if
         do p = self%pv%first, self%pv%last
             call page_view_origin(self%pv, p, x0, y0)
+            if (self%book) call mark_cell(self, p, x0, y0)
             do j = self%start(p), self%start(p + 1) - 1
                 i = self%order(j)
                 write (key, '(a, i0)') "img", i
@@ -268,6 +280,222 @@ contains
         call page_view_end(self%pv)
         call page_menu(self)
     end subroutine docx_kind_view
+
+    subroutine cell_bar(self)
+        !! Above a workbook: the chosen cell's address and its text or
+        !! formula, which Enter writes into the cell.
+        class(docx_kind_t), intent(inout) :: self
+        logical :: submitted
+        type(status_t) :: st
+        if (.not. allocated(self%cell_text)) self%cell_text = ""
+        call row_begin(6.0)
+        if (self%cell(1) > 0) then
+            call ui_text(cell_name(self%cell(2), self%cell(3)))
+        else
+            call ui_text("Click a cell")
+        end if
+        if (text_input("cell-text", self%cell_text, placeholder="text, number or =formula", &
+            submitted=submitted)) continue
+        if (submitted .and. self%cell(1) > 0) then
+            call sheet_set_cell(self, self%cell(1), self%cell(2), self%cell(3), self%cell_text, st)
+            if (.not. st%ok()) self%message = st%message
+        end if
+        call row_end()
+    end subroutine cell_bar
+
+    subroutine pick_cell(self)
+        !! A press on a workbook's page chooses the cell under it.
+        class(docx_kind_t), intent(inout) :: self
+        integer :: i, p
+        associate (ev => self%pv%events)
+            if (self%pv%pointer_page == 0 .or. .not. ev%pressed) return
+            p = self%pv%pointer_page
+            do i = 1, self%lay%n_items
+                associate (it => self%lay%items(i))
+                    if (it%kind /= ITEM_CELL .or. it%page /= p) cycle
+                    if (self%pv%pointer_x < it%x .or. self%pv%pointer_x > it%x + it%w) cycle
+                    if (self%pv%pointer_y < it%y .or. self%pv%pointer_y > it%y + it%h) cycle
+                    self%cell = [self%lay%pages(p)%sheet, it%run, it%offset]
+                    self%cell_text = cell_content(self)
+                    return
+                end associate
+            end do
+        end associate
+    end subroutine pick_cell
+
+    subroutine mark_cell(self, p, x0, y0)
+        !! The chosen cell's outline on page p.
+        class(docx_kind_t), intent(in) :: self
+        integer, intent(in) :: p
+        real, intent(in) :: x0, y0
+        integer :: i
+        integer(int32) :: c
+        if (self%cell(1) == 0 .or. self%lay%pages(p)%sheet /= self%cell(1)) return
+        c = ui_rgba(33, 115, 70)
+        do i = self%start(p), self%start(p + 1) - 1
+            associate (it => self%lay%items(self%order(i)))
+                if (it%kind /= ITEM_CELL .or. it%run /= self%cell(2) .or. it%offset /= self%cell(3)) cycle
+                call canvas_rect(x0 + it%x - 1.0, y0 + it%y - 1.0, it%w + 2.0, 2.0, c)
+                call canvas_rect(x0 + it%x - 1.0, y0 + it%y + it%h - 1.0, it%w + 2.0, 2.0, c)
+                call canvas_rect(x0 + it%x - 1.0, y0 + it%y - 1.0, 2.0, it%h + 2.0, c)
+                call canvas_rect(x0 + it%x + it%w - 1.0, y0 + it%y - 1.0, 2.0, it%h + 2.0, c)
+            end associate
+        end do
+    end subroutine mark_cell
+
+    function cell_content(self) result(t)
+        !! The chosen cell as typed: its formula with "=", else its text.
+        class(docx_kind_t), intent(in) :: self
+        character(len=:), allocatable :: t
+        integer :: j
+        t = ""
+        if (self%odf) then
+            call find(self%odt%sheets)
+        else
+            call find(self%xlsx%sheets)
+        end if
+    contains
+        subroutine find(sheets)
+            use fortdoc, only: sheet_t
+            type(sheet_t), intent(in) :: sheets(:)
+            if (self%cell(1) < 1 .or. self%cell(1) > size(sheets)) return
+            associate (sh => sheets(self%cell(1)))
+                do j = 1, sh%n_cells
+                    if (sh%cells(j)%row /= self%cell(2) .or. sh%cells(j)%col /= self%cell(3)) cycle
+                    t = sh%cells(j)%text
+                    if (allocated(sh%cells(j)%formula)) then
+                        if (len(sh%cells(j)%formula) > 0) then
+                            t = sh%cells(j)%formula
+                            if (index(t, "of:") == 1) t = t(4:)
+                            if (t(1:1) /= "=") t = "=" // t
+                        end if
+                    end if
+                end do
+            end associate
+        end subroutine find
+    end function cell_content
+
+    subroutine sheet_set_cell(self, sheet, row, col, text, st)
+        !! Cell (row, col) of sheet `sheet` set to `text` as one undo step,
+        !! the pages laid out again.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: sheet, row, col
+        character(*), intent(in) :: text
+        type(status_t), intent(out) :: st
+        type(ui_measurer_t) :: m
+        if (self%odf) then
+            call push_book(self%sheet_undo, self%odt)
+            call ods_set_cell(self%odt, sheet, row, col, text, st)
+            if (allocated(self%sheet_redo)) deallocate (self%sheet_redo)
+            call layout_sheets(self%odt, m, self%lay)
+        else
+            call push_xlsx(self%book_undo, self%xlsx)
+            call xlsx_set_cell(self%xlsx, sheet, row, col, text, st)
+            if (allocated(self%book_redo)) deallocate (self%book_redo)
+            call layout_sheets(self%xlsx, m, self%lay)
+        end if
+        self%modified = .true.
+        call book_laid_out(self)
+    end subroutine sheet_set_cell
+
+    subroutine book_undo_step(self, back)
+        !! The workbook as before its last edit (back) or after its last undo.
+        class(docx_kind_t), intent(inout) :: self
+        logical, intent(in) :: back
+        type(ui_measurer_t) :: m
+        if (self%odf) then
+            if (back) then
+                call swap_odt(self%sheet_undo, self%sheet_redo, self%odt)
+            else
+                call swap_odt(self%sheet_redo, self%sheet_undo, self%odt)
+            end if
+            call layout_sheets(self%odt, m, self%lay)
+        else
+            if (back) then
+                call swap_xlsx(self%book_undo, self%book_redo, self%xlsx)
+            else
+                call swap_xlsx(self%book_redo, self%book_undo, self%xlsx)
+            end if
+            call layout_sheets(self%xlsx, m, self%lay)
+        end if
+        self%modified = .true.
+        call book_laid_out(self)
+    contains
+        subroutine swap_xlsx(from, to, now)
+            type(xlsx_t), allocatable, intent(inout) :: from(:), to(:)
+            type(xlsx_t), intent(inout) :: now
+            type(xlsx_t), allocatable :: rest(:)
+            if (.not. allocated(from)) return
+            if (size(from) == 0) return
+            call push_xlsx(to, now)
+            now = from(size(from))
+            rest = from(:size(from) - 1)
+            call move_alloc(rest, from)
+        end subroutine swap_xlsx
+        subroutine swap_odt(from, to, now)
+            type(odt_t), allocatable, intent(inout) :: from(:), to(:)
+            type(odt_t), intent(inout) :: now
+            type(odt_t), allocatable :: rest(:)
+            if (.not. allocated(from)) return
+            if (size(from) == 0) return
+            call push_book(to, now)
+            now = from(size(from))
+            rest = from(:size(from) - 1)
+            call move_alloc(rest, from)
+        end subroutine swap_odt
+    end subroutine book_undo_step
+
+    subroutine push_xlsx(stack, d)
+        !! d on top of the stack, the oldest of 20 dropped.
+        type(xlsx_t), allocatable, intent(inout) :: stack(:)
+        type(xlsx_t), intent(in) :: d
+        type(xlsx_t), allocatable :: grown(:)
+        integer :: n
+        if (.not. allocated(stack)) allocate (stack(0))
+        n = min(size(stack), 19)
+        allocate (grown(n + 1))
+        grown(1:n) = stack(size(stack) - n + 1:)
+        grown(n + 1) = d
+        call move_alloc(grown, stack)
+    end subroutine push_xlsx
+
+    subroutine push_book(stack, d)
+        type(odt_t), allocatable, intent(inout) :: stack(:)
+        type(odt_t), intent(in) :: d
+        type(odt_t), allocatable :: grown(:)
+        integer :: n
+        if (.not. allocated(stack)) allocate (stack(0))
+        n = min(size(stack), 19)
+        allocate (grown(n + 1))
+        grown(1:n) = stack(size(stack) - n + 1:)
+        grown(n + 1) = d
+        call move_alloc(grown, stack)
+    end subroutine push_book
+
+    subroutine book_laid_out(self)
+        !! A workbook's pages again: items sorted, pictures to decode anew.
+        class(docx_kind_t), intent(inout) :: self
+        if (allocated(self%order)) deallocate (self%order, self%start)
+        call sort_items(self)
+        if (allocated(self%pictures)) deallocate (self%pictures)
+        allocate (self%pictures(self%lay%n_images))
+    end subroutine book_laid_out
+
+    function cell_name(row, col) result(s)
+        !! Row 3, column 28 as "AB3".
+        integer, intent(in) :: row, col
+        character(len=:), allocatable :: s
+        character(len=16) :: t
+        integer :: n
+        s = ""
+        n = col
+        do while (n > 0)
+            s = achar(iachar("A") + mod(n - 1, 26)) // s
+            n = (n - 1) / 26
+        end do
+        write (t, '(i0)') row
+        s = s // trim(t)
+    end function cell_name
 
     subroutine draw_item(self, it, x0, y0, key, editing)
         !! One laid-out item with its page's corner at (x0, y0); `key` names
@@ -879,9 +1107,17 @@ contains
             call document_range(self%lay, self%anchor, self%focus)
             call sync(self)
         case ("edit.undo")
-            call undo_step(self, self%undo, self%n_undo, self%redo, self%n_redo)
+            if (self%book) then
+                call book_undo_step(self, .true.)
+            else
+                call undo_step(self, self%undo, self%n_undo, self%redo, self%n_redo)
+            end if
         case ("edit.redo")
-            call undo_step(self, self%redo, self%n_redo, self%undo, self%n_undo)
+            if (self%book) then
+                call book_undo_step(self, .false.)
+            else
+                call undo_step(self, self%redo, self%n_redo, self%undo, self%n_undo)
+            end if
         case ("edit.paste")
             call paste(self)
         case ("file.save")
@@ -1208,6 +1444,19 @@ contains
         type(odt_t) :: odt
         type(ui_measurer_t) :: m
         logical :: as_odt
+        if (self%book) then
+            if (self%odf .and. ends_with(path, ".ods")) then
+                call self%odt%save(path, st)
+            else if (.not. self%odf .and. ends_with(path, ".xlsx")) then
+                call xlsx_save(self%xlsx, path, st)
+            else
+                st = status_fail(STD_ERR_FORMAT, "A workbook is saved in its own format (.xlsx or .ods).")
+            end if
+            if (.not. st%ok()) return
+            self%modified = .false.
+            self%path = path
+            return
+        end if
         if (self%slides) then
             if (.not. ends_with(path, ".pptx")) then
                 st = status_fail(STD_ERR_FORMAT, "A presentation is saved as .pptx.")

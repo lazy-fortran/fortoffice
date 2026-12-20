@@ -25,6 +25,9 @@ module office_layout
     public :: measurer_t
 
     integer, parameter, public :: ITEM_TEXT = 1, ITEM_RECT = 2, ITEM_IMAGE = 3, ITEM_PATH = 4
+    ! a spreadsheet cell's area, drawn as nothing, for pointing at the cell
+    ! (`run` its row, `offset` its column)
+    integer, parameter, public :: ITEM_CELL = 5
 
 
     type, public :: item_t
@@ -75,6 +78,8 @@ module office_layout
         integer :: steps = 0            ! a slide's clicks of builds
         ! a hidden slide: shown in the editor, left out of slide shows and PDFs
         logical :: hidden = .false.
+        ! the workbook sheet a page prints (0 for none)
+        integer :: sheet = 0
         ! how a slide comes on in a show ("" or "cut": at once) and in how
         ! many milliseconds
         character(len=16) :: transition = ""
@@ -1589,6 +1594,7 @@ contains
             ! headers and footers once the number of pages is known
             do j = 1, size(owner)
                 call sheet_header(d, m, L, d%sheets(owner(j)), j, size(owner))
+                L%pages(j)%sheet = owner(j)
             end do
         end if
         if (size(L%pages) == 0) L%pages = [page_t()]
@@ -1991,6 +1997,15 @@ contains
         integer :: r, c, j, mg, re, ce, st
         real :: x, y, w, h
         type(border_t) :: grid
+        integer :: q
+        ! every cell's area, to point at it
+        do r = rr0, rr1
+            do c = cr0, cr1
+                q = new_item(L)
+                L%items(q) = item_t(kind=ITEM_CELL, page=page, x=cx(c), y=ry(r), w=cx(c + 1) - cx(c), &
+                    h=ry(r + 1) - ry(r), run=r0 + r - 1, offset=c0 + c - 1)
+            end do
+        end do
         ! fills first, then borders, then text
         do r = rr0, rr1
             do c = cr0, cr1

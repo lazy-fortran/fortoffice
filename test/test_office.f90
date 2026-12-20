@@ -145,6 +145,7 @@ program test_office
     call check_prefs()
     call check_markup()
     call check_table_pages()
+    call check_keep_next_spacing()
     call check_terminal_cells()
     call check_cli()
     call check_east_asian_lines()
@@ -3469,6 +3470,36 @@ contains
         call check(all(head_pages == 1), "the header row repeats on the second page")
         call check(all(long_pages == 1) .and. lines == 80, "the long row splits between lines")
     end subroutine check_table_pages
+
+    subroutine check_keep_next_spacing()
+        !! A heading kept with the next paragraph and 60 pt of space above it
+        !! is never left alone at a page's foot: for every filling of the page
+        !! before it, the heading and the next paragraph's first line share a
+        !! page, its space above counted when the two are measured together.
+        type(docx_t) :: d
+        type(layout_t) :: lay
+        character(len=:), allocatable :: fill
+        integer :: n, k, i, heading_page, next_page
+        logical :: apart
+        apart = .false.
+        do n = 44, 56
+            fill = ""
+            do k = 1, n
+                fill = fill // para("line")
+            end do
+            call layout(docx(fill // para("Heading", '<w:keepNext/><w:spacing w:before="1200"/>') // &
+                para("next"), "Mono"), d, lay)
+            heading_page = 0
+            next_page = 0
+            do i = 1, lay%n_items
+                if (lay%items(i)%kind /= ITEM_TEXT) cycle
+                if (lay%items(i)%text == "Heading") heading_page = lay%items(i)%page
+                if (lay%items(i)%text == "next") next_page = lay%items(i)%page
+            end do
+            if (heading_page /= next_page) apart = .true.
+        end do
+        call check(.not. apart, "a kept heading stays with the next paragraph, its space above counted")
+    end subroutine check_keep_next_spacing
 
     subroutine check_terminal_cells()
         !! A document measured as a terminal shows it: a character a column, a

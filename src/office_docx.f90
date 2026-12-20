@@ -25,7 +25,7 @@ module office_docx
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
         menu_separator, canvas_begin, canvas_end, canvas_view_t, canvas_events_t, ui_key_pressed, KEY_ESCAPE, &
         KEY_PAGE_UP, KEY_PAGE_DOWN, ui_shortcut, row_begin, row_end, text_input, ui_text => text, &
-        column_begin, column_end, split_begin, split_next, split_end, scroll_text
+        column_begin, column_end, split_begin, split_next, split_end, scroll_text, ui_open_url
     use fortui_input, only: KEY_NONE, MOD_ALT
     use fortui_layout, only: layout_available
     use fortui_file_dialog, only: file_dialog_t, file_dialog_open, file_dialog_show, file_dialog_poll, &
@@ -775,10 +775,14 @@ contains
             call audience()
         end if
         call advance()
-        ! a click on a video or sound plays it; any other click goes on
+        ! a click on a video or sound plays it, one on a link or an action
+        ! button does what it says; any other click goes on
         if (ev%clicked .and. self%show_page <= n) then
             if (media_hit(ev%x, ev%y) > 0) then
                 call play(media_hit(ev%x, ev%y))
+                ev%clicked = .false.
+            else if (len(action_at(ev%x, ev%y)) > 0) then
+                call act(action_at(ev%x, ev%y))
                 ev%clicked = .false.
             end if
         end if
@@ -935,6 +939,83 @@ contains
                 call ui_request_frame()
             end if
         end subroutine advance
+
+        function action_at(x, y) result(a)
+            !! What a click at (x, y) on the shown page does: the action of
+            !! the topmost shape there, or of a linked word; "" for none.
+            real, intent(in) :: x, y
+            character(len=:), allocatable :: a
+            integer :: k, sh
+            a = ""
+            do k = self%show%n_items, 1, -1
+                associate (it => self%show%items(k))
+                    if (it%page /= self%show_page) cycle
+                    if (it%kind == ITEM_TEXT .and. it%run > 0) then
+                        if (x >= it%x .and. x <= it%x + it%w .and. y >= it%y - it%size .and. y <= it%y + 0.25 * it%size) then
+                            a = run_link(it%run)
+                            if (len(a) > 0) return
+                        end if
+                    end if
+                    sh = it%shape
+                    if (sh < 1 .or. .not. allocated(self%show%boxes)) cycle
+                    if (sh > size(self%show%boxes, 2)) cycle
+                    associate (b => self%show%boxes(:, sh))
+                        if (x < b(1) .or. x > b(1) + b(3) .or. y < b(2) .or. y > b(2) + b(4)) cycle
+                    end associate
+                    a = shape_action(sh)
+                    if (len(a) > 0) return
+                end associate
+            end do
+        end function action_at
+
+        function shape_action(sh) result(a)
+            integer, intent(in) :: sh
+            character(len=:), allocatable :: a
+            a = ""
+            if (self%slides) then
+                if (sh <= self%pptx%n_shapes) a = trim(self%pptx%shapes(sh)%action)
+            else if (self%odp) then
+                if (sh <= self%doc%n_shapes) a = trim(self%doc%shapes(sh)%action)
+            end if
+        end function shape_action
+
+        function run_link(r) result(a)
+            integer, intent(in) :: r
+            character(len=:), allocatable :: a
+            a = ""
+            if (self%slides) then
+                if (r <= self%pptx%n_runs) then
+                    if (allocated(self%pptx%runs(r)%link)) a = self%pptx%runs(r)%link
+                end if
+            end if
+        end function run_link
+
+        subroutine act(a)
+            !! A link's or action button's action.
+            character(*), intent(in) :: a
+            integer :: j, target
+            select case (a)
+            case ("next"); call self%run("show.next", st)
+            case ("previous"); call self%run("show.previous", st)
+            case ("first"); call self%run("show.first", st)
+            case ("last"); call self%run("show.last", st)
+            case ("end"); call self%run("show.end", st)
+            case default
+                if (index(a, "slide:") == 1) then
+                    read (a(7:), *, iostat=j) target
+                    if (j /= 0) return
+                    do j = 1, n
+                        if (self%show%pages(j)%slide == target .and. self%show%pages(j)%step == 0) then
+                            self%show_page = j - 1
+                            call self%run("show.next", st)
+                            exit
+                        end if
+                    end do
+                else if (index(a, "url:") == 1) then
+                    call ui_open_url(a(5:))
+                end if
+            end select
+        end subroutine act
 
         integer function media_hit(x, y) result(j)
             !! The media item on the shown page under (x, y), 0 for none.

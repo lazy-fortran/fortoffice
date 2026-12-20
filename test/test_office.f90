@@ -126,6 +126,7 @@ program test_office
     call check_render_dark()
     call check_show_effects()
     call check_show_morph()
+    call check_show_clicks()
     call check_anim_formulas()
     call check_slide_tools()
     call check_sheet_tools()
@@ -3151,6 +3152,81 @@ contains
         py = nint(oy + 144.0 * zoom) + 1
         red_at = iand(int(pix(1, px, py)), 255) > 200 .and. iand(int(pix(2, px, py)), 255) < 40
     end function red_at
+
+    subroutine check_show_clicks()
+        !! A click on an action button on the first of three slides jumps
+        !! to the third; a click beside it goes to the next.
+        use fortui, only: ui_init, ui_shutdown
+        use fortui_gui, only: gui_backend_t
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:), pix(:, :, :)
+        type(status_t) :: st
+        type(docx_kind_t) :: k
+        type(gui_backend_t) :: b
+        integer :: stat, j
+        real :: zoom, ox, oy
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/><Relationship Id="rId3" Type="' // RELS // &
+            'slide" Target="slides/slide2.xml"/><Relationship Id="rId4" Type="' // RELS // &
+            'slide" Target="slides/slide3.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/><p:sldId id="258" r:id="rId4"/>' // &
+            '</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'slide" Target="slide3.xml"/></Relationships>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Jump"><a:hlinkClick r:id="rId1" action="ppaction://' // &
+            'hlinksldjump"/></p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" ' // &
+            'y="914400"/><a:ext cx="1828800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill>' // &
+            '<a:srgbClr val="FF0000"/></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
+        do j = 2, 3
+            call zip_add(z, "ppt/slides/slide" // achar(48 + j) // ".xml", str_to_bytes('<p:sld ' // NSP // &
+                '><p:cSld><p:spTree/></p:cSld></p:sld>'))
+        end do
+        call zip_finish(z, bytes)
+        call write_file(dir // "/clicks.pptx", bytes, st)
+        call k%open(dir // "/clicks.pptx", st)
+        call check(st%ok(), "a deck with an action button opens")
+        if (.not. st%ok()) return
+        b%offscreen = .true.
+        b%cpu_only = .true.
+        call ui_init(b, 800, 600, "clicks", stat=stat)
+        if (stat /= 0) return
+        call k%run("view.slideshow", st)
+        call show_frame(k, pix, ox, oy, zoom)
+        call click_show_at(k, pix, ox, oy, zoom, ox + 144.0 * zoom, oy + 108.0 * zoom)
+        call check(k%showing .and. k%show_page == 3, "the action button jumps to the third slide")
+        call k%run("show.first", st)
+        call show_frame(k, pix, ox, oy, zoom)
+        call click_show_at(k, pix, ox, oy, zoom, ox + 600.0 * zoom, oy + 400.0 * zoom)
+        call check(k%showing .and. k%show_page == 2, "a click beside it goes to the next slide")
+        call ui_shutdown()
+    end subroutine check_show_clicks
+
+    subroutine click_show_at(k, pix, ox, oy, zoom, x, y)
+        !! A click at (x, y) on k's show: pressed in one frame, let go in the next.
+        use fortui_testing, only: ui_inject_pointer
+        type(docx_kind_t), intent(inout) :: k
+        integer(int8), allocatable, intent(inout) :: pix(:, :, :)
+        real, intent(inout) :: ox, oy, zoom
+        real, intent(in) :: x, y
+        call ui_inject_pointer(x, y, .true.)
+        call show_frame(k, pix, ox, oy, zoom)
+        call ui_inject_pointer(x, y, .false.)
+        call show_frame(k, pix, ox, oy, zoom)
+    end subroutine click_show_at
 
     subroutine check_show_effects()
         !! A red box wiped in from the left on the first click in one

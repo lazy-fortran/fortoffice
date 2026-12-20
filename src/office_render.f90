@@ -48,6 +48,8 @@ contains
         end if
         call ui_set_theme("classic")
         call page_view_zoom(doc%pv, zoom)
+        ! pages as printed: no keyboard, so no caret
+        doc%keys_taken = .true.
         k0 = 1
         k1 = size(doc%lay%pages)
         if (present(first)) k0 = max(1, first)

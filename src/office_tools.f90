@@ -92,7 +92,10 @@ contains
                 "`size` in points; `name`), " // &
                 "set_shape (`slide`, `shape` and what changes), delete_shape (`slide`, `shape`), " // &
                 "add_slide (after `slide`, 0 first, the last by default; on that slide's layout), " // &
-                "duplicate_slide and delete_slide (`slide`), move_slide (`slide` to place `to`), connect " // &
+                "duplicate_slide and delete_slide (`slide`), move_slide (`slide` to place `to`), order " // &
+                "(`slide`, `shape`, `to` front|back|forward|backward), align (`slide`, `shapes` a list, " // &
+                "`edge` left|center|right|top|middle|bottom), distribute (`slide`, `shapes`, `direction` " // &
+                "horizontal|vertical), connect " // &
                 "(`slide`, `from` and `to` shapes, `route` straight|elbow|curved, `arrow` end|start|both|none, " // &
                 "optionally `from_side` and `to_side` top|bottom|left|right, else the sides that give the " // &
                 "shortest way without crossings), add_diagram (`slide`, `mermaid` a flowchart such as " // &
@@ -149,7 +152,7 @@ contains
             props = props // '"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{' // &
                 '"op":{"type":"string","enum":["set_text","insert","replace","delete","add_paragraph",' // &
                 '"format","paragraph","review","add_shape","set_shape","delete_shape","connect","add_diagram",' // &
-                '"add_slide","duplicate_slide","delete_slide","move_slide"]},' // &
+                '"add_slide","duplicate_slide","delete_slide","move_slide","order","align","distribute"]},' // &
                 '"mermaid":{"type":"string","description":"add_diagram: a Mermaid flowchart"},' // &
                 '"look":{"type":"string","enum":["clean","soft","bold","theme"]},' // &
                 '"slide":{"type":"integer"},"shape":{"type":["integer","string"]},"geometry":{"type":"string"},' // &
@@ -827,6 +830,8 @@ contains
                 call shape_edit(e, args, pre, op, said, is_error)
             case ("add_slide", "duplicate_slide", "delete_slide", "move_slide")
                 call slide_edit(e, args, pre, op, said, is_error)
+            case ("order", "align", "distribute")
+                call arrange_edit(e, args, pre, op, said, is_error)
             case ("add_diagram")
                 call diagram_edit(e, args, pre, said, is_error)
             case default
@@ -846,6 +851,133 @@ contains
             end do
         end if
     end subroutine tool_edits
+
+    subroutine arrange_edit(e, args, pre, op, said, failed)
+        !! Shapes of a slide arranged: order (`shape` to front, back,
+        !! forward or backward), align (`shapes` along their left, center,
+        !! right, top, middle or bottom), distribute (`shapes` spaced
+        !! evenly, horizontal or vertical).
+        class(editable_t), intent(inout) :: e
+        character(*), intent(in) :: args, pre, op
+        character(len=:), allocatable, intent(out) :: said
+        logical, intent(out) :: failed
+        type(status_t) :: st
+        type(shape_spec_t) :: spec
+        integer, allocatable :: ids(:), order(:)
+        integer(int64), allocatable :: x(:), y(:), w(:), h(:)
+        integer(int64) :: lo, hi, span, used, at
+        integer :: slide, k, j, n, t
+        character(len=:), allocatable :: how
+        failed = .true.
+        select type (e)
+        type is (pptx_t)
+            slide = int_or(json_value(args, pre // "slide"), 0)
+            how = json_value(args, pre // "to")
+            if (op == "align") how = json_value(args, pre // "edge")
+            if (op == "distribute") how = json_value(args, pre // "direction")
+            if (op == "order") then
+                k = shape_ref(e, slide, json_value(args, pre // "shape"))
+                call e%shape_order(slide, k, how, st)
+                failed = .not. st%ok()
+                if (failed) then
+                    said = st%message
+                else
+                    said = "shape " // itoa(k) // " " // how
+                end if
+                return
+            end if
+            ! the shapes listed, by id or name
+            allocate (ids(0))
+            n = 0
+            do while (len(json_value(args, pre // "shapes." // itoa(n))) > 0)
+                k = shape_ref(e, slide, json_value(args, pre // "shapes." // itoa(n)))
+                if (k > 0) ids = [ids, k]
+                n = n + 1
+            end do
+            if (size(ids) < 2 .or. (op == "distribute" .and. size(ids) < 3)) then
+                said = "give `shapes`, a list of at least two shapes on the slide (three to distribute)"
+                return
+            end if
+            allocate (x(size(ids)), y(size(ids)), w(size(ids)), h(size(ids)))
+            do j = 1, size(ids)
+                do k = 1, size(e%slides(slide)%shapes)
+                    associate (sh => e%shapes(e%slides(slide)%shapes(k)))
+                        if (sh%id /= ids(j)) cycle
+                        x(j) = sh%x
+                        y(j) = sh%y
+                        w(j) = sh%cx
+                        h(j) = sh%cy
+                    end associate
+                end do
+            end do
+            do j = 1, size(ids)
+                spec = shape_spec_t()
+                select case (how)
+                case ("left"); spec%x = minval(x)
+                case ("right"); spec%x = maxval(x + w) - w(j)
+                case ("center"); spec%x = (minval(x) + maxval(x + w)) / 2 - w(j) / 2
+                case ("top"); spec%y = minval(y)
+                case ("bottom"); spec%y = maxval(y + h) - h(j)
+                case ("middle"); spec%y = (minval(y) + maxval(y + h)) / 2 - h(j) / 2
+                case ("horizontal", "vertical")
+                    exit
+                case default
+                    said = "align along left, center, right, top, middle or bottom; distribute horizontal or vertical"
+                    return
+                end select
+                call e%shape_set(slide, ids(j), spec, st)
+                if (.not. st%ok()) then
+                    said = st%message
+                    return
+                end if
+            end do
+            if (how == "horizontal" .or. how == "vertical") then
+                ! equal gaps between the shapes, the outer two in place
+                order = [(j, j = 1, size(ids))]
+                do j = 2, size(order)
+                    t = order(j)
+                    k = j - 1
+                    do while (k >= 1)
+                        if (merge(x(order(k)), y(order(k)), how == "horizontal") <= merge(x(t), y(t), &
+                            how == "horizontal")) exit
+                        order(k + 1) = order(k)
+                        k = k - 1
+                    end do
+                    order(k + 1) = t
+                end do
+                if (how == "horizontal") then
+                    lo = x(order(1))
+                    hi = x(order(size(order))) + w(order(size(order)))
+                    used = sum(w)
+                else
+                    lo = y(order(1))
+                    hi = y(order(size(order))) + h(order(size(order)))
+                    used = sum(h)
+                end if
+                span = hi - lo
+                at = lo
+                do j = 1, size(order)
+                    spec = shape_spec_t()
+                    if (how == "horizontal") then
+                        spec%x = at
+                        at = at + w(order(j)) + (span - used) / (size(order) - 1)
+                    else
+                        spec%y = at
+                        at = at + h(order(j)) + (span - used) / (size(order) - 1)
+                    end if
+                    call e%shape_set(slide, ids(order(j)), spec, st)
+                    if (.not. st%ok()) then
+                        said = st%message
+                        return
+                    end if
+                end do
+            end if
+            failed = .false.
+            said = itoa(size(ids)) // " shapes " // trim(merge("aligned    ", "distributed", op == "align")) // " " // how
+        class default
+            said = "shapes are arranged on PowerPoint slides"
+        end select
+    end subroutine arrange_edit
 
     subroutine slide_edit(e, args, pre, op, said, failed)
         !! A slide op on a deck: add_slide (after `slide`, 0 first),

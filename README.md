@@ -2,13 +2,15 @@
 
 <a href="https://github.com/lazy-fortran/forty"><img src="https://raw.githubusercontent.com/lazy-fortran/forty/main/doc/forty.png" alt="Forty, the assistant" width="200" align="right"></a>
 
-fortoffice opens, edits and saves documents, spreadsheets and presentations.
-Pages appear as they print, slides play as a slide show with their animations,
-videos and sounds, and every file prints and exports to PDF. It reads and
-writes `.docx`, `.xlsx` and `.pptx` as well as the OpenDocument formats `.odt`,
-`.ods` and `.odp`. Forty, the punch card on the right, does this work for you
-when you ask in plain words. The same work runs from the command line and as
-tools for AI agents.
+fortoffice is a WYSIWYG (what you see is what you get) office suite: you edit
+documents, spreadsheets and presentations right in the page as it will print.
+Slides play as a slide show with their animations, videos and sounds, and
+every file prints and exports to PDF. It reads and writes `.docx`, `.xlsx` and
+`.pptx` as well as the OpenDocument formats `.odt`, `.ods` and `.odp`. Forty,
+the punch card on the right, does this work for you when you ask in plain
+words. The same work runs from the command line and as tools for AI agents.
+WYSIWYM editing (what you see is what you mean) of LaTeX, Typst and Markdown,
+with the source beside its typeset page, is planned.
 
 <a href="https://fortran-lang.org/"><img src="https://raw.githubusercontent.com/fortran-lang/assets/cc6fafc67918ea2daef46b965dcec67ed19ef585/powered_by_fortran/wide/powered_by_Fortran_wide.svg" alt="Powered by Fortran" width="240"></a>
 <a href="https://github.com/lazy-fortran/fortui"><img src="https://img.shields.io/badge/powered%20by-FortUI-734f96" alt="Powered by FortUI" height="28"></a>

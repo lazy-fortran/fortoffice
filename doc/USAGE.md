@@ -50,6 +50,8 @@ first by default):
 | `insert_rows`, `delete_rows` | `row` or `cell`, `count` | inserts rows before it, or deletes them from it |
 | `insert_columns`, `delete_columns` | `column` (letters) or `cell`, `count` | the same for columns |
 | `sort` | `range` (such as `A2:C10`), `by` (a column's letters), `descending` | sorts the range's rows by that column |
+| `filter` | `range` (its first row the header), `by`, `criterion` (such as `>100` or `ap*`, empty to clear) | hides the rows whose cell does not meet it |
+| `freeze` | `cell` | keeps the rows above and the columns left of it in place when scrolling |
 
 Formulas follow inserted and deleted cells and are calculated again.
 

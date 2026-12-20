@@ -1931,6 +1931,11 @@ contains
             cell_shown(back, 4, 1) == "a", "rows sorted by their scores: " // out)
         call check(cell_shown(back, 2, 3) == "10" .and. cell_shown(back, 4, 3) == "30" .and. &
             index(read_formulas(back), "B2*10") > 0, "the formulas moved with their rows and still read their row")
+        ! a filter hiding the row whose score is not above 1, the header frozen
+        call tool_run(back, "office_edit", '{"edits":[{"op":"filter","range":"A1:C4","by":"B","criterion":">1"},' // &
+            '{"op":"freeze","cell":"A2"}]}', "", out, is_error, edited)
+        call check(.not. is_error .and. back%xlsx%sheets(1)%row_hidden(2) .and. .not. back%xlsx%sheets(1)%row_hidden(3), &
+            "the filtered row hidden: " // out)
     end subroutine check_sheet_tools
 
     function read_formulas(k) result(t)

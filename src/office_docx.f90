@@ -10,7 +10,7 @@ module office_docx
     use office_blank, only: open_docx_file
     use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell, ods_insert
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save, &
-        xlsx_insert
+        xlsx_insert, xlsx_filter, xlsx_freeze
     use fortooxml, only: docx_t, docx_open_file, docx_write, RUN_TEXT, rprops_t, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH, UNSET
     use fortdoc, only: editable_t, edit_place_t, doc_place_at, doc_place_index, doc_para_text, doc_body_paras, &
         doc_next_cell, PROP_BOLD, PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, &
@@ -39,6 +39,7 @@ module office_docx
     use office_media, only: player_t, media_start, media_tick, media_stop
     use office_calc, only: calculate_xlsx, calculate_ods
     use fortdoc, only: sheet_cell_t, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR, offset_formula
+    use fortsheet, only: value_t, empty_value, number_value, bool_value, text_value, criterion_meets
     use office_html, only: html_piece_t, html_pieces, HTML_BOLD, HTML_ITALIC, HTML_UNDERLINE, HTML_STRIKE
     use office_spell, only: spell_ok, spell_suggest
     use office_select, only: place_t, box_t, hit_place, word_range, paragraph_range, &
@@ -160,7 +161,7 @@ module office_docx
         procedure :: save => docx_kind_save
     end type docx_kind_t
 
-    public :: sheet_set_cell, sheet_insert, sheet_sort, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
+    public :: sheet_set_cell, sheet_insert, sheet_sort, sheet_filter, sheet_freeze, make_docx_kind, docx_kind_edit, docx_kind_caret, docx_kind_move, docx_kind_where, docx_kind_spell, &
         docx_kind_rp, docx_kind_suggestions, docx_kind_caret_x, docx_kind_headings, docx_kind_go_para, &
         docx_kind_selection, docx_kind_undo_group, docx_kind_begin, docx_kind_commit
 
@@ -627,6 +628,68 @@ contains
             if (t(k:k) >= "A" .and. t(k:k) <= "Z") u(k:k) = achar(iachar(t(k:k)) + 32)
         end do
     end function folded
+
+    subroutine sheet_filter(self, sheet, r1, c1, r2, c2, key, criterion, st)
+        !! The rows below header row r1 of the range r1..r2, c1..c2 of sheet
+        !! `sheet` whose cell in column `key` does not meet `criterion` (as
+        !! COUNTIF takes it) hidden, as one undo step; an empty criterion
+        !! shows them all and takes the filter away.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: sheet, r1, c1, r2, c2, key
+        character(*), intent(in) :: criterion
+        type(status_t), intent(out) :: st
+        type(ui_measurer_t) :: m
+        logical, allocatable :: hide(:)
+        type(value_t) :: v
+        integer :: r, j
+        if (self%odf) then
+            st = status_fail(STD_ERR_FORMAT, "OpenDocument spreadsheets cannot be filtered yet")
+            return
+        end if
+        allocate (hide(max(0, r2 - r1)))
+        hide = .false.
+        if (len_trim(criterion) > 0) then
+            do r = r1 + 1, r2
+                v = empty_value()
+                do j = 1, self%xlsx%sheets(sheet)%n_cells
+                    associate (cl => self%xlsx%sheets(sheet)%cells(j))
+                        if (cl%row /= r .or. cl%col /= key) cycle
+                        select case (cl%kind)
+                        case (CELL_NUMBER)
+                            v = number_value(cl%value)
+                        case (CELL_BOOL)
+                            v = bool_value(cl%value /= 0)
+                        case (CELL_STRING, CELL_ERROR)
+                            if (allocated(cl%text)) v = text_value(cl%text)
+                        end select
+                    end associate
+                end do
+                hide(r - r1) = .not. criterion_meets(v, criterion)
+            end do
+        end if
+        call push_xlsx(self%book_undo, self%xlsx)
+        call xlsx_filter(self%xlsx, sheet, r1, c1, r2, c2, hide, st)
+        if (allocated(self%book_redo)) deallocate (self%book_redo)
+        call layout_sheets(self%xlsx, m, self%lay)
+        self%modified = .true.
+        call book_laid_out(self)
+    end subroutine sheet_filter
+
+    subroutine sheet_freeze(self, sheet, row, col, st)
+        !! The rows above `row` and the columns left of `col` frozen when the
+        !! sheet scrolls in spreadsheet programs, as one undo step.
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: sheet, row, col
+        type(status_t), intent(out) :: st
+        if (self%odf) then
+            st = status_fail(STD_ERR_FORMAT, "OpenDocument spreadsheets cannot freeze panes yet")
+            return
+        end if
+        call push_xlsx(self%book_undo, self%xlsx)
+        call xlsx_freeze(self%xlsx, sheet, row, col, st)
+        if (allocated(self%book_redo)) deallocate (self%book_redo)
+        self%modified = .true.
+    end subroutine sheet_freeze
 
     subroutine sheet_insert(self, sheet, rows, at, n, st)
         !! n rows (rows true) or columns inserted before row or column `at`

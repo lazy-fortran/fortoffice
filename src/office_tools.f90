@@ -16,7 +16,7 @@ module office_tools
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
         CHANGE_INSERT, CHANGE_DELETE
     use office_docx, only: docx_kind_t, undo_t, docx_kind_begin, docx_kind_commit, sheet_set_cell, sheet_insert, &
-        sheet_sort
+        sheet_sort, sheet_filter, sheet_freeze
     use forty_brain, only: json_value, brain_images
     use fortooxml, only: pptx_t, shape_spec_t, SHAPE_UNSET
     use office_graph, only: graph_t, graph_parse, graph_layout
@@ -626,10 +626,11 @@ contains
             pre = "edits." // itoa(j) // "."
             op = json_value(args, pre // "op")
             select case (op)
-            case ("set_cell", "insert_rows", "delete_rows", "insert_columns", "delete_columns", "sort")
+            case ("set_cell", "insert_rows", "delete_rows", "insert_columns", "delete_columns", "sort", "filter", &
+                "freeze")
             case default
                 out = out // itoa(j + 1) // ". " // op // ": a workbook takes set_cell, insert_rows, " // &
-                    "delete_rows, insert_columns, delete_columns and sort" // NL
+                    "delete_rows, insert_columns, delete_columns, sort, filter and freeze" // NL
                 is_error = .true.
                 exit
             end select
@@ -650,12 +651,29 @@ contains
                     end associate
                 end if
             end if
-            if (op == "sort") then
+            if (op == "freeze") then
+                ! the rows above and the columns left of a cell
+                if (row == 0 .or. sh == 0) then
+                    out = out // itoa(j + 1) // ". freeze: give the cell below and right of what stays" // NL
+                    is_error = .true.
+                    exit
+                end if
+                call sheet_freeze(d, sh, row, col, st)
+                if (.not. st%ok()) then
+                    out = out // itoa(j + 1) // ". freeze: " // st%message // NL
+                    is_error = .true.
+                    exit
+                end if
+                edited = .true.
+                out = out // itoa(j + 1) // ". freeze: above and left of " // ref // NL
+                cycle
+            end if
+            if (op == "sort" .or. op == "filter") then
                 ! a range's rows by one of its columns
                 word = json_value(args, pre // "range")
                 k = index(word, ":")
                 if (k == 0 .or. sh == 0) then
-                    out = out // itoa(j + 1) // ". sort: give a range such as A2:C10 and a column to sort by" // NL
+                    out = out // itoa(j + 1) // ". " // op // ": give a range such as A2:C10 and a column" // NL
                     is_error = .true.
                     exit
                 end if
@@ -668,14 +686,18 @@ contains
                     is_error = .true.
                     exit
                 end if
-                call sheet_sort(d, sh, row, col, at, count, key, json_value(args, pre // "descending") == "true", st)
+                if (op == "sort") then
+                    call sheet_sort(d, sh, row, col, at, count, key, json_value(args, pre // "descending") == "true", st)
+                else
+                    call sheet_filter(d, sh, row, col, at, count, key, json_value(args, pre // "criterion"), st)
+                end if
                 if (.not. st%ok()) then
-                    out = out // itoa(j + 1) // ". sort: " // st%message // NL
+                    out = out // itoa(j + 1) // ". " // op // ": " // st%message // NL
                     is_error = .true.
                     exit
                 end if
                 edited = .true.
-                out = out // itoa(j + 1) // ". sort: " // word // " by " // json_value(args, pre // "by") // NL
+                out = out // itoa(j + 1) // ". " // op // ": " // word // " by " // json_value(args, pre // "by") // NL
                 cycle
             end if
             if (op /= "set_cell") then

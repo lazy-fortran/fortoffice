@@ -19,7 +19,7 @@ module office_docx
     use office_picture, only: picture_decode, picture_part, picture_effects
     use office_layout, only: picture_size
     use fortui, only: page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
-        page_view_zoom, canvas_run, canvas_rect, canvas_image, canvas_texture, canvas_sprites, canvas_path, canvas_keys, ui_rgba, ui_clipboard_set, &
+        page_view_zoom, canvas_run, canvas_rect, canvas_clip, canvas_unclip, canvas_image, canvas_texture, canvas_sprites, canvas_path, canvas_keys, ui_rgba, ui_clipboard_set, &
         ui_clipboard_text, ui_clipboard_html, ui_time, ui_request_frame, key_press_t, MOD_SHIFT, MOD_CTRL, MOD_META, KEY_SPACE, &
         KEY_TAB, KEY_ENTER, KEY_BACKSPACE, KEY_DELETE, KEY_ARROW_LEFT, KEY_ARROW_RIGHT, KEY_ARROW_UP, &
         KEY_ARROW_DOWN, KEY_HOME, KEY_END, context_menu_begin, context_menu_end, menu_item, &
@@ -31,6 +31,7 @@ module office_docx
         FILE_IDLE, FILE_ACCEPTED
     use office_layout, only: layout_t, layout_document, layout_slides, layout_sheets, layout_builds, ITEM_TEXT, ITEM_CELL, &
         ITEM_RECT, ITEM_IMAGE, ITEM_PATH, item_t
+    use office_anim, only: look_t, effect_look, effect_end, filter_rects
     use office_measure, only: ui_measurer_t
     use office_pdf, only: export_pdf
     use office_media, only: player_t, media_start, media_tick, media_stop
@@ -88,6 +89,9 @@ module office_docx
         ! a transition under way: the page it leaves and when it began
         integer :: show_from = 0
         double precision :: show_since = 0.0d0
+        ! when the shown page's animation effects began (after its
+        ! transition); negative: they show as they end
+        double precision :: show_start = -1.0d0
         type(picture_t), allocatable :: pictures(:)
         ! The selection from `anchor` to `focus`; a drag that started on a page
         ! moves the focus, a double click selects a word, a third a paragraph.
@@ -505,16 +509,24 @@ contains
         s = s // trim(t)
     end function cell_name
 
-    subroutine draw_item(self, it, x0, y0, key, editing)
+    subroutine draw_item(self, it, x0, y0, key, editing, fade)
         !! One laid-out item with its page's corner at (x0, y0); `key` names
         !! a picture's texture. In the editor (`editing`) text carries its
         !! place for the pointer and a picture not yet decoded shows grey.
+        !! `fade` (default 1) makes it that opaque.
         class(docx_kind_t), intent(inout) :: self
         type(item_t), intent(in) :: it
         real, intent(in) :: x0, y0
         character(*), intent(in) :: key
         logical, intent(in) :: editing
-        real :: box(4), crop(4), share(2)
+        real, intent(in), optional :: fade
+        real :: box(4), crop(4), share(2), a
+        a = 1.0
+        if (present(fade)) a = max(0.0, min(1.0, fade))
+        if (a < 1.0) then
+            call draw_faded()
+            return
+        end if
         select case (it%kind)
         case (ITEM_TEXT)
             if (editing) then
@@ -559,6 +571,29 @@ contains
                 call canvas_rect(x0 + box(1), y0 + box(2), box(3) - box(1), box(4) - box(2), ui_rgba(220, 220, 220))
             end if
         end select
+    contains
+        subroutine draw_faded()
+            !! The item a times as opaque (a picture as a faded sprite).
+            real :: uv(2, 4, 1)
+            select case (it%kind)
+            case (ITEM_TEXT)
+                call canvas_run(x0 + it%x, y0 + it%y, it%text, it%size, it%family, rgba=colour(it%color, it%opacity * a), &
+                    bold=it%bold, italic=it%italic, underline=it%underline, strike=it%strike, kern=it%kern, &
+                    scale=it%scale, glyph=it%glyph, turn=it%turn)
+            case (ITEM_RECT)
+                call canvas_rect(x0 + it%x, y0 + it%y, it%w, it%h, colour(it%color, it%opacity * a))
+            case (ITEM_PATH)
+                call draw_path(it, x0, y0, a)
+            case (ITEM_IMAGE)
+                call ensure_picture(self, it%image)
+                if (.not. self%pictures(it%image)%ok) return
+                uv(:, :, 1) = reshape([it%crop(1), it%crop(2), 1.0 - it%crop(3), it%crop(2), 1.0 - it%crop(3), &
+                    1.0 - it%crop(4), it%crop(1), 1.0 - it%crop(4)], [2, 4])
+                call canvas_texture(key, 1, self%pictures(it%image)%rgba)
+                call canvas_sprites(key // "-faded", key, turned_quad(x0 + it%x, y0 + it%y, it%w, it%h, &
+                    real(it%turn)), uv, alpha=[a])
+            end select
+        end subroutine draw_faded
     end subroutine draw_item
 
     function turned_quad(x, y, w, h, degrees) result(q)
@@ -576,14 +611,84 @@ contains
         end do
     end function turned_quad
 
-    subroutine draw_path(it, x0, y0)
+    function page_item(look, it, c) result(r)
+        !! Item it as `look` changes it: scaled and turned about c, then
+        !! moved. A turned rectangle becomes a path.
+        type(look_t), intent(in) :: look
+        type(item_t), intent(in) :: it
+        real, intent(in) :: c(2)
+        type(item_t) :: r
+        real :: ca, sa, q(2), corners(2, 4)
+        integer :: k
+        r = it
+        if (look%dx == 0.0 .and. look%dy == 0.0 .and. look%sx == 1.0 .and. look%sy == 1.0 .and. &
+            look%turn == 0.0) return
+        ca = cos(look%turn * acos(-1.0) / 180.0)
+        sa = sin(look%turn * acos(-1.0) / 180.0)
+        select case (it%kind)
+        case (ITEM_TEXT)
+            q = place([it%x, it%y])
+            r%x = q(1)
+            r%y = q(2)
+            r%size = it%size * look%sy
+            if (look%sy > 0.0) r%scale = it%scale * look%sx / look%sy
+            r%turn = modulo(it%turn + nint(look%turn), 360)
+        case (ITEM_RECT)
+            if (look%turn == 0.0) then
+                q = place([it%x, it%y])
+                r%x = q(1)
+                r%y = q(2)
+                r%w = it%w * look%sx
+                r%h = it%h * look%sy
+            else
+                corners = reshape([it%x, it%y, it%x + it%w, it%y, it%x + it%w, it%y + it%h, it%x, it%y + it%h], [2, 4])
+                do k = 1, 4
+                    corners(:, k) = place(corners(:, k))
+                end do
+                r%kind = ITEM_PATH
+                r%pts = corners
+                r%starts = [1]
+                r%shut = [.true.]
+                r%line = -1
+            end if
+        case (ITEM_PATH)
+            if (allocated(r%pts)) then
+                do k = 1, size(r%pts, 2)
+                    r%pts(:, k) = place(it%pts(:, k))
+                end do
+                r%line_w = it%line_w * sqrt(abs(look%sx * look%sy))
+            end if
+        case (ITEM_IMAGE)
+            q = place([it%x + 0.5 * it%w, it%y + 0.5 * it%h])
+            r%w = it%w * abs(look%sx)
+            r%h = it%h * abs(look%sy)
+            r%x = q(1) - 0.5 * r%w
+            r%y = q(2) - 0.5 * r%h
+            r%turn = modulo(it%turn + nint(look%turn), 360)
+        end select
+    contains
+        function place(xy) result(z)
+            real, intent(in) :: xy(2)
+            real :: z(2), u, v
+            u = (xy(1) - c(1)) * look%sx
+            v = (xy(2) - c(2)) * look%sy
+            z = [c(1) + ca * u - sa * v + look%dx, c(2) + sa * u + ca * v + look%dy]
+        end function place
+    end function page_item
+
+    subroutine draw_path(it, x0, y0, fade)
         !! A path item: its subpaths filled together (even-odd, each joined
-        !! back to the first point so holes stay holes), then each stroked.
+        !! back to the first point so holes stay holes), then each stroked;
+        !! `fade` times as opaque.
         type(item_t), intent(in) :: it
         real, intent(in) :: x0, y0
+        real, intent(in), optional :: fade
         real, allocatable :: ring(:, :)
         integer :: j, a, b
+        real :: f
         integer(int32), parameter :: NONE = 0
+        f = 1.0
+        if (present(fade)) f = fade
         if (.not. allocated(it%pts)) return
         if (it%color >= 0) then
             allocate (ring(2, 0))
@@ -596,7 +701,7 @@ contains
             end do
             ring(1, :) = ring(1, :) + x0
             ring(2, :) = ring(2, :) + y0
-            call canvas_path(ring, colour(it%color, it%opacity), NONE)
+            call canvas_path(ring, colour(it%color, it%opacity * f), NONE)
         end if
         if (it%line < 0) return
         do j = 1, size(it%starts)
@@ -607,7 +712,7 @@ contains
             ring = it%pts(:, a:b)
             ring(1, :) = ring(1, :) + x0
             ring(2, :) = ring(2, :) + y0
-            call canvas_path(ring, NONE, colour(it%line), width=max(0.5, it%line_w), closed=it%shut(j))
+            call canvas_path(ring, NONE, colour(it%line, f), width=max(0.5, it%line_w), closed=it%shut(j))
         end do
     end subroutine draw_path
 
@@ -623,7 +728,7 @@ contains
         type(canvas_events_t) :: ev
         real :: aw, ah, pw, ph
         integer :: i, n
-        character(len=16) :: key
+        character(len=32) :: key
         type(status_t) :: st
         if (ui_key_pressed(KEY_ESCAPE)) call self%run("show.end", st)
         if (ui_key_pressed(KEY_SPACE) .or. ui_key_pressed(KEY_ENTER) .or. ui_key_pressed(KEY_ARROW_RIGHT) .or. &
@@ -653,6 +758,7 @@ contains
             call draw_transition()
         end if
         call canvas_end(view)
+        call advance()
         ! a click on a video or sound plays it; any other click goes on
         if (ev%clicked .and. self%show_page <= n) then
             if (media_hit(ev%x, ev%y) > 0) then
@@ -664,6 +770,36 @@ contains
         if (ev%wheel > 0.0) call self%run("show.previous", st)
         call follow_media()
     contains
+        subroutine advance()
+            !! A slide timed to go on does so once its time has passed and
+            !! its effects have ended; its earlier clicks go on as their
+            !! effects end.
+            integer :: e, ends, p
+            double precision :: now
+            p = self%show_page
+            if (.not. self%showing .or. p > n .or. self%show_start < 0.0d0) return
+            if (self%show%pages(p)%advance_ms < 0) return
+            ends = 0
+            if (allocated(self%show%pages(p)%effects)) then
+                do e = 1, size(self%show%pages(p)%effects)
+                    if (self%show%pages(p)%effects(e)%step == self%show%pages(p)%step) &
+                        ends = max(ends, effect_end(self%show%pages(p)%effects(e)))
+                end do
+            end if
+            ! the slide's own time counts after its last click
+            if (p == n) then
+                ends = max(ends, self%show%pages(p)%advance_ms)
+            else if (self%show%pages(p + 1)%slide /= self%show%pages(p)%slide) then
+                ends = max(ends, self%show%pages(p)%advance_ms)
+            end if
+            now = ui_time()
+            if ((now - self%show_start) * 1000.0d0 >= ends) then
+                call self%run("show.next", st)
+            else
+                call ui_request_frame()
+            end if
+        end subroutine advance
+
         integer function media_hit(x, y) result(j)
             !! The media item on the shown page under (x, y), 0 for none.
             real, intent(in) :: x, y
@@ -714,61 +850,289 @@ contains
         end subroutine follow_media
 
         subroutine draw_transition()
-            !! The shown page, coming on by its transition while that runs:
-            !! pushed in from the right for the moving kinds, else through
-            !! black (the old page fading out, then the new one in).
-            real :: t
+            !! The shown page, coming on by its transition while that runs,
+            !! as presentation programs draw them: moving in or out (push,
+            !! cover, pull), revealed (wipe, split, blinds, box), zooming,
+            !! or fading, through black where the slide says so.
+            real :: t, e
             integer :: from
-            character(len=16) :: kind
+            character(len=16) :: kind, dir
+            type(look_t) :: old, new
             from = self%show_from
             kind = self%show%pages(self%show_page)%transition
+            dir = self%show%pages(self%show_page)%transition_dir
             t = 1.0
-            if (from >= 1 .and. from <= n .and. kind /= "" .and. kind /= "cut" .and. &
-                self%show%pages(self%show_page)%transition_ms > 0) &
+            if (from >= 1 .and. from <= n .and. kind /= "" .and. self%show%pages(self%show_page)%transition_ms > 0) &
                 t = real((ui_time() - self%show_since) * 1000.0d0 / self%show%pages(self%show_page)%transition_ms)
             if (t >= 1.0) then
                 self%show_from = 0
-                call draw_page(self%show_page, 0.0)
+                call draw_page(self%show_page, look_t())
                 return
             end if
             call ui_request_frame()
+            t = max(0.0, t)
+            ! moving pages start and stop gently
+            e = t * t * (3.0 - 2.0 * t)
+            if (self%show%pages(self%show_page)%through_black .or. kind == "reveal") then
+                call through(ui_rgba(0, 0, 0), t, from)
+                return
+            end if
             select case (kind)
-            case ("push", "pull", "cover", "wipe", "split", "randomBar", "strips", "comb", "pan", "ferris", &
-                "conveyor", "gallery", "flythrough", "switch", "reveal")
-                call draw_page(from, -t * pw)
-                call draw_page(self%show_page, (1.0 - t) * pw)
-            case default
-                if (t < 0.5) then
-                    call draw_page(from, 0.0)
-                    call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(0, 0, 0, nint(255 * 2 * t)))
+            case ("cut")
+                call draw_page(self%show_page, look_t())
+            case ("push", "ferris", "gallery", "conveyor", "pan", "switch", "flip", "prism", "vortex")
+                call along(dir, e, old%dx, old%dy, new%dx, new%dy)
+                call draw_page(from, old)
+                call draw_page(self%show_page, new)
+            case ("cover")
+                call along(dir, e, old%dx, old%dy, new%dx, new%dy)
+                call draw_page(from, look_t())
+                call draw_page(self%show_page, new)
+            case ("pull")
+                call along(dir, e, old%dx, old%dy, new%dx, new%dy)
+                call draw_page(self%show_page, look_t())
+                call draw_page(from, old)
+            case ("wipe")
+                call draw_page(from, look_t())
+                new%filter = "wipe(" // trim(side(dir, "left")) // ")"
+                new%progress = t
+                call draw_page(self%show_page, new)
+            case ("split", "doors", "window")
+                call draw_page(from, look_t())
+                if (kind /= "split") dir = "vert-out"
+                select case (dir)
+                case ("vert-in"); new%filter = "barn(inVertical)"
+                case ("vert-out", "vert-"); new%filter = "barn(outVertical)"
+                case ("horz-in", "-in"); new%filter = "barn(inHorizontal)"
+                case default; new%filter = "barn(outHorizontal)"
+                end select
+                new%progress = t
+                call draw_page(self%show_page, new)
+            case ("blinds", "checker", "comb")
+                call draw_page(from, look_t())
+                new%filter = merge("blinds(vertical)  ", "blinds(horizontal)", dir == "vert")
+                new%progress = t
+                call draw_page(self%show_page, new)
+            case ("circle", "diamond", "plus", "zoom", "flythrough", "warp", "newsflash")
+                call draw_page(from, look_t())
+                if (kind == "circle" .or. kind == "diamond" .or. kind == "plus") then
+                    new%filter = "box(out)"
+                    new%progress = t
                 else
-                    call draw_page(self%show_page, 0.0)
-                    call canvas_rect(0.0, 0.0, pw, ph, ui_rgba(0, 0, 0, nint(255 * 2 * (1.0 - t))))
+                    new%sx = 0.3 + 0.7 * e
+                    new%sy = new%sx
+                    new%alpha = t
+                    if (kind == "newsflash") new%turn = 720.0 * (1.0 - e)
                 end if
+                call draw_page(self%show_page, new)
+            case ("flash")
+                call through(ui_rgba(255, 255, 255), t, from)
+            case default
+                ! fade and the rest: the new slide fading in over the old
+                call draw_page(from, look_t())
+                new%alpha = t
+                call draw_page(self%show_page, new)
             end select
         end subroutine draw_transition
 
-        subroutine draw_page(p, dx)
-            !! Show page p moved right by dx.
+        subroutine through(c, t, from)
+            !! The old page `from` fading into colour c, then the new
+            !! out of it, at t of the transition.
+            integer(int32), intent(in) :: c
+            real, intent(in) :: t
+            integer, intent(in) :: from
+            integer(int32) :: veil
+            if (t < 0.5) then
+                call draw_page(from, look_t())
+                veil = ior(iand(c, int(z'00FFFFFF', int32)), ishft(int(nint(255 * 2 * t), int32), 24))
+            else
+                call draw_page(self%show_page, look_t())
+                veil = ior(iand(c, int(z'00FFFFFF', int32)), ishft(int(nint(255 * 2 * (1.0 - t)), int32), 24))
+            end if
+            call canvas_rect(0.0, 0.0, pw, ph, veil)
+        end subroutine through
+
+        subroutine along(dir, e, ox, oy, nx, ny)
+            !! Where the old and new pages are at e of a move towards
+            !! `dir` (l, r, u, d and the corners lu, ru, ld, rd; l
+            !! by default): the new comes in from the other side.
+            character(*), intent(in) :: dir
+            real, intent(in) :: e
+            real, intent(out) :: ox, oy, nx, ny
+            real :: ux, uy
+            ux = -1.0
+            uy = 0.0
+            if (index(dir, "r") > 0) ux = 1.0
+            if (index(dir, "u") > 0 .or. index(dir, "d") > 0) then
+                if (index(dir, "l") == 0 .and. index(dir, "r") == 0) ux = 0.0
+                uy = merge(-1.0, 1.0, index(dir, "u") > 0)
+            end if
+            ox = ux * e * pw
+            oy = uy * e * ph
+            nx = -ux * (1.0 - e) * pw
+            ny = -uy * (1.0 - e) * ph
+        end subroutine along
+
+        function side(dir, default) result(w)
+            !! A wipe's filter direction for a transition's: l moves
+            !! left (from the right), r right, u up, d down.
+            character(*), intent(in) :: dir, default
+            character(len=:), allocatable :: w
+            select case (dir)
+            case ("r"); w = "right"
+            case ("u"); w = "up"
+            case ("d"); w = "down"
+            case ("l"); w = "left"
+            case default; w = default
+            end select
+        end function side
+
+        recursive subroutine draw_page(p, whole, pass)
+            !! Show page p, as a whole changed by `whole` (moved, scaled
+            !! and turned about its centre, faded, revealed by a filter), its
+            !! shapes as their animation effects have them now. `pass`
+            !! tells apart the drawings of one page in a frame.
             integer, intent(in) :: p
-            real, intent(in) :: dx
-            integer :: j
-            call canvas_rect(dx, 0.0, pw, ph, ui_rgba(255, 255, 255))
+            type(look_t), intent(in) :: whole
+            integer, intent(in), optional :: pass
+            integer :: again
+            real :: rects(4, 6), t
+            integer :: j, k, nr
+            type(look_t) :: look
+            type(item_t) :: it
+            logical :: running
+            again = 0
+            if (present(pass)) again = pass
+            if (whole%filter /= "") then
+                call filter_rects(trim(whole%filter), whole%progress, [0.0, 0.0, pw, ph], rects, nr)
+                do k = 1, nr
+                    if (rects(3, k) <= 0.0 .or. rects(4, k) <= 0.0) cycle
+                    call canvas_clip(rects(1, k), rects(2, k), rects(3, k), rects(4, k))
+                    call draw_page(p, look_t(alpha=whole%alpha), k)
+                    call canvas_unclip()
+                end do
+                return
+            end if
+            t = huge(1.0)
+            if (self%show_start >= 0.0d0 .and. p == self%show_page) &
+                t = real((ui_time() - self%show_start) * 1000.0d0)
+            running = .false.
+            it = page_item(whole, item_t(kind=ITEM_RECT, x=0.0, y=0.0, w=pw, h=ph, color=int(z'FFFFFF')), &
+                [0.5 * pw, 0.5 * ph])
+            call draw_item(self, it, 0.0, 0.0, "", .false., fade=whole%alpha)
             do j = 1, self%show%n_items
                 if (self%show%items(j)%page /= p) cycle
-                write (key, '(a, i0)') "show", j
+                write (key, '(a, i0, a, i0)') "show", j, "-", again
+                look = shape_look(p, j, t, running)
+                if (.not. look%shown .or. look%alpha <= 0.0) cycle
                 ! a playing video's current picture over its poster
                 if (self%player%on .and. self%player%video .and. self%player%item == j .and. &
                     self%player%frame > 0) then
-                    associate (it => self%show%items(j))
+                    associate (v => self%show%items(j))
                         call canvas_image("show-video", nint(self%player%shown_at * 1000.0) + self%player%frame, &
-                            self%player%shown(:, :, self%player%frame), dx + it%x, it%y, it%w, it%h)
+                            self%player%shown(:, :, self%player%frame), whole%dx + v%x, whole%dy + v%y, v%w, v%h)
                     end associate
                     cycle
                 end if
-                call draw_item(self, self%show%items(j), dx, 0.0, trim(key), .false.)
+                it = page_item(look, self%show%items(j), pivot(p, j))
+                it = page_item(whole, it, [0.5 * pw, 0.5 * ph])
+                if (look%filter /= "") then
+                    call filter_rects(trim(look%filter), look%progress, frame_of(p, j) + &
+                        [look%dx, look%dy, 0.0, 0.0], rects, nr)
+                    do k = 1, nr
+                        if (rects(3, k) <= 0.0 .or. rects(4, k) <= 0.0) cycle
+                        call canvas_clip(whole%dx + rects(1, k), whole%dy + rects(2, k), rects(3, k), rects(4, k))
+                        write (key, '(a, i0, a, i0, a, i0)') "show", j, "-", again, "-", k
+                        call draw_item(self, it, 0.0, 0.0, trim(key), .false., fade=look%alpha * whole%alpha)
+                        call canvas_unclip()
+                    end do
+                else
+                    call draw_item(self, it, 0.0, 0.0, trim(key), .false., fade=look%alpha * whole%alpha)
+                end if
             end do
+            if (running) call ui_request_frame()
         end subroutine draw_page
+
+        function shape_look(p, j, t, running) result(look)
+            !! How show item j on page p looks t ms after the page's effects
+            !! began: the effects of earlier clicks as they ended (emphasis
+            !! and motion held), those of this click as they run. An item a
+            !! click removes shows only while its exit plays.
+            integer, intent(in) :: p, j
+            real, intent(in) :: t
+            logical, intent(inout) :: running
+            type(look_t) :: look
+            integer :: e
+            logical :: leaving, exits
+            look = look_t()
+            associate (pg => self%show%pages(p), it => self%show%items(j))
+                leaving = it%leave > 0 .and. it%leave == pg%step .and. pg%step > 0
+                exits = .false.
+                if (it%shape > 0 .and. allocated(pg%effects)) then
+                    do e = 1, size(pg%effects)
+                        associate (fx => pg%effects(e))
+                            if (fx%shape /= it%shape .or. fx%step > pg%step) cycle
+                            if (fx%para_first > 0 .and. (it%para < fx%para_first .or. it%para > fx%para_last)) cycle
+                            if (fx%step < pg%step) then
+                                if (fx%class == "emph" .or. fx%class == "path") &
+                                    call effect_look(fx, huge(1.0), frame_of(p, j), pw, ph, look)
+                                cycle
+                            end if
+                            if (fx%class == "exit") exits = .true.
+                            call effect_look(fx, t, frame_of(p, j), pw, ph, look)
+                            if (t < real(effect_end(fx))) running = .true.
+                        end associate
+                    end do
+                end if
+                if (leaving .and. .not. exits) look%shown = .false.
+            end associate
+        end function shape_look
+
+        function frame_of(p, j) result(box)
+            !! The frame an effect moves item j of page p in: its shape's,
+            !! or for text built by paragraph the box of those paragraphs.
+            integer, intent(in) :: p, j
+            real :: box(4), lo(2), hi(2)
+            integer :: k
+            associate (it => self%show%items(j))
+                box = [it%x, it%y - it%size, max(it%w, 1.0), max(it%h, it%size)]
+                if (it%shape < 1 .or. .not. allocated(self%show%boxes)) return
+                if (it%shape > size(self%show%boxes, 2)) return
+                box = self%show%boxes(:, it%shape)
+                if (it%para <= 0 .or. .not. by_paragraph(p, it%shape, it%para)) return
+                lo = huge(1.0)
+                hi = -huge(1.0)
+                do k = 1, self%show%n_items
+                    associate (o => self%show%items(k))
+                        if (o%page /= p .or. o%shape /= it%shape .or. o%para /= it%para .or. o%kind /= ITEM_TEXT) cycle
+                        lo = min(lo, [o%x, o%y - 0.8 * o%size])
+                        hi = max(hi, [o%x + o%w, o%y + 0.25 * o%size])
+                    end associate
+                end do
+                if (hi(1) > lo(1)) box = [lo(1), lo(2), hi(1) - lo(1), hi(2) - lo(2)]
+            end associate
+        end function frame_of
+
+        logical function by_paragraph(p, shape, para)
+            !! Whether an effect of page p builds paragraph `para` of `shape`.
+            integer, intent(in) :: p, shape, para
+            integer :: e
+            by_paragraph = .false.
+            if (.not. allocated(self%show%pages(p)%effects)) return
+            do e = 1, size(self%show%pages(p)%effects)
+                associate (fx => self%show%pages(p)%effects(e))
+                    if (fx%shape == shape .and. fx%para_first > 0 .and. para >= fx%para_first .and. &
+                        para <= fx%para_last) by_paragraph = .true.
+                end associate
+            end do
+        end function by_paragraph
+
+        function pivot(p, j) result(c)
+            integer, intent(in) :: p, j
+            real :: c(2), box(4)
+            box = frame_of(p, j)
+            c = [box(1) + 0.5 * box(3), box(2) + 0.5 * box(4)]
+        end function pivot
     end subroutine show_view
 
     subroutine page_menu(self)
@@ -1049,25 +1413,43 @@ contains
         case ("view.slideshow", "view.slideshow_here")
             ! from the first slide or the one in view, each click of its
             ! builds a page
-            self%show = layout_builds(self%lay)
+            self%show = layout_builds(self%lay, leaving=.true.)
+            self%show_from = 0
+            self%show_since = ui_time()
+            self%show_start = self%show_since
             self%show_page = 1
             if (id == "view.slideshow_here") self%show_page = 1 + &
                 sum(self%lay%pages(:min(self%pv%page, size(self%lay%pages)) - 1)%steps + 1, &
                 .not. self%lay%pages(:min(self%pv%page, size(self%lay%pages)) - 1)%hidden)
             self%showing = size(self%show%pages) > 0
         case ("show.next")
-            ! past the last page the black end page, then the end
+            ! past the last page the black end page (or the first again in
+            ! a show that loops), then the end; the page's effects start
+            ! once its transition is over
             self%show_from = self%show_page
             self%show_since = ui_time()
             self%show_page = self%show_page + 1
+            if (self%show_page > size(self%show%pages) .and. self%show%loop) self%show_page = 1
             if (self%show_page > size(self%show%pages) + 1) self%showing = .false.
+            self%show_start = self%show_since
+            if (self%show_page <= size(self%show%pages)) then
+                if (self%show%pages(self%show_page)%transition /= "") self%show_start = self%show_since + &
+                    self%show%pages(self%show_page)%transition_ms / 1000.0d0
+            end if
         case ("show.previous")
+            ! back a click: the page as its effects left it
             self%show_from = 0
             self%show_page = max(1, min(self%show_page, size(self%show%pages) + 1) - 1)
+            self%show_start = -1.0d0
         case ("show.first")
+            self%show_from = 0
             self%show_page = 1
+            self%show_since = ui_time()
+            self%show_start = self%show_since
         case ("show.last")
+            self%show_from = 0
             self%show_page = size(self%show%pages)
+            self%show_start = -1.0d0
         case ("show.end")
             self%showing = .false.
         case ("view.actual_size")
@@ -1283,7 +1665,7 @@ contains
         ! running show shows the edit at once
         if (self%slides .or. self%odp) then
             if (self%showing) then
-                self%show = layout_builds(self%lay)
+                self%show = layout_builds(self%lay, leaving=.true.)
                 self%show_page = min(self%show_page, size(self%show%pages) + 1)
             end if
             return

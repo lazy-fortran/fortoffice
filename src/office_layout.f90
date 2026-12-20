@@ -8,6 +8,7 @@ module office_layout
     !! starts from. Units are points, y grows downwards from the page's top.
     use fortdoc, only: PATH_MOVE, PATH_LINE, PATH_CUBIC, PATH_CLOSE, PATH_FILL_NONE, PATH_FILL_DARKEN, &
         PATH_FILL_DARKEN_LESS, PATH_FILL_LIGHTEN, PATH_FILL_LIGHTEN_LESS
+    use fortdoc, only: effect_t
     use fortdoc, only: shape_t, gradient_t, slide_t, PATH_FILL_NORM, SHAPE_PICTURE, SHAPE_CHART, SHAPE_LINE, SHAPE_TABLE, SHAPE_GROUP, ANCHOR_MIDDLE, ANCHOR_BOTTOM, sheet_t, HALIGN_GENERAL, &
         HALIGN_LEFT, HALIGN_CENTER, HALIGN_RIGHT, CELL_NUMBER, CELL_STRING, CELL_BOOL, CELL_ERROR
     use fortooxml, only: document_t, section_t, rprops_t, table_t, row_t, border_t, UNSET, RUN_TEXT, &
@@ -51,6 +52,9 @@ module office_layout
         ! on a slide: the click that shows it and the one that removes it
         ! (0: shown from the start, never removed)
         integer :: appear = 0, leave = 0
+        ! on a slide: the shape it belongs to (the outermost group's), whose
+        ! animation effects move it
+        integer :: shape = 0
         ! a path: its points in points on the page, the first point of each
         ! of its subpaths and whether that one is closed; filled in `color`
         ! (-1 none), stroked in `line` (-1 none) `line_w` points wide
@@ -84,12 +88,24 @@ module office_layout
         ! many milliseconds
         character(len=16) :: transition = ""
         integer :: transition_ms = 0
+        ! a slide: its index, the click of its builds the page shows, the
+        ! transition's direction and whether it goes through black, after
+        ! how many ms a show goes on by itself (-1 on a click only) and the
+        ! slide's animation effects
+        integer :: slide = 0, step = 0, advance_ms = -1
+        character(len=16) :: transition_dir = ""
+        logical :: through_black = .false.
+        type(effect_t), allocatable :: effects(:)
     end type page_t
 
     type, public :: layout_t
         type(page_t), allocatable :: pages(:)
         type(item_t), allocatable :: items(:)
         integer :: n_items = 0
+        ! a presentation: each shape's frame (x, y, width, height in points)
+        ! and whether its show starts again after the last slide
+        real, allocatable :: boxes(:, :)
+        logical :: loop = .false.
         ! Image parts in order of first use; items refer to them by index.
         character(len=256), allocatable :: images(:)
         integer :: n_images = 0
@@ -1741,7 +1757,7 @@ contains
                 cr1 = col_start(pc + 1) - 1
                 rr0 = row_start(pr)
                 rr1 = row_start(pr + 1) - 1
-                L%pages = [L%pages, page_t(w=sh%page_w, h=sh%page_h, section=1, number=size(L%pages) + 1)]
+                call push_page(L%pages, page_t(w=sh%page_w, h=sh%page_h, section=1, number=size(L%pages) + 1))
                 page = size(L%pages)
                 x0 = sh%margins(1)
                 y0 = sh%margins(3)
@@ -2234,11 +2250,22 @@ contains
         w = real(d%slide_w) / 12700.0
         h = real(d%slide_h) / 12700.0
         m%powerpoint = .true.
+        L%loop = d%show_loop
+        allocate (L%boxes(4, d%n_shapes))
+        do k = 1, d%n_shapes
+            L%boxes(:, k) = real([d%shapes(k)%x, d%shapes(k)%y, d%shapes(k)%cx, d%shapes(k)%cy]) / 12700.0
+        end do
         if (allocated(d%slides)) then
             do k = 1, size(d%slides)
-                L%pages = [L%pages, page_t(w=w, h=h, section=1, first=.true., number=size(L%pages) + 1, &
+                call push_page(L%pages, page_t(w=w, h=h, section=1, first=.true., number=size(L%pages) + 1, &
                     steps=d%slides(k)%steps, hidden=d%slides(k)%hidden, transition=d%slides(k)%transition, &
-                    transition_ms=d%slides(k)%transition_ms)]
+                    transition_ms=d%slides(k)%transition_ms, slide=k, advance_ms=d%slides(k)%advance_ms, &
+                    transition_dir=d%slides(k)%transition_dir, through_black=d%slides(k)%through_black))
+                if (allocated(d%slides(k)%effects)) then
+                    L%pages(size(L%pages))%effects = d%slides(k)%effects
+                else
+                    allocate (L%pages(size(L%pages))%effects(0))
+                end if
                 f%page = size(L%pages)
                 f%page_w = w
                 f%page_h = h
@@ -2290,6 +2317,7 @@ contains
         call draw()
         ! the shape's items, and its paragraphs', shown and removed by builds
         do j = drawn, L%n_items
+            L%items(j)%shape = k
             L%items(j)%appear = d%shapes(k)%appear
             L%items(j)%leave = d%shapes(k)%leave
             if (L%items(j)%para > 0 .and. L%items(j)%para <= size(d%paras)) then
@@ -2624,15 +2652,36 @@ contains
         if (len(fx) > 0) fx = "#" // fx
     end function picture_fx
 
-    function layout_builds(L) result(B)
+    subroutine push_page(pages, pg)
+        !! pg after the pages (grown by moving, each copied by assignment, as
+        !! pages carry a slide's effects).
+        type(page_t), allocatable, intent(inout) :: pages(:)
+        type(page_t), intent(in) :: pg
+        type(page_t), allocatable :: grown(:)
+        integer :: k
+        allocate (grown(size(pages) + 1))
+        do k = 1, size(pages)
+            grown(k) = pages(k)
+        end do
+        grown(size(grown)) = pg
+        call move_alloc(grown, pages)
+    end subroutine push_page
+
+    function layout_builds(L, leaving) result(B)
         !! L as a slide show: each slide of builds as one page per step,
         !! step 0 as the slide opens, then one more after each click, each
         !! page with the items shown at that step; hidden slides left out.
-        !! Pages without builds stay as they are.
+        !! Pages without builds stay as they are. With `leaving` the items
+        !! a click removes stay on its page, for its exit effects to play.
         type(layout_t), intent(in) :: L
+        logical, intent(in), optional :: leaving
         type(layout_t) :: B
-        integer :: p, s, j, n
+        integer :: p, s, j, n, gone
         integer, allocatable :: first(:)
+        gone = 0
+        if (present(leaving)) then
+            if (leaving) gone = 1
+        end if
         B = L
         deallocate (B%pages)
         allocate (B%pages(0))
@@ -2643,8 +2692,9 @@ contains
             if (L%pages(p)%hidden) cycle
             first(p) = size(B%pages) + 1
             do s = 0, L%pages(p)%steps
-                B%pages = [B%pages, L%pages(p)]
+                call push_page(B%pages, L%pages(p))
                 B%pages(size(B%pages))%steps = 0
+                B%pages(size(B%pages))%step = s
                 ! only the slide comes on with its transition, not its builds
                 if (s > 0) B%pages(size(B%pages))%transition = ""
             end do
@@ -2664,7 +2714,7 @@ contains
             do s = 0, L%pages(p)%steps
                 if (L%pages(p)%steps > 0) then
                     if (L%items(j)%appear > s) cycle
-                    if (L%items(j)%leave > 0 .and. L%items(j)%leave <= s) cycle
+                    if (L%items(j)%leave > 0 .and. L%items(j)%leave + gone <= s) cycle
                 end if
                 B%n_items = B%n_items + 1
                 B%items(B%n_items) = L%items(j)

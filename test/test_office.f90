@@ -1434,6 +1434,18 @@ contains
         call check(text_shadow > 0 .and. text > text_shadow, "a text's shadow drawn before it")
         if (text_shadow > 0 .and. text > 0) call check(abs(lay%items(text_shadow)%y - lay%items(text)%y - 2.0) &
             < 1.0e-3 .and. lay%items(text_shadow)%run == 0, "2 pt below it and no run of its own")
+        ! the same text turned a quarter clockwise reads down the box's right side
+        d%shapes(sh)%text_turn = 90
+        d%shapes(sh)%shadow = shadow_t()
+        d%runs(r)%rp%shadow = -1
+        call layout_slides(d, m, lay)
+        text = 0
+        do i = 1, lay%n_items
+            if (lay%items(i)%kind == ITEM_TEXT .and. lay%items(i)%text == "lit") text = i
+        end do
+        call check(text > 0, "turned text laid out")
+        if (text > 0) call check(lay%items(text)%turn == 90 .and. lay%items(text)%x > 108.0 .and. &
+            lay%items(text)%x <= 144.0 .and. lay%items(text)%y < 90.0, "turned text along the box's right edge, from its top")
     end subroutine check_shadows
 
     subroutine check_slide_gradients()

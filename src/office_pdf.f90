@@ -8,7 +8,7 @@ module office_pdf
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, str_to_bytes
     use fortdoc, only: document_t
-    use fortpdf, only: pdf_move_to, pdf_line_to, pdf_close_path, pdf_fill, pdf_stroke, pdf_opacity
+    use fortpdf, only: pdf_move_to, pdf_line_to, pdf_close_path, pdf_fill, pdf_stroke, pdf_opacity, pdf_turn
     use fortpdf, only: pdf_t, pdf_page, pdf_rect, pdf_text, pdf_font_file, pdf_image_rgba, &
         pdf_image_jpeg, pdf_draw_image, pdf_save, pdf_restore, pdf_clip_rect, pdf_write
     use fortimg, only: image_t, image_decode, image_convert
@@ -59,12 +59,14 @@ contains
             do while (i > 0)
                 select case (L%items(i)%kind)
                 case (ITEM_TEXT)
-                    if (L%items(i)%opacity < 1.0) then
+                    if (L%items(i)%opacity < 1.0 .or. L%items(i)%turn /= 0) then
                         call pdf_save(pdf)
-                        call pdf_opacity(pdf, L%items(i)%opacity)
+                        if (L%items(i)%opacity < 1.0) call pdf_opacity(pdf, L%items(i)%opacity)
+                        if (L%items(i)%turn /= 0) call pdf_turn(pdf, L%items(i)%x, L%items(i)%y, &
+                            real(L%items(i)%turn))
                     end if
                     call text_item(i)
-                    if (L%items(i)%opacity < 1.0) call pdf_restore(pdf)
+                    if (L%items(i)%opacity < 1.0 .or. L%items(i)%turn /= 0) call pdf_restore(pdf)
                 case (ITEM_RECT)
                     if (L%items(i)%opacity < 1.0) then
                         call pdf_save(pdf)

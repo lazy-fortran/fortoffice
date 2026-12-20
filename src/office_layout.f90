@@ -2164,6 +2164,14 @@ contains
                 case default; align = HALIGN_LEFT
                 end select
             end if
+            ! a number in the General format that does not fit is shown with
+            ! fewer decimals, then in scientific notation, as Excel does
+            if (sh%cells(j)%kind == CELL_NUMBER .and. tw_ > w - 2 * pad .and. owner(r, c) == 0 .and. &
+                lower_ascii(trim(d%cell_styles(st2)%num_fmt)) == "general") then
+                text = general_fit(m, sh%cells(j)%value, sh%cells(j)%text, w - 2 * pad, family, rp%bold == 1, &
+                    rp%italic == 1, size)
+                tw_ = m%advance(family, rp%bold == 1, rp%italic == 1, size, text)
+            end if
             ! a number that does not fit shows ###
             if (sh%cells(j)%kind == CELL_NUMBER .and. tw_ > w - 2 * pad .and. owner(r, c) == 0) then
                 text = repeat("#", max(1, int((w - 2 * pad) / max(0.1, m%advance(family, .false., .false., size, "#")))))
@@ -3426,6 +3434,87 @@ contains
         b = iachar(c)
         is_letter = (b >= 65 .and. b <= 90) .or. (b >= 97 .and. b <= 122) .or. b >= 128
     end function is_letter
+
+    function general_fit(m, v, shown, room, family_now, bold_now, italic_now, size_now) result(t)
+        !! v in the General format at most `room` points wide: rounded to
+        !! fewer decimals, else as 1.2E+07, with the decimal mark `shown`
+        !! uses; unchanged where nothing fits (then ### shows).
+        class(measurer_t), intent(inout) :: m
+        real(8), intent(in) :: v
+        character(*), intent(in) :: shown, family_now
+        real, intent(in) :: room, size_now
+        logical, intent(in) :: bold_now, italic_now
+        character(len=:), allocatable :: t
+        character(len=40) :: b
+        character(len=1) :: mark
+        integer :: k, e
+        mark = "."
+        if (index(shown, ",") > 0 .and. index(shown, ".") == 0) mark = ","
+        t = shown
+        do k = 9, 0, -1
+            if (abs(v) >= 1.0d11) exit
+            write (b, '(f0.' // itoa_k(k) // ')') v
+            b = adjustl(b)
+            ! trailing zeros and a bare point go, as General shows
+            if (k > 0) then
+                do while (len_trim(b) > 1 .and. b(len_trim(b):len_trim(b)) == "0")
+                    b(len_trim(b):len_trim(b)) = " "
+                end do
+                if (b(len_trim(b):len_trim(b)) == ".") b(len_trim(b):len_trim(b)) = " "
+            end if
+            if (b(1:1) == ".") b = "0" // b
+            if (b(1:2) == "-.") b = "-0" // b(2:)
+            if (fits(trim(b))) then
+                t = with_mark(trim(b))
+                return
+            end if
+        end do
+        do k = 5, 0, -1
+            if (v == 0.0d0) exit
+            e = floor(log10(abs(v)))
+            write (b, '(f0.' // itoa_k(k) // ')') v / 10.0d0**e
+            b = adjustl(b)
+            if (b(1:1) == ".") b = "0" // b
+            if (b(1:2) == "-.") b = "-0" // b(2:)
+            b = trim(b) // "E" // merge("+", "-", e >= 0) // itoa_k2(abs(e))
+            if (fits(trim(b))) then
+                t = with_mark(trim(b))
+                return
+            end if
+        end do
+    contains
+        logical function fits(x)
+            character(*), intent(in) :: x
+            fits = m%advance(family_now, bold_now, italic_now, size_now, with_mark(x)) <= room
+        end function fits
+
+        function with_mark(x) result(z)
+            character(*), intent(in) :: x
+            character(len=:), allocatable :: z
+            integer :: q
+            z = x
+            if (mark == ".") return
+            q = index(z, ".")
+            if (q > 0) z(q:q) = ","
+        end function with_mark
+    end function general_fit
+
+    function itoa_k(n) result(s2)
+        integer, intent(in) :: n
+        character(len=:), allocatable :: s2
+        character(len=12) :: b2
+        write (b2, '(i0)') n
+        s2 = trim(b2)
+    end function itoa_k
+
+    function itoa_k2(n) result(s2)
+        !! An exponent of at least two digits.
+        integer, intent(in) :: n
+        character(len=:), allocatable :: s2
+        character(len=12) :: b2
+        write (b2, '(i2.2)') n
+        s2 = trim(b2)
+    end function itoa_k2
 
     pure function lower_ascii(s) result(t)
         character(*), intent(in) :: s

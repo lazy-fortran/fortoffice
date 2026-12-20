@@ -123,6 +123,7 @@ program test_office
     call check_slide_table_rows()
     call check_slide_typing()
     call check_typing_undo()
+    call check_shape_drag()
     call check_slide_equation_lines()
     call check_stand_in_width()
     call check_media_player()
@@ -1768,6 +1769,78 @@ contains
         call k%run("edit.undo", st)
         call check(doc_para_text(k%doc, 1) == "xe", "typing elsewhere is a step of its own")
     end subroutine check_typing_undo
+
+    subroutine check_shape_drag()
+        !! A rectangle without text on a slide, in the window: chosen by a
+        !! press on it, dragged 30 pt to the right, and deleted with Delete.
+        use iso_fortran_env, only: int64
+        use fortui, only: ui_init, ui_shutdown, KEY_DELETE
+        use fortui_backend_headless, only: headless_backend_t
+        use fortui_testing, only: ui_inject_pointer, ui_inject_key, ui_node_rect
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(status_t) :: st
+        type(docx_kind_t) :: k
+        integer :: stat, n0
+        real :: cx, cy, cw, ch, wx, wy
+        integer(int64) :: x0
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="1270000" y="1270000"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect">' // &
+            '<a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr></p:sp>' // &
+            '</p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/box.pptx", bytes, st)
+        call ui_init(headless_backend_t(), 800, 700, "shape drag", stat=stat)
+        call k%open(dir // "/box.pptx", st)
+        call check(st%ok(), "a deck with a box opens in the window")
+        if (.not. st%ok()) return
+        call view_frames(k)
+        call check(ui_node_rect("pages", cx, cy, cw, ch), "the page view")
+        n0 = size(k%doc%slides(1)%shapes)
+        x0 = k%doc%shapes(k%doc%slides(1)%shapes(1))%x
+        ! the box's middle, 150 pt from the slide's corner, and 30 pt right of it
+        call to_window(k, cx, cy, 150.0, 150.0, wx, wy)
+        call ui_inject_pointer(wx, wy, .true.)
+        call view_frames(k)
+        call to_window(k, cx, cy, 180.0, 150.0, wx, wy)
+        call ui_inject_pointer(wx, wy, .true.)
+        call view_frames(k)
+        call ui_inject_pointer(wx, wy, .false.)
+        call view_frames(k)
+        call check(abs(k%doc%shapes(k%doc%slides(1)%shapes(1))%x - (x0 + 30 * 12700)) < 12700, &
+            "a box dragged 30 pt to the right")
+        call ui_inject_key(KEY_DELETE)
+        call view_frames(k)
+        call check(size(k%doc%slides(1)%shapes) == n0 - 1, "and deleted with Delete")
+        call ui_shutdown()
+    end subroutine check_shape_drag
+
+    subroutine to_window(k, cx, cy, px, py, x, y)
+        !! Point (px, py) of k's first page in window pixels, the page view's
+        !! canvas at (cx, cy).
+        type(docx_kind_t), intent(in) :: k
+        real, intent(in) :: cx, cy, px, py
+        real, intent(out) :: x, y
+        x = cx + k%pv%view%pan_x + px * k%pv%view%zoom
+        y = cy + k%pv%view%pan_y + (k%pv%top(1) + py) * k%pv%view%zoom
+    end subroutine to_window
 
     subroutine check_shadows()
         !! A white box casting a half-transparent black shadow 4 pt to the

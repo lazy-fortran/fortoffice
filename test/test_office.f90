@@ -1643,6 +1643,23 @@ contains
         call check(found == 1, "the stand-in's text laid out")
     end subroutine check_stand_in_width
 
+    integer function count_tables(k) result(n)
+        !! Shapes holding a table, on all of k's slides.
+        use fortdoc, only: BLOCK_TABLE
+        type(docx_kind_t), intent(in) :: k
+        integer :: s, j
+        n = 0
+        do s = 1, size(k%doc%slides)
+            do j = 1, size(k%doc%slides(s)%shapes)
+                associate (sh => k%doc%shapes(k%doc%slides(s)%shapes(j)))
+                    if (.not. allocated(sh%blocks)) cycle
+                    if (size(sh%blocks) == 0) cycle
+                    if (k%doc%blocks(sh%blocks(1))%kind == BLOCK_TABLE) n = n + 1
+                end associate
+            end do
+        end do
+    end function count_tables
+
     subroutine check_slide_typing()
         !! The table deck of check_slide_table_rows in the window: a click's
         !! caret in a cell, a letter typed there, the slide drawn again, and
@@ -3706,6 +3723,10 @@ contains
         !! one added, one moved and one deleted through office_edit, and the
         !! window's New slide undone.
         use office_tools, only: tool_run
+        use fortui, only: ui_init, ui_shutdown
+        use fortui_backend_headless, only: headless_backend_t
+        integer :: stat
+        integer :: n_tables
         type(docx_kind_t) :: k
         type(status_t) :: st
         character(len=:), allocatable :: out
@@ -3718,6 +3739,22 @@ contains
             '{"op":"delete_slide","slide":"2"}]}', "", out, is_error, edited)
         call check(.not. is_error .and. size(k%doc%slides) == 3 .and. size(k%lay%pages) == 3, &
             "copied, added, moved and deleted: " // out)
+        k%pv%page = 1
+        ! a show ended on its second slide leaves the editor there
+        call ui_init(headless_backend_t(), 800, 600, "show end", stat=stat)
+        call view_frames(k)
+        call k%run("view.slideshow", st)
+        call k%run("show.next", st)
+        call k%run("show.end", st)
+        call view_frames(k)
+        call check(k%pv%page == 2, "the editor at the slide the show ended on")
+        call ui_shutdown()
+        ! Insert › Table without a caret: a table on the slide in view
+        n_tables = count_tables(k)
+        call k%run("insert.table", st)
+        call check(count_tables(k) == n_tables + 1, "a table inserted on the slide in view")
+        call k%run("edit.undo", st)
+        call check(count_tables(k) == n_tables, "and undone")
         k%pv%page = 1
         call k%run("insert.new_slide", st)
         call check(size(k%doc%slides) == 4, "New slide in the window")

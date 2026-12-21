@@ -10,7 +10,7 @@ module office_tools
     !! an agent reads, then edits by address, and each edit answers with the
     !! paragraphs it changed as they read afterwards.
     use iso_fortran_env, only: int64
-    use fortstd, only: status_t, read_file, base64_encode
+    use fortstd, only: status_t, read_file, base64_encode, utf8_next, utf8_count
     use fortdoc, only: document_t, editable_t, BLOCK_PARA, BLOCK_TABLE, edit_place_t, RUN_TEXT, doc_para_text, doc_place_at, PROP_BOLD, &
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
@@ -73,7 +73,7 @@ contains
             s = "Edit a document with a list of edits applied in order as one step (one undo in the window). " // &
                 "Each edit has an op and the paragraph `at` (p12, a range p12-p15, start or end of the main " // &
                 "text): set_text (the " // &
-                "paragraph's text becomes `text`), insert (`text` at `offset`, default the end), replace " // &
+                "paragraph's text becomes `text`), insert (`text` at `offset` characters, default the end), replace " // &
                 "(`find` by `replace`, in `at` or everywhere), delete (the paragraphs, or only `find` in them), " // &
                 "add_paragraph (`text` after `at`, or before it with before=true, optional `style`), format " // &
                 "(bold, italic, underline, strike as true/false, size in points, color and highlight as RRGGBB, " // &
@@ -692,8 +692,8 @@ contains
                 if (at == 0) exit
                 at = at + from - 1
                 n = n + 1
-                if (n <= limit) out = out // "p" // itoa(k) // " at " // itoa(at - 1) // ": ..." // &
-                    t(max(1, at - 40):min(len(t), at + len(q) + 39)) // "..." // NL
+                if (n <= limit) out = out // "p" // itoa(k) // " at " // itoa(utf8_count(t(1:at - 1))) // ": ..." // &
+                    t(char_start(t, max(1, at - 40)):char_end(t, min(len(t), at + len(q) + 39))) // "..." // NL
                 from = at + max(1, len(q))
                 if (from > len(tl)) exit
             end do
@@ -1503,7 +1503,7 @@ contains
         logical, intent(out) :: failed
         type(status_t) :: st
         character(len=:), allocatable :: at, text, find
-        integer :: a, b, k, n, off
+        integer :: a, b, k, n, off, j
         failed = .true.
         at = json_value(args, pre // "at")
         text = json_value(args, pre // "text")
@@ -1545,7 +1545,7 @@ contains
             said = "done"
         case ("insert")
             off = int_or(json_value(args, pre // "offset"), -1)
-            if (off < 0 .or. off > len(doc_para_text(e, a))) off = len(doc_para_text(e, a))
+            off = byte_offset(doc_para_text(e, a), off)
             call replace_span(e, a, off, off, text, who, st)
             call mark(a)
             said = "done"
@@ -1560,7 +1560,9 @@ contains
             end if
             n = 0
             do k = a, b
+                j = n
                 call replace_all(e, k, find, json_value(args, pre // "replace"), who, n, st)
+                if (n > j) call mark(k)
                 if (.not. st%ok()) exit
             end do
             said = itoa(n) // " replaced"
@@ -1676,6 +1678,45 @@ contains
             end if
         end if
     end subroutine replace_span
+
+    pure integer function byte_offset(t, chars) result(b)
+        !! The byte offset of `chars` characters into t; the end of t for a
+        !! negative or too large count.
+        character(*), intent(in) :: t
+        integer, intent(in) :: chars
+        integer :: n, k, cp
+        b = len(t)
+        if (chars < 0) return
+        k = 1
+        n = 0
+        do while (k <= len(t) .and. n < chars)
+            call utf8_next(t, k, cp)
+            n = n + 1
+        end do
+        b = min(len(t), k - 1)
+    end function byte_offset
+
+    pure integer function char_start(t, i) result(k)
+        !! Byte i moved back to the first byte of its character.
+        character(*), intent(in) :: t
+        integer, intent(in) :: i
+        k = i
+        do while (k > 1)
+            if (iand(iachar(t(k:k)), 192) /= 128) exit
+            k = k - 1
+        end do
+    end function char_start
+
+    pure integer function char_end(t, i) result(k)
+        !! Byte i moved on to the last byte of its character.
+        character(*), intent(in) :: t
+        integer, intent(in) :: i
+        k = i
+        do while (k < len(t))
+            if (iand(iachar(t(k + 1:k + 1)), 192) /= 128) exit
+            k = k + 1
+        end do
+    end function char_end
 
     subroutine replace_all(e, k, find, by, who, n, st)
         !! Every `find` in paragraph k replaced by `by`, from the end so that

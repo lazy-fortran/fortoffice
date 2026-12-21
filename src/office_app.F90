@@ -791,6 +791,13 @@ contains
             if (print_dialog_show(w%printing)) call print_doc(w)
             return
         end if
+        if (allocated(w%doc)) then
+            select type (d => w%doc)
+            type is (docx_kind_t)
+                ! a window never waits for a picture: it shows when decoded
+                d%async_pictures = .true.
+            end select
+        end if
         if (presenting(w)) then
             ! the show alone, over the whole screen; agents still reach it
             call w%doc%view("pages")

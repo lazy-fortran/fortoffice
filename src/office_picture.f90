@@ -1,7 +1,8 @@
 module office_picture
     !! The pixels of a document's picture part: images and metafiles through
     !! fortimg, charts (DrawingML or OpenDocument) drawn from their chart part at the size they stand in.
-    use iso_fortran_env, only: int8
+    use iso_fortran_env, only: int8, int32
+    use iso_c_binding, only: c_ptr, c_int, c_f_pointer
     use fortstd, only: str_to_bytes
     use fortimg, only: image_t, image_decode, metafile_decode, image_convert
     use fortooxml, only: document_t
@@ -14,7 +15,16 @@ module office_picture
     implicit none
     private
 
-    public :: picture_decode, picture_part, picture_effects
+    public :: picture_decode, picture_part, picture_effects, picture_raster, picture_pixels
+    public :: picture_work_t, picture_work
+
+    type :: picture_work_t
+        !! A raster picture decoded on a thread: the part's bytes and the
+        !! image key (with its effects) in, pixels packed with ui_rgba out.
+        character(len=:), allocatable :: data, key
+        integer(int32), allocatable :: rgba(:, :)
+        logical :: ok = .false.
+    end type picture_work_t
 
 contains
 
@@ -44,6 +54,44 @@ contains
             call image_decode(str_to_bytes(data), img, status, upright=.true.)
         end if
     end subroutine picture_decode
+
+    logical function picture_raster(data)
+        !! A PNG or JPEG: decoded by fortimg alone, so on any thread (charts,
+        !! diagrams and metafiles use the shared fonts).
+        character(*), intent(in) :: data
+        picture_raster = .false.
+        if (len(data) >= 8) picture_raster = data(1:8) == achar(137) // "PNG" // achar(13) // &
+            achar(10) // achar(26) // achar(10)
+        if (len(data) >= 3) picture_raster = picture_raster .or. &
+            data(1:3) == achar(255) // achar(216) // achar(255)
+    end function picture_raster
+
+    subroutine picture_pixels(img, key, rgba)
+        !! A decoded picture with the effects its key lists, as FortUI pixels.
+        type(image_t), intent(inout) :: img
+        character(*), intent(in) :: key
+        integer(int32), allocatable, intent(out) :: rgba(:, :)
+        call picture_effects(img, key)
+        call image_convert(img, 4)
+        ! R, G, B, A bytes are ui_rgba's layout in memory: one block copy
+        rgba = reshape(transfer(img%pixels, 0_int32, img%width * img%height), [img%width, img%height])
+    end subroutine picture_pixels
+
+    integer(c_int) function picture_work(data) bind(c)
+        !! The thread of a picture_work_t.
+        type(c_ptr), value :: data
+        type(picture_work_t), pointer :: w
+        type(image_t) :: img
+        integer :: status
+        call c_f_pointer(data, w)
+        call image_decode(str_to_bytes(w%data), img, status, upright=.true.)
+        if (status == 0) then
+            call picture_pixels(img, w%key, w%rgba)
+            w%ok = .true.
+        end if
+        deallocate (w%data)
+        picture_work = 0
+    end function picture_work
 
     function picture_part(key) result(part)
         !! The part an image key names: the key without its effects after `#`.

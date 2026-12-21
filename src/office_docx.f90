@@ -17,7 +17,10 @@ module office_docx
         PROP_FONT, P_ALIGN => PARA_ALIGN, P_INDENT_LEFT => PARA_INDENT_LEFT, document_t
     use fortimg, only: image_t, image_decode, image_convert
     use office_metatext, only: metatext_install
-    use office_picture, only: picture_decode, picture_part, picture_effects
+    use office_picture, only: picture_decode, picture_part, picture_effects, picture_raster, &
+        picture_pixels, picture_work_t, picture_work
+    use fortui, only: job_t, job_start, job_done, job_wait, ui_waker
+    use iso_c_binding, only: c_loc, c_funloc
     use office_layout, only: picture_size
     use fortui, only: button, UI_EMPHASIS_PRIMARY, UI_EMPHASIS_QUIET, page_view_t, page_view_begin, page_view_end, page_view_origin, page_view_go, &
         page_view_zoom, canvas_run, canvas_rect, canvas_clip, canvas_unclip, canvas_image, canvas_texture, canvas_sprites, canvas_path, canvas_keys, ui_rgba, ui_clipboard_set, &
@@ -56,6 +59,13 @@ module office_docx
     type :: picture_t
         integer(int32), allocatable :: rgba(:, :)
         logical :: tried = .false., ok = .false.
+        ! the part a crop leaves (crop_of), made again only when it changes
+        integer(int32), allocatable :: part(:, :)
+        real :: crop_of(4) = -1.0
+        integer :: part_gen = 0
+        ! a raster picture being decoded on a thread
+        type(job_t) :: job
+        type(picture_work_t), pointer :: work => null()
     end type picture_t
 
     type, public :: undo_t
@@ -124,6 +134,8 @@ module office_docx
         ! time), when the show began, a black (1) or white (2) screen
         ! instead of the slide, and a slide number being typed
         logical :: presenting = .false.
+        ! pictures decoded on threads, drawn when done (a window, not a render)
+        logical :: async_pictures = .false.
         double precision :: show_began = 0.0d0
         integer :: show_blank = 0
         character(len=8) :: show_typed = ""
@@ -291,7 +303,7 @@ contains
         self%focus_para = 0
         self%focus_index = 0
         call sort_items(self)
-        if (allocated(self%pictures)) deallocate (self%pictures)
+        call drop_pictures(self)
         allocate (self%pictures(self%lay%n_images))
         self%pv = page_view_t()
     end subroutine docx_kind_open
@@ -1083,7 +1095,7 @@ contains
         class(docx_kind_t), intent(inout) :: self
         if (allocated(self%order)) deallocate (self%order, self%start)
         call sort_items(self)
-        if (allocated(self%pictures)) deallocate (self%pictures)
+        call drop_pictures(self)
         allocate (self%pictures(self%lay%n_images))
     end subroutine book_laid_out
 
@@ -1156,8 +1168,15 @@ contains
                     real(it%turn)), reshape([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], [2, 4, 1]))
             else if (self%pictures(it%image)%ok) then
                 if (any(crop > 0.0)) then
-                    call canvas_image(key, 1, cropped(self%pictures(it%image)%rgba, crop), x0 + box(1), &
-                        y0 + box(2), box(3) - box(1), box(4) - box(2))
+                    associate (p => self%pictures(it%image))
+                        if (any(crop /= p%crop_of)) then
+                            p%part = cropped(p%rgba, crop)
+                            p%crop_of = crop
+                            p%part_gen = p%part_gen + 1
+                        end if
+                        call canvas_image(key, p%part_gen, p%part, x0 + box(1), y0 + box(2), &
+                            box(3) - box(1), box(4) - box(2))
+                    end associate
                 else
                     call canvas_image(key, 1, self%pictures(it%image)%rgba, x0 + it%x, y0 + it%y, it%w, it%h)
                 end if
@@ -1405,6 +1424,7 @@ contains
             call audience()
         end if
         call advance()
+        call prefetch()
         ! a click on a video or sound plays it, one on a link or an action
         ! button does what it says; any other click goes on
         if (ev%clicked .and. self%show_page <= n) then
@@ -1422,6 +1442,20 @@ contains
         if (ev%wheel > 0.0) call self%run("show.previous", st)
         call follow_media()
     contains
+        subroutine prefetch()
+            !! The pictures of the pages around the shown one decoded on
+            !! threads meanwhile, so that going on or back shows them at once.
+            integer :: j
+            do j = 1, self%show%n_items
+                associate (it => self%show%items(j))
+                    if (it%kind /= ITEM_IMAGE) cycle
+                    if (it%page < self%show_page - 1 .or. it%page > self%show_page + 2) cycle
+                    if (it%image < 1 .or. it%image > size(self%pictures)) cycle
+                    if (.not. self%pictures(it%image)%tried) call ensure_picture(self, it%image)
+                end associate
+            end do
+        end subroutine prefetch
+
         subroutine audience()
             !! The show as the audience sees it, as large as it fits: the
             !! page, a black or white screen, or the end page.
@@ -2279,7 +2313,9 @@ contains
     end subroutine track_pointer
 
     subroutine ensure_picture(self, k)
-        !! Image k decoded once (PNG or JPEG through fortimg).
+        !! Image k decoded once (PNG or JPEG through fortimg). In a window
+        !! (async_pictures) a PNG or JPEG is decoded on a thread and drawn
+        !! from the frame after it is done.
         class(docx_kind_t), intent(inout) :: self
         integer, intent(in) :: k
         character(len=:), allocatable :: data
@@ -2287,7 +2323,10 @@ contains
         type(image_t) :: img
         integer :: status
         real :: w, h
-        if (self%pictures(k)%tried) return
+        if (self%pictures(k)%tried) then
+            call take_picture(self, k, .not. self%async_pictures)
+            return
+        end if
         self%pictures(k)%tried = .true.
         if (self%odf) then
             call self%odt%image(picture_part(self%lay%images(k)), data, st)
@@ -2297,6 +2336,14 @@ contains
             call self%doc%image(picture_part(self%lay%images(k)), data, st)
         end if
         if (.not. st%ok()) return
+        if (self%async_pictures .and. picture_raster(data)) then
+            allocate (self%pictures(k)%work)
+            call move_alloc(data, self%pictures(k)%work%data)
+            self%pictures(k)%work%key = self%lay%images(k)
+            call job_start(self%pictures(k)%job, c_funloc(picture_work), c_loc(self%pictures(k)%work), &
+                ui_waker())
+            return
+        end if
         call picture_size(self%lay, k, w, h)
         if (self%odf) then
             call picture_decode(self%odt, data, w, h, img, status)
@@ -2306,13 +2353,38 @@ contains
             call picture_decode(self%doc, data, w, h, img, status)
         end if
         if (status /= 0) return
-        call picture_effects(img, self%lay%images(k))
-        call image_convert(img, 4)
-        ! R, G, B, A bytes are ui_rgba's layout in memory: one block copy
-        self%pictures(k)%rgba = reshape(transfer(img%pixels, 0_int32, img%width * img%height), &
-            [img%width, img%height])
+        call picture_pixels(img, self%lay%images(k), self%pictures(k)%rgba)
         self%pictures(k)%ok = .true.
     end subroutine ensure_picture
+
+    subroutine take_picture(self, k, wait)
+        !! Picture k from its thread once decoded (or waited for).
+        class(docx_kind_t), intent(inout) :: self
+        integer, intent(in) :: k
+        logical, intent(in) :: wait
+        associate (p => self%pictures(k))
+            if (.not. associated(p%work)) return
+            if (.not. wait .and. .not. job_done(p%job)) return
+            call job_wait(p%job)
+            if (p%work%ok) then
+                call move_alloc(p%work%rgba, p%rgba)
+                p%ok = .true.
+            end if
+            deallocate (p%work)
+            nullify (p%work)
+        end associate
+    end subroutine take_picture
+
+    subroutine drop_pictures(self)
+        !! The pictures forgotten, after their threads are done.
+        class(docx_kind_t), intent(inout) :: self
+        integer :: k
+        if (.not. allocated(self%pictures)) return
+        do k = 1, size(self%pictures)
+            call take_picture(self, k, .true.)
+        end do
+        deallocate (self%pictures)
+    end subroutine drop_pictures
 
     function cropped(rgba, crop) result(part)
         !! The pixels left after cropping each edge by its share.
@@ -2918,7 +2990,7 @@ contains
         if (allocated(self%order)) deallocate (self%order, self%start)
         call sort_items(self)
         if (size(self%pictures) /= self%lay%n_images) then
-            deallocate (self%pictures)
+            call drop_pictures(self)
             allocate (self%pictures(self%lay%n_images))
         end if
         ! a chosen shape's frame is the old layout's: chosen anew where needed

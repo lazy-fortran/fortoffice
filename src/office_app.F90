@@ -22,7 +22,7 @@ module office_app
     use iso_fortran_env, only: int8, int64
     use office_prefs, only: recent_add, recent_list, recovery_path, recovery_exists, recovery_drop, recovery_ready, &
         setting_get, setting_set, log_action
-    use office_api, only: api_request_t, api_open, api_take, api_answer
+    use office_api, only: api_request_t, api_open, api_take, api_answer, api_quiet
     use fortstd_json_build, only: json_escape_string
     use office_tools, only: tool_run, tools_openai, tools_in_window
     use forty_brain, only: brain_t, brain_ask, brain_poll, brain_results, brain_cancel, brain_tools, &
@@ -288,14 +288,20 @@ contains
         !! commands (GET /commands), its text (GET /text), or a tool as Forty
         !! has them (POST /tool?name=..., its arguments as the JSON body),
         !! under the same rules and logged. `path=` in the query must name this
-        !! window's document. The window looks four times a second, and
-        !! reads a request on over frames without waiting for it.
+        !! window's document. A thread wakes the window when a client
+        !! connects; it reads a request on over frames without waiting for it,
+        !! and looks four times a second while one arrives or waits.
+        type(office_window_t), intent(inout) :: w
+        call serve(w)
+        if (holding .or. .not. api_quiet()) call ui_wake_after(0.25)
+    end subroutine api_serve
+
+    subroutine serve(w)
         type(office_window_t), intent(inout) :: w
         type(api_request_t) :: req
         type(command_t), allocatable :: cmds(:)
         character(len=:), allocatable :: out, want
         integer :: k
-        call ui_wake_after(0.25)
         if (.not. api_open()) return
         ! the documents open in this program's windows, as each window last said
         call note_open(doc_path(w), w)
@@ -350,7 +356,7 @@ contains
         class default
             call api_answer(req, 409, '{"error":"no document"}')
         end select
-    end subroutine api_serve
+    end subroutine serve
 
     subroutine note_open(path, w)
         !! A window's document noted as open now, with whether it shows a slide show.

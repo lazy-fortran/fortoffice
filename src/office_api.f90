@@ -5,14 +5,15 @@ module office_api
     !! alone). The window serves it while the setting `api` is `on`. Every
     !! window also leaves its port and token in `windows/PORT`, so an agent
     !! finds the window that holds a given file among several.
-    use iso_c_binding, only: c_int, c_long, c_char
+    use iso_c_binding, only: c_int, c_long, c_char, c_funptr
+    use fortui, only: ui_waker
     use fortstd, only: read_file, status_t
     use office_prefs, only: settings_dir
     use fortui_files, only: file_entry_t, file_list
     implicit none
     private
 
-    public :: api_open, api_take, api_answer, api_address, api_windows, api_forget
+    public :: api_open, api_take, api_answer, api_address, api_windows, api_forget, api_quiet
 
     type, public :: api_request_t
         character(len=:), allocatable :: method, path, query, body
@@ -21,6 +22,8 @@ module office_api
     end type api_request_t
 
     integer, save :: listening = -1
+    ! a thread wakes the event loop when a client connects or sends
+    logical, save :: watched = .false.
     character(len=32), save :: token = ""
     ! a client whose request is still arriving: its socket, the bytes so
     ! far, since when
@@ -43,6 +46,15 @@ module office_api
             character(kind=c_char), intent(out) :: buf(*)
             integer(c_long), value :: cap
         end function c_read
+        integer(c_int) function c_watch(fd, wake) bind(C, name="fortoffice_watch")
+            import :: c_int, c_funptr
+            integer(c_int), value :: fd
+            type(c_funptr), value :: wake
+        end function c_watch
+        subroutine c_arm(client) bind(C, name="fortoffice_arm")
+            import :: c_int
+            integer(c_int), value :: client
+        end subroutine c_arm
         subroutine c_answer(client, text, n) bind(C, name="fortoffice_answer")
             import :: c_int, c_long, c_char
             integer(c_int), value :: client
@@ -64,6 +76,7 @@ contains
         listening = c_listen(port)
         ok = listening >= 0
         if (.not. ok) return
+        watched = c_watch(listening, ui_waker()) == 0
         do k = 1, len(token)
             call random_number(r)
             token(k:k) = "0123456789abcdef"(1 + int(16.0 * r):1 + int(16.0 * r))
@@ -119,7 +132,20 @@ contains
         !! A request that has arrived whole, if there is one: its method, path,
         !! query and body, and whether it carries the token. Nothing waits:
         !! a request still arriving is read on in later calls (two seconds at
-        !! most).
+        !! most). The watching thread looks on from here.
+        type(api_request_t), intent(out) :: req
+        double precision, intent(in) :: now
+        ready = take(req, now)
+        if (watched) call c_arm(int(pending, c_int))
+    end function api_take
+
+    logical function api_quiet()
+        !! Nothing to look at until the watching thread wakes the event loop:
+        !! no request is arriving (else the caller looks again soon).
+        api_quiet = watched .and. pending < 0
+    end function api_quiet
+
+    logical function take(req, now) result(ready)
         type(api_request_t), intent(out) :: req
         double precision, intent(in) :: now
         character(len=65536) :: buf
@@ -180,7 +206,7 @@ contains
         if (head > 0) req%body = text(head + 4:)
         req%authorised = len_trim(token) > 0 .and. index(text(1:max(1, head)), "Authorization: Bearer " // &
             trim(token) // achar(13)) > 0
-    end function api_take
+    end function take
 
     subroutine api_answer(req, code, body)
         type(api_request_t), intent(in) :: req

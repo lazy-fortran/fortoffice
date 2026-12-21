@@ -1,12 +1,15 @@
 /* A listening socket on 127.0.0.1 for fortoffice's local API: accepting
  * without waiting, reading one small request, answering, closing. POSIX
- * sockets, or Winsock on Windows. */
+ * sockets, or Winsock on Windows. A watching thread wakes the event loop
+ * when a client connects or sends, so an idle window draws no frames. */
 #include <string.h>
 #include <stdlib.h>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 typedef int socklen_t;
+#define poll WSAPoll
 #define CLOSE closesocket
 static void unblock(int fd, int on) {
     u_long mode = on ? 1 : 0;
@@ -23,6 +26,8 @@ static void start(void) {
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #define CLOSE close
@@ -83,4 +88,104 @@ void fortoffice_answer(int client, const char *text, long n) {
         sent += k;
     }
     CLOSE(client);
+}
+
+/* --- the watching thread --------------------------------------------------
+ * It waits until armed, then until the listening socket or the client being
+ * read has something (or two seconds pass while a client is being read, so
+ * a silent one times out), wakes the event loop and waits to be armed again
+ * by the next look at the API. */
+static struct {
+    int listening, client, armed, started;
+    void (*wake)(void);
+#ifdef _WIN32
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE cond;
+#else
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+#endif
+} watch;
+
+#ifdef _WIN32
+#define LOCK() EnterCriticalSection(&watch.lock)
+#define UNLOCK() LeaveCriticalSection(&watch.lock)
+#define WAIT() SleepConditionVariableCS(&watch.cond, &watch.lock, INFINITE)
+#define SIGNAL() WakeConditionVariable(&watch.cond)
+#else
+#define LOCK() pthread_mutex_lock(&watch.lock)
+#define UNLOCK() pthread_mutex_unlock(&watch.lock)
+#define WAIT() pthread_cond_wait(&watch.cond, &watch.lock)
+#define SIGNAL() pthread_cond_signal(&watch.cond)
+#endif
+
+static void watch_loop(void) {
+    struct pollfd fds[2];
+    int n;
+    for (;;) {
+        LOCK();
+        while (!watch.armed) WAIT();
+        watch.armed = 0;
+        fds[0].fd = watch.listening;
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        n = 1;
+        if (watch.client >= 0) {
+            fds[1].fd = watch.client;
+            fds[1].events = POLLIN;
+            fds[1].revents = 0;
+            n = 2;
+        }
+        UNLOCK();
+        poll(fds, n, n == 2 ? 2000 : -1);
+        watch.wake();
+    }
+}
+
+#ifdef _WIN32
+static DWORD WINAPI watch_run(LPVOID p) {
+    (void)p;
+    watch_loop();
+    return 0;
+}
+#else
+static void *watch_run(void *p) {
+    (void)p;
+    watch_loop();
+    return NULL;
+}
+#endif
+
+/* The thread watching listening socket fd, waking with wake(); 0 when it
+ * runs, -1 when there is none (then the caller looks on its own). */
+int fortoffice_watch(int fd, void (*wake)(void)) {
+    if (watch.started) return 0;
+    if (!wake || fd < 0) return -1;
+    watch.listening = fd;
+    watch.client = -1;
+    watch.armed = 1;
+    watch.wake = wake;
+#ifdef _WIN32
+    InitializeCriticalSection(&watch.lock);
+    InitializeConditionVariable(&watch.cond);
+    if (!CreateThread(NULL, 0, watch_run, NULL, 0, NULL)) return -1;
+#else
+    pthread_t t;
+    pthread_mutex_init(&watch.lock, NULL);
+    pthread_cond_init(&watch.cond, NULL);
+    if (pthread_create(&t, NULL, watch_run, NULL)) return -1;
+    pthread_detach(t);
+#endif
+    watch.started = 1;
+    return 0;
+}
+
+/* Watching again, now also client (-1 for none). */
+void fortoffice_arm(int client) {
+    if (!watch.started) return;
+    LOCK();
+    watch.client = client;
+    watch.armed = 1;
+    SIGNAL();
+    UNLOCK();
 }

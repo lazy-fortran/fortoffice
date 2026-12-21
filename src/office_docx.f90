@@ -2285,7 +2285,7 @@ contains
         character(len=:), allocatable :: data
         type(status_t) :: st
         type(image_t) :: img
-        integer :: status, x, y
+        integer :: status
         real :: w, h
         if (self%pictures(k)%tried) return
         self%pictures(k)%tried = .true.
@@ -2308,13 +2308,9 @@ contains
         if (status /= 0) return
         call picture_effects(img, self%lay%images(k))
         call image_convert(img, 4)
-        allocate (self%pictures(k)%rgba(img%width, img%height))
-        do y = 1, img%height
-            do x = 1, img%width
-                self%pictures(k)%rgba(x, y) = ui_rgba(b(img%pixels(1, x, y)), b(img%pixels(2, x, y)), &
-                    b(img%pixels(3, x, y)), b(img%pixels(4, x, y)))
-            end do
-        end do
+        ! R, G, B, A bytes are ui_rgba's layout in memory: one block copy
+        self%pictures(k)%rgba = reshape(transfer(img%pixels, 0_int32, img%width * img%height), &
+            [img%width, img%height])
         self%pictures(k)%ok = .true.
     end subroutine ensure_picture
 

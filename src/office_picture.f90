@@ -248,7 +248,7 @@ contains
             !! PowerPoint shows a picture smaller than its frame.
             type(image_t), intent(inout) :: im
             real, intent(in) :: c(4)
-            integer :: x0, y0, nw, nh, x, y, sx, sy
+            integer :: x0, y0, nw, nh, xa, xb, ya, yb
             integer(kind(im%pixels)), allocatable :: px(:, :, :)
             x0 = nint(c(1) * im%width)
             y0 = nint(c(2) * im%height)
@@ -257,15 +257,13 @@ contains
             if (nw < 1 .or. nh < 1) return
             allocate (px(4, nw, nh))
             px = 0
-            do y = 1, nh
-                sy = y0 + y
-                if (sy < 1 .or. sy > im%height) cycle
-                do x = 1, nw
-                    sx = x0 + x
-                    if (sx < 1 .or. sx > im%width) cycle
-                    px(:, x, y) = im%pixels(:, sx, sy)
-                end do
-            end do
+            ! the part of the frame that the image covers
+            xa = max(1, 1 - x0)
+            xb = min(nw, im%width - x0)
+            ya = max(1, 1 - y0)
+            yb = min(nh, im%height - y0)
+            if (xa <= xb .and. ya <= yb) px(:, xa:xb, ya:yb) = &
+                im%pixels(:, xa + x0:xb + x0, ya + y0:yb + y0)
             call move_alloc(px, im%pixels)
             im%width = nw
             im%height = nh

@@ -71,7 +71,7 @@ program test_office
     !! - a C program reads the same text through the C interface, and an MCP
     !!   client the same outline through `fortoffice mcp`.
     use iso_fortran_env, only: int8
-    use fortstd, only: status_t, str_to_bytes, write_file, read_file
+    use fortstd, only: status_t, str_to_bytes, write_file, read_file, utf8_valid
     use fortzip, only: zip_writer_t, zip_add, zip_finish
     use fortimg, only: image_t, png_encode
     use fortooxml, only: docx_t, docx_open, docx_open_file, docx_para_text, RUN_TEXT, RUN_IMAGE, CHANGE_INSERT, &
@@ -170,6 +170,7 @@ program test_office
     call check_book_calc_on_open()
     call check_sheet_grid()
     call check_impress()
+    call check_control_tools()
     call check_graph()
     call check_render_ellipse()
     call check_picture_effects()
@@ -2315,6 +2316,62 @@ contains
         call tool_run(back, "office_read", '{"what":"text"}', "", out, is_error, edited)
         call check(st%ok() .and. index(out, "Plan") > 0 .and. index(out, "Agenda") == 0, "read back as edited")
     end subroutine check_impress
+
+    subroutine check_control_tools()
+        !! A form field in a content control, filled through office_find and
+        !! office_edit: find gives character offsets and whole characters
+        !! around a match, insert takes character offsets, and the text that
+        !! replaces the field's dots stays inside the control.
+        use office_tools, only: tool_run
+        use fortooxml, only: docx_t, package_part
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        character(*), parameter :: DOTS = char(226) // char(128) // char(166) // char(226) // char(128) // char(166)
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_kind_t) :: k
+        type(status_t) :: st
+        character(len=:), allocatable :: out, xml
+        logical :: is_error, edited
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/officeDocument" Target="word/document.xml"/></Relationships>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
+            '><w:body><w:p><w:r><w:t xml:space="preserve">Name: </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="1"/>' // &
+            '<w:text/></w:sdtPr><w:sdtContent><w:r><w:t>' // DOTS // '</w:t></w:r></w:sdtContent></w:sdt>' // &
+            '<w:r><w:t xml:space="preserve"> end</w:t></w:r></w:p></w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call write_file(dir // "/form.docx", bytes, st)
+        call k%open(dir // "/form.docx", st)
+        call check(st%ok(), "a form with a field in a content control opens")
+        if (.not. st%ok()) return
+        call tool_run(k, "office_find", '{"query":"' // DOTS(1:3) // '"}', "", out, is_error, edited)
+        call check(index(out, "p1 at 6:") > 0 .and. index(out, "p1 at 7:") > 0, "find counts characters: " // out)
+        call check(utf8_valid(out), "find shows whole characters around a match")
+        call tool_run(k, "office_edit", '{"edits":[{"op":"insert","at":"p1","offset":7,"text":"x"}]}', "", out, &
+            is_error, edited)
+        call tool_run(k, "office_read", '{"what":"text"}', "", out, is_error, edited)
+        call check(index(out, "Name: " // DOTS(1:3) // "x" // DOTS(4:6) // " end") > 0, &
+            "insert counts characters: " // out)
+        call tool_run(k, "office_edit", '{"edits":[{"op":"replace","at":"p1","find":"' // DOTS(1:3) // "x" // &
+            DOTS(4:6) // '","replace":"Ann"}]}', "", out, is_error, edited)
+        call check(.not. is_error .and. edited, "the field replaced: " // out)
+        call check(index(out, "p1: Name: Ann end") > 0, "replace shows the paragraph as it reads now: " // out)
+        select type (d => k%doc)
+        type is (docx_t)
+            call package_part(d%pkg, "word/document.xml", xml, st)
+            call check(index(xml, ">Ann</w:t></w:r></w:sdtContent>") > 0, &
+                "the new text stays in the content control: " // xml)
+        class default
+            call check(.false., "a Word document held as docx_t")
+        end select
+    end subroutine check_control_tools
 
     subroutine check_book_calc_on_open()
         !! A workbook whose formula was saved without its result (as by a

@@ -3,13 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>fortoffice</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="fortui.css">
 </head>
 <body class="fui-app">
 <div id="app"></div>
+<script>
+(function () {
+  function applyTheme() {
+    var root = document.querySelector('.fui-root');
+    if (root && !root.getAttribute('data-theme')) root.setAttribute('data-theme', 'fluent');
+  }
+  new MutationObserver(applyTheme).observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('button.fui-k15[data-look="fui-menubar"]');
+    if (!btn) return;
+    var r = btn.getBoundingClientRect();
+    document.documentElement.style.setProperty('--fui-menu-left', Math.max(4, Math.round(r.left)) + 'px');
+    document.documentElement.style.setProperty('--fui-menu-top', Math.round(r.bottom + 2) + 'px');
+  }, true);
+})();
+</script>
 <script src="office_web.js"></script>
 </body>
 </html>

@@ -7,10 +7,11 @@ module office_blank
     use fortzip, only: zip_writer_t, zip_add, zip_finish
     use fortstd, only: status_t, read_file
     use fortooxml, only: docx_t, docx_open
+    use fortodf, only: odt_t, odt_open
     implicit none
     private
 
-    public :: blank_docx, open_docx_file
+    public :: blank_docx, open_docx_file, blank_odt, open_odt_file
 
     character(*), parameter :: W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
     character(*), parameter :: RT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
@@ -29,6 +30,60 @@ contains
         if (size(bytes) == 0) bytes = blank_docx()
         call docx_open(bytes, d, st)
     end subroutine open_docx_file
+
+    subroutine open_odt_file(path, d, st)
+        !! The OpenDocument text file in `path`; an empty file (such as a new
+        !! document created by OpenCloud) opens as a blank A4 document.
+        character(*), intent(in) :: path
+        type(odt_t), intent(out) :: d
+        type(status_t), intent(out) :: st
+        integer(int8), allocatable :: bytes(:)
+        call read_file(path, bytes, st)
+        if (.not. st%ok()) return
+        if (size(bytes) == 0) bytes = blank_odt()
+        call odt_open(bytes, d, st)
+    end subroutine open_odt_file
+
+    function blank_odt() result(bytes)
+        integer(int8), allocatable :: bytes(:)
+        type(zip_writer_t) :: z
+        character(*), parameter :: MIMETYPE = 'application/vnd.oasis.opendocument.text'
+        call zip_add(z, "mimetype", str_to_bytes(MIMETYPE))
+        call zip_add(z, "META-INF/manifest.xml", str_to_bytes( &
+            '<?xml version="1.0" encoding="UTF-8"?>' // &
+            '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" ' // &
+            'manifest:version="1.2">' // &
+            '<manifest:file-entry manifest:full-path="/" manifest:version="1.2" manifest:media-type="' // MIMETYPE // '"/>' // &
+            '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>' // &
+            '<manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>' // &
+            '</manifest:manifest>'))
+        call zip_add(z, "styles.xml", str_to_bytes( &
+            '<?xml version="1.0" encoding="UTF-8"?>' // &
+            '<office:document-styles ' // &
+            'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" ' // &
+            'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" ' // &
+            'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" ' // &
+            'office:version="1.2">' // &
+            '<office:automatic-styles>' // &
+            '<style:page-layout style:name="pm1">' // &
+            '<style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" ' // &
+            'fo:margin-top="2.5cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/>' // &
+            '</style:page-layout>' // &
+            '</office:automatic-styles>' // &
+            '<office:master-styles>' // &
+            '<style:master-page style:name="Standard" style:page-layout-name="pm1"/>' // &
+            '</office:master-styles>' // &
+            '</office:document-styles>'))
+        call zip_add(z, "content.xml", str_to_bytes( &
+            '<?xml version="1.0" encoding="UTF-8"?>' // &
+            '<office:document-content ' // &
+            'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" ' // &
+            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" ' // &
+            'office:version="1.2">' // &
+            '<office:body><office:text><text:p/></office:text></office:body>' // &
+            '</office:document-content>'))
+        call zip_finish(z, bytes)
+    end function blank_odt
 
     function blank_docx() result(bytes)
         integer(int8), allocatable :: bytes(:)

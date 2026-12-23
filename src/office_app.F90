@@ -987,6 +987,7 @@ contains
         !! with the view, drawn after the presenter's frame, over its screen
         !! with F, and closed when the show ends or when it is closed.
         type(office_window_t), intent(inout) :: w
+#ifndef __EMSCRIPTEN__
         type(status_t) :: st
         logical :: show, ready
         integer :: err
@@ -1033,6 +1034,7 @@ contains
         call ui_window_use(w%ui)
         ! the presenter's window draws again with the audience's
         call ui_request_frame()
+#endif
     end subroutine stage_frame
 
     logical function unsaved(w)

@@ -40,7 +40,8 @@ for d in $(sed -n 's|.*/build/dependencies/\([^/]*\)/.*|\1|p' "$obj/sources.txt"
         if "$emcc" -c "$c" -o "$o" 2>/dev/null; then cs="$cs $o"; else echo "skipped $c"; fi
     done
 done
-for c in "$top"/src/*.c; do
+for c in "$top"/src/*.c "$here"/*.c; do
+    [ -f "$c" ] || continue
     o="$obj/$(basename "$c" .c)_c.o"
     if "$emcc" -c "$c" -o "$o" 2>/dev/null; then cs="$cs $o"; else echo "skipped $c"; fi
 done
@@ -67,4 +68,8 @@ done
     -o "$out/office_web.js" $fobjs $cs "$runtime"
 cp "$here/index.html" "$out/index.html"
 cp "$ui/web/fortui.css" "$out/fortui.css"
+if [ -f "$here/discovery.xml" ]; then
+    mkdir -p "$out/hosting"
+    cp "$here/discovery.xml" "$out/hosting/discovery"
+fi
 echo "$out/index.html"

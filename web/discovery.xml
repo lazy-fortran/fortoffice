@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<wopi-discovery>
+  <net-zone name="external-https">
+    <app name="fortoffice" favIconUrl="https://albert.qc.to:2501/fortoffice/favicon.ico">
+      <action name="view" ext="docx" urlsrc="https://albert.qc.to:2501/fortoffice/?ext=docx&amp;"/>
+      <action name="edit" ext="docx" urlsrc="https://albert.qc.to:2501/fortoffice/?ext=docx&amp;"/>
+      <action name="view" ext="odt"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=odt&amp;"/>
+      <action name="edit" ext="odt"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=odt&amp;"/>
+      <action name="view" ext="xlsx" urlsrc="https://albert.qc.to:2501/fortoffice/?ext=xlsx&amp;"/>
+      <action name="edit" ext="xlsx" urlsrc="https://albert.qc.to:2501/fortoffice/?ext=xlsx&amp;"/>
+      <action name="view" ext="ods"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=ods&amp;"/>
+      <action name="edit" ext="ods"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=ods&amp;"/>
+      <action name="view" ext="pptx" urlsrc="https://albert.qc.to:2501/fortoffice/?ext=pptx&amp;"/>
+      <action name="edit" ext="pptx" urlsrc="https://albert.qc.to:2501/fortoffice/?ext=pptx&amp;"/>
+      <action name="view" ext="odp"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=odp&amp;"/>
+      <action name="edit" ext="odp"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=odp&amp;"/>
+      <action name="view" ext="doc"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=doc&amp;"/>
+      <action name="view" ext="xls"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=xls&amp;"/>
+      <action name="view" ext="ppt"  urlsrc="https://albert.qc.to:2501/fortoffice/?ext=ppt&amp;"/>
+    </app>
+  </net-zone>
+</wopi-discovery>

@@ -7,7 +7,7 @@ module office_docx
     use iso_fortran_env, only: int8, int32, int64
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file, write_file
     use forthost, only: kind_t, command_t
-    use office_blank, only: open_docx_file
+    use office_blank, only: open_docx_file, open_odt_file
     use fortodf, only: odt_t, odt_open_file, odt_write, ods_set_cell, ods_insert
     use fortooxml, only: pptx_t, pptx_open_file, xlsx_t, xlsx_open_file, excel_locale, xlsx_set_cell, xlsx_save, &
         xlsx_insert, xlsx_filter, xlsx_freeze, pptx_slide_new, pptx_slide_duplicate, pptx_slide_delete, pptx_slide_move
@@ -273,7 +273,7 @@ contains
         else
             if (allocated(self%doc)) deallocate (self%doc)
             if (ends_with(path, ".odt") .or. self%odp) then
-                call odt_open_file(path, odt, st)
+                call open_odt_file(path, odt, st)
                 if (.not. st%ok()) return
                 allocate (self%doc, source=odt)
             else

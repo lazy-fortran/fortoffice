@@ -8,6 +8,7 @@ module office_api
     use iso_c_binding, only: c_int, c_long, c_char, c_funptr
     use fortui, only: ui_waker
     use fortstd, only: read_file, status_t
+    use fortstd_system, only: file_write_all, folder_create
     use office_prefs, only: settings_dir
     use fortui_files, only: file_entry_t, file_list
     implicit none
@@ -69,7 +70,8 @@ contains
         !! Listening, with a fresh token in the `api` file; false when no
         !! socket could be had.
         integer(c_int) :: port
-        integer :: k, u, ios
+        integer :: k
+        type(status_t) :: status
         real :: r
         ok = listening >= 0
         if (ok) return
@@ -81,21 +83,11 @@ contains
             call random_number(r)
             token(k:k) = "0123456789abcdef"(1 + int(16.0 * r):1 + int(16.0 * r))
         end do
-        call execute_command_line("umask 077 && mkdir -p '" // settings_dir() // "' && : > '" // &
-            settings_dir() // "/api'", exitstat=ios)
-        open (newunit=u, file=settings_dir() // "/api", status="replace", action="write", iostat=ios)
-        if (ios == 0) then
-            write (u, '(i0,1x,a)') port, token
-            close (u)
-        end if
-        call execute_command_line("umask 077 && mkdir -p '" // settings_dir() // "/windows' && : > '" // &
-            settings_dir() // "/windows/" // itoa(int(port)) // "'", exitstat=ios)
-        open (newunit=u, file=settings_dir() // "/windows/" // itoa(int(port)), status="replace", action="write", &
-            iostat=ios)
-        if (ios == 0) then
-            write (u, '(i0,1x,a)') port, token
-            close (u)
-        end if
+        call folder_create(settings_dir() // "/windows", status, permissions=int(o"700"), parents=.true.)
+        call file_write_all(settings_dir() // "/api", itoa(int(port)) // " " // token // new_line("a"), status, &
+            permissions=int(o"600"))
+        call file_write_all(settings_dir() // "/windows/" // itoa(int(port)), &
+            itoa(int(port)) // " " // token // new_line("a"), status, permissions=int(o"600"))
     end function api_open
 
     subroutine api_windows(urls, keys, files)

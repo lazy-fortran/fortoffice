@@ -5,6 +5,7 @@ module office_docx
     !! for texts typing and formatting through fortdoc's format-independent
     !! editing interface, after each of which the text is laid out again.
     use iso_fortran_env, only: int8, int32, int64
+    use fortstd_system, only: folder_temporary
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, str_to_bytes, utf8_encode, read_file, write_file
     use forthost, only: kind_t, command_t
     use office_blank, only: open_docx_file, open_odt_file
@@ -316,9 +317,8 @@ contains
         character(*), intent(in) :: path
         type(status_t), intent(out) :: st
         integer(int8), allocatable :: bytes(:), out(:)
-        character(len=:), allocatable :: ext, tmp, target
-        character(len=512) :: dir
-        integer :: n, u, ios
+        character(len=:), allocatable :: ext, tmp, target, dir
+        integer :: u, ios
         logical :: there
         call read_file(path, bytes, st)
         if (.not. st%ok()) return
@@ -336,10 +336,8 @@ contains
         end if
         if (.not. st%ok()) return
         ! the converted file in the temporary folder, opened as usual
-        call get_environment_variable("TMPDIR", dir, n)
-        if (n == 0) call get_environment_variable("TEMP", dir, n)
-        if (n == 0) dir = "/tmp"
-        tmp = trim(dir) // "/fortoffice-" // path(index(path, "/", back=.true.) + 1:) // "x"
+        call folder_temporary(dir)
+        tmp = dir // "/fortoffice-" // path(index(path, "/", back=.true.) + 1:) // "x"
         call write_file(tmp, out, st)
         if (.not. st%ok()) return
         call docx_kind_open(self, tmp, st)

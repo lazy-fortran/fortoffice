@@ -15,7 +15,7 @@ cd "$ROOT"
 # so a cross build defines _WIN32 for the Fortran sources itself. fpm's own
 # link puts the Windows libraries before the archive, so the link is done here.
 LOG=$(mktemp)
-if ! fpm build --compiler "$FC" --c-compiler "$CC" --flag "-O2 -D_WIN32" --c-flag "-O2" > "$LOG" 2>&1; then
+if ! fpm build --compiler "$FC" --c-compiler "$CC" --flag "-O2 -D_WIN32 -DFORTSTD_WINDOWS" --c-flag "-O2" > "$LOG" 2>&1; then
     # only fpm's own link of the executables may fail
     if grep -q "Error:" "$LOG"; then grep -m5 -B2 -A3 "Error:" "$LOG"; exit 1; fi
 fi

@@ -11,6 +11,7 @@ module office_tools
     !! paragraphs it changed as they read afterwards.
     use iso_fortran_env, only: int64
     use fortstd, only: status_t, read_file, base64_encode, utf8_next, utf8_count
+    use fortstd_system, only: folder_create_temporary
     use fortdoc, only: document_t, editable_t, BLOCK_PARA, BLOCK_TABLE, edit_place_t, RUN_TEXT, doc_para_text, doc_place_at, PROP_BOLD, &
         PROP_ITALIC, PROP_UNDERLINE, PROP_STRIKE, PROP_SIZE, PROP_COLOR, PROP_HIGHLIGHT, PROP_FONT, PARA_ALIGN, &
         PARA_INDENT_LEFT, PARA_INDENT_RIGHT, PARA_INDENT_FIRST, PARA_SPACE_BEFORE, PARA_SPACE_AFTER, PARA_LINE, &
@@ -2048,13 +2049,8 @@ contains
     function temp_dir() result(dir)
         !! A new directory for rendered pages.
         character(len=:), allocatable :: dir
-        character(len=256) :: base
-        integer :: n, k
-        call get_environment_variable("TMPDIR", base, n)
-        if (n == 0) base = "/tmp"
-        call system_clock(k)
-        dir = trim(base) // "/fortoffice-render-" // itoa(abs(k))
-        call execute_command_line("mkdir -p '" // dir // "'")
+        type(status_t) :: st
+        call folder_create_temporary("fortoffice-render-", dir, st)
     end function temp_dir
 
     function clip(s, n) result(c)

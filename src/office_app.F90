@@ -5,6 +5,7 @@ module office_app
     !! process (macOS native document-window paradigm) as well as single-window
     !! offscreen tests via app_setup/app_open/app_frame.
     use fortstd, only: status_t, read_file
+    use fortstd_system, only: folder_temporary, time_steady
     use forthost, only: kind_t, command_t, kind_open, kind_register, kind_handles
     use fortui
 #ifndef __EMSCRIPTEN__
@@ -1053,13 +1054,11 @@ contains
         type(office_window_t), intent(inout) :: w
         type(status_t) :: st
         character(len=:), allocatable :: tmp
-        character(len=256) :: dir
-        integer :: n
+        character(len=:), allocatable :: dir
         integer, save :: count = 0
-        call get_environment_variable("TMPDIR", dir, n)
-        if (n == 0) dir = "/tmp"
+        call folder_temporary(dir)
         count = count + 1
-        tmp = trim(dir) // "/fortoffice-new-" // itoa(count) // ".docx"
+        tmp = dir // "/fortoffice-new-" // itoa(count) // ".docx"
         call write_file(tmp, blank_docx(), st)
         if (.not. st%ok()) then
             w%message = st%message
@@ -1208,14 +1207,12 @@ contains
         type(print_result_t) :: res
         integer(int8), allocatable :: bytes(:)
         character(len=:), allocatable :: tmp
-        character(len=1024) :: dir
-        integer :: n, u, ios
-        integer(int64) :: stamp
-        call get_environment_variable("TMPDIR", dir, n)
-        if (n == 0) dir = "/tmp"
-        call system_clock(stamp)
-        write (dir, '(a,a,i0,a)') trim(dir), "/fortoffice-print-", stamp, ".pdf"
-        tmp = trim(dir)
+        character(len=:), allocatable :: dir
+        character(len=20) :: stamp
+        integer :: u, ios
+        call folder_temporary(dir)
+        write (stamp, '(i0)') time_steady()
+        tmp = dir // "/fortoffice-print-" // trim(stamp) // ".pdf"
         select type (d => w%doc)
         type is (docx_kind_t)
             call export_pdf(d%doc, d%lay, tmp, st)

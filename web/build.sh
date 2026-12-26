@@ -27,7 +27,7 @@ compile() {
     fobjs="$fobjs $o"
 }
 while read -r f; do
-    gfortran -E -cpp -P -D__EMSCRIPTEN__ "$f" > "$obj/pre.f90"
+    gfortran -E -cpp -P -D__EMSCRIPTEN__ -DFORTSTD_POSIX -DFORTSTD_WEB "$f" > "$obj/pre.f90"
     compile "$f" "$obj/pre.f90"
 done < "$obj/sources.txt"
 compile office_web.f90 "$here/office_web.f90"

@@ -6,6 +6,7 @@ module office_media
     !! the window never waits for a program.
     use iso_fortran_env, only: int8, int32
     use fortstd, only: status_t, write_file
+    use fortstd_system, only: folder_temporary
     use fortav, only: av_info_t, av_probe, av_tool, av_frames_command, av_sound_command, av_frames
     use fortui_process, only: process_t, process_start, process_poll, process_cancel, PROCESS_DONE
     implicit none
@@ -48,13 +49,12 @@ contains
         double precision, intent(in) :: now
         type(av_info_t) :: info
         type(status_t) :: st
-        character(len=512) :: dir
-        integer :: n, ios, dot
+        character(len=:), allocatable :: dir
+        integer :: dot
         call media_stop(p)
-        call get_environment_variable("TMPDIR", dir, n, ios)
-        if (ios /= 0 .or. n == 0) dir = "/tmp"
+        call folder_temporary(dir)
         dot = index(part, ".", back=.true.)
-        p%file = trim(dir) // "/fortoffice-media-" // itoa(len(bytes)) // part(max(1, dot):)
+        p%file = dir // "/fortoffice-media-" // itoa(len(bytes)) // part(max(1, dot):)
         call write_file(p%file, transfer(bytes, [0_int8], len(bytes)), st)
         if (.not. st%ok()) return
         call av_probe(transfer(bytes, [0_int8], len(bytes)), info)
